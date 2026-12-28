@@ -19,6 +19,7 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | 5 | Sharing goes far enough for organizations and includes delegation, which means acting for somebody else. | See the goal. | Direction decided 2026-12-28, details below unconfirmed |
 | 6 | One installation serves several organizations (tenants) that are strictly separated, from the first version. | Separation is hard to add later. | Decided 2026-12-28 |
 | 7 | SyncBinder sends invitations by mail itself, through SwitchPost, and enters the answers into the event, also for people outside the organization. ShardPost passes incoming answers on to SyncBinder. | An event has one owner, whoever takes part. | Decided 2026-12-28 |
+| 8 | Users and groups come from Nauthilus, which reads the directory of the organization. SyncBinder manages no users and no passwords, only calendars, address books, rooms and shares. | People are maintained in one place. | Decided 2026-12-28 |
 
 **Reading of decision 5, not confirmed yet.** Sharing with persons and groups at graded rights, delegation, free and busy lookups, rooms and equipment that can be booked, and an address book of the organization.
 
@@ -93,7 +94,11 @@ Checked in the source on December 28, 2026. The products do not share one notion
 
 Two tenants with an equal account name would therefore meet in ShardPost, unless account names are full mail addresses.
 
-### 2.6 Outlook
+### 2.6 Users and groups in Nauthilus
+
+Nauthilus checks a login, looks up one account and lists accounts (`api/auth/v1/auth.proto`). The answer for one account names its groups. No call lists the groups or the members of a group. Sharing with a group works with that. Searching for a group and inviting its members needs an addition to Nauthilus.
+
+### 2.7 Outlook
 
 | Way | Classic Outlook for Windows | New Outlook for Windows | Cost for SyncBinder |
 |---|---|---|---|
@@ -118,15 +123,16 @@ This follows from the decisions and leaves the open questions aside.
 | Part | Owner |
 |---|---|
 | Joining the JMAP sessions, dividing requests | Nauthilus Director |
-| Login, tenants | Nauthilus |
-| Calendars, events, address books, contacts, invitations and the state of the answers | SyncBinder |
+| Login, tenants, users, groups | Nauthilus |
+| Calendars, events, address books, contacts, rooms, shares, invitations and the state of the answers | SyncBinder |
 | Mail, mailboxes, recognizing incoming answers | ShardPost |
 | Mail transport, submission | SwitchPost |
 
 ## 4. Open questions
 
 - **Sharing in detail.** Confirmation of the reading of decision 5.
-- **Users and groups.** Where they come from.
+- **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
+- **Rooms.** SyncBinder manages them, but an invitation needs a mail address that arrives somewhere.
 - **Tenant identity.** Proposal: the tenant name of Nauthilus in every product, and account names that are full mail addresses. Open is how SyncBinder learns the tenant of a request, and what ShardPost needs.
 - **Outlook.** Proposal: start with the add-in for the classic Outlook, and decide on an Exchange front end later as a project of its own.
 - **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
