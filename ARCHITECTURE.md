@@ -48,6 +48,7 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | Calendar format JSCalendar 2.0 | [draft-ietf-calext-jscalendarbis-25](https://datatracker.ietf.org/doc/draft-ietf-calext-jscalendarbis/) | Waiting for the area director after IETF last call. JMAP for calendars builds on it. |
 | JSCalendar and iCalendar | [draft-ietf-calext-jscalendar-icalendar-33](https://datatracker.ietf.org/doc/draft-ietf-calext-jscalendar-icalendar/) | Same state |
 | Sharing in JMAP | [RFC 9670](https://www.rfc-editor.org/rfc/rfc9670.html) | Published November 2024 |
+| Sharing over CalDAV and CardDAV | WebDAV ACL ([RFC 3744](https://www.rfc-editor.org/rfc/rfc3744.html)) for rights only | No RFC for offering a share or for delegation. An [old draft](https://datatracker.ietf.org/doc/draft-pot-webdav-resource-sharing/) expired; programs use extensions of single vendors. |
 | Tasks in JMAP | [draft-ietf-jmap-tasks-07](https://datatracker.ietf.org/doc/draft-ietf-jmap-tasks/) | Working group draft, revived November 2026 |
 
 JMAP for calendars is written so that a server can offer the same data over CalDAV. It does not cover tasks and journal entries (section 1).
@@ -66,15 +67,16 @@ Checked in the source of nauthilus-director 1.3.0 and its guide `docs/operations
 
 | Gap | Effect | Cause |
 |---|---|---|
-| Accounts | A calendar of a person who shares no mail with the user stays invisible. | The joined session has the accounts of the primary only. |
-| Blobs | A contact photo or an event attachment kept by SyncBinder cannot be downloaded, and an upload lands in the mail store. | Upload, download and `Blob/*` go to the primary. |
+| Accounts | A calendar of a person who shares no mail with the user stays invisible. | The joined session has the accounts of the primary only. A user without a mailbox therefore gets no calendar over JMAP either. |
+| Blobs | A contact photo or an event attachment kept by SyncBinder cannot be downloaded, and an upload lands in the mail store. | Upload, download and `Blob/*` go to the primary. The path names only the account, which is the same in both products, so the Director cannot tell them apart by it. |
 | Free and busy times | `Principal/getAvailability` reaches the mail store, which does not know the calendars. `Principal` also needs a calendar entry in its `capabilities`. | One data type has one owner, and `Principal` belongs to the mail store. |
 | Notices about shares | `ShareNotification` for calendars and address books has the same problem. | As above |
-| Alerts | The event `calendarAlert`, which the draft makes mandatory (section 6.4), is dropped. | Of the stream of a service only state events are passed on. |
+| Alerts | The event `calendarAlert` is dropped. The draft makes it mandatory both in the event stream and in push subscriptions (section 6.4). | Of the stream of a service only state events are passed on. |
 | Web push | No push to a sleeping device for calendars and contacts. | `PushSubscription` belongs to the primary and covers its types only. |
+| Tenant | A service is not told the tenant. A header of that kind sent by a client would pass through. | Only headers with client addresses are removed. |
 | CalDAV and CardDAV | Not reachable through the Director. | It forwards the JMAP paths and nothing else. |
 
-**Effort for CalDAV and CardDAV.** Estimated from the source, not tried: clearly smaller than the division of JMAP requests, because a request goes to one product as a whole. The checks of passwords and tokens with their cache, TLS, the backend connections and the choice of a backend without shards exist in the JMAP listener. New are the paths, the WebDAV methods such as `PROPFIND` and `REPORT`, the discovery addresses `/.well-known/caldav` and `/.well-known/carddav`, configuration, metrics and tests. The login uses the normal password (decision 13).
+**Effort for CalDAV and CardDAV.** Estimated from the source, not tried: clearly smaller than the division of JMAP requests, because a request goes to one product as a whole. The checks of passwords and tokens with their cache, TLS, the backend connections and the choice of a backend without shards exist in the JMAP listener. New are the paths, the WebDAV methods such as `PROPFIND` and `REPORT`, the discovery addresses `/.well-known/caldav` and `/.well-known/carddav`, configuration, metrics and tests. The key of the login cache holds neither protocol nor tenant, which it must once one Director serves several. The login uses the normal password (decision 13).
 
 SyncBinder must name each account as the mail store does, because the Director joins the accounts by their ID. SwitchPost already does this for submission.
 
@@ -91,9 +93,9 @@ SyncBinder must name each account as the mail store does, because the Director j
 
 ### 2.4 Invitations
 
-When a client asks for it, the server itself must send invitations and answers ([JMAP for calendars](https://datatracker.ietf.org/doc/draft-ietf-jmap-calendars/), section 5.9.2). By mail that is iMIP ([RFC 6047](https://www.rfc-editor.org/rfc/rfc6047.html)). Refusing is allowed only with an error for the whole change.
+When a client asks for it, the server itself must send invitations and answers ([JMAP for calendars](https://datatracker.ietf.org/doc/draft-ietf-jmap-calendars/), section 5.9.2). By mail that is iMIP ([RFC 6047](https://www.rfc-editor.org/rfc/rfc6047.html)). Refusing is allowed only with an error for that change (`noSupportedScheduleMethods`); other changes of the same request are not affected. An alert of the kind `email` must be sent by the server too (section 6).
 
-Neither way exists between the products yet. For sending, SwitchPost has the native submission contract that its JMAP service uses: a service hands over a message and names the user. For receiving, ShardPost has nothing that recognizes a calendar answer and passes it on. Its Sieve can hand a message to an allowed external program.
+Neither way exists between the products yet. For sending, SwitchPost has the native submission contract that its JMAP service uses: a service hands over a message and names the user, who can send from the own account only. For receiving, ShardPost has nothing that recognizes a calendar answer and passes it on. Its Sieve can hand a message to an allowed external program.
 
 ### 2.5 Tenants in the sister projects
 
@@ -106,7 +108,7 @@ Checked in the source on December 28, 2026. The products do not share one notion
 | SwitchPost 0.3.1 | `nauthilus.tenant` in the login profile, fixed by configuration | Each instance has its own configuration and queue. The tables of the JMAP service know accounts only. |
 | ShardPost | None. It names no tenant to Nauthilus. | Every account has its own storage namespace, named after the account |
 
-Two tenants with an equal account name would therefore meet in ShardPost, unless account names are full mail addresses.
+Nauthilus does not name the tenant in its answer. Whoever asks must know it before the login is checked. Two tenants with an equal account name would meet in ShardPost.
 
 ### 2.6 Users and groups in Nauthilus
 
@@ -136,14 +138,14 @@ Checked in the source of Nauthilus, the Director, ShardPost and SwitchPost.
 
 - **Account name.** Nauthilus returns the first value of the configured account attribute, whatever name was used to log in. It is therefore the same for every login name of a person, but only as stable as that attribute. If the attribute is the mail address, a new address is a new account.
 - **Unique ID.** Nauthilus can name a second attribute for it (`unique_user_id_field`), for example `entryUUID`, which survives a change of name or address. It is optional and has to be set up. It also tells a new person from a former one who had the same address.
-- **JMAP account ID.** ShardPost uses the account name as the ID. SwitchPost asks the mail store for the ID and keeps it. The Director joins the accounts by this ID and routes by the account name in lower case.
+- **JMAP account ID.** ShardPost uses the account name as the ID. A mail address is not a valid one: [RFC 8620](https://www.rfc-editor.org/rfc/rfc8620.html#section-1.2), section 1.2, allows letters, digits, `-` and `_` only. This concerns ShardPost and SwitchPost today, without SyncBinder. SwitchPost asks the mail store for the ID and keeps it. The Director joins the accounts by this ID and routes by the account name in lower case.
 - **Change of the account name.** ShardPost, SwitchPost and the Director know the account name only, so for them a changed name is another account. SyncBinder can do better for its own data, not for the mail.
 
 **Applied to decision 15.** These details follow from the findings and were not confirmed one by one:
 
-- The stable identifier is the unique ID from Nauthilus. Where none is set up, it is the account name, with the limits above.
+- The stable identifier is the unique ID from Nauthilus. The account name may stand in only where the organization guarantees that it never changes and is never given to another person. Otherwise a successor could get the calendars of a predecessor.
 - SyncBinder gives each user an ID of its own and finds it by the tenant and the stable identifier.
-- To the outside, the JMAP account ID is the one of the mail store.
+- To the outside, the JMAP account ID is the one of the mail store. Inside, it is never a key.
 
 ## 3. How the parts work together
 
@@ -174,40 +176,56 @@ flowchart LR
 
 ### 3.2 A request
 
-1. The Director checks the login with Nauthilus and passes the request on with the login data unchanged.
-2. SyncBinder checks the login with Nauthilus itself and does not trust the Director for it, as ShardPost and SwitchPost do.
-3. It finds the user by the tenant and the stable identifier (2.8). Without a known tenant it refuses the request.
-4. It checks the rights on the calendar or address book in one place, whichever protocol the request used.
+1. The tenant is fixed before the login is checked. It comes from the listener or host name that was reached, or from a field that the Director sets. SyncBinder accepts that field from an authenticated Director only, and the Director removes any such field a client sent.
+2. The Director checks the login with Nauthilus and passes the request on with the login data unchanged.
+3. SyncBinder checks the login with Nauthilus itself, for the same tenant, as ShardPost and SwitchPost do. It names the protocol and the address of the client, which it takes from the PROXY header of the Director. Otherwise Nauthilus would see every attack as coming from the Director. A successful check may be cached for a short time, separately for each tenant and protocol.
+4. It finds the user by the tenant and the stable identifier (2.8). If either is missing, it refuses the request.
+5. It checks the rights in one place, whichever protocol the request used. They decide not only on the calendar but also on what is visible of a private or secret event, in searches, changes and notices too.
 
 ### 3.3 Data
 
 - **One model.** JMAP, CalDAV and CardDAV read and write the same objects. Every table has the tenant in its key.
-- **One order of changes.** A change and its entry in the change log are written in one transaction. JMAP states and the sync tokens of CalDAV and CardDAV come from this log, so no client misses a change that another protocol made.
+- **One order of changes.** A change and its entry in the change log are written in one transaction. JMAP states and the sync tokens of CalDAV and CardDAV come from this log. Its numbers become visible in ascending order for each account, for example through a lock on the counter of the account. With plain sequences a client could miss a change of another instance for good. Deletions stay in the log. A client whose state is too old for it reads everything again.
+- **No silent overwriting.** Every write that names a state or an ETag is checked against the current one in the same transaction.
+- **Equal UIDs.** JMAP allows a UID once in an account, CalDAV and CardDAV once in a collection. Objects that conflict are never merged or replaced silently.
 - **No state in an instance.** Any instance can answer any request. What an instance caches can be lost.
 
 ### 3.4 Invitations
 
-- An invitation to be sent is stored in the same transaction as the event and handed to SwitchPost afterwards. A failed instance loses none. An uncertain handover is not repeated blindly.
-- An answer changes only the state of the person who sent it, and only if it fits the event and its current version.
-- Until milestone 3, SyncBinder does not announce to CalDAV clients that it sends invitations. A JMAP change that asks for sending is refused with the error of the standard, not saved silently.
+- Mail carries both directions: invitations and cancellations from outside come in and are answered, and SyncBinder's own go out and their answers come in. ShardPost passes all of these on, not only answers.
+- A message to be sent is stored in the same transaction as the event, with an ID of its own, and handed to SwitchPost afterwards. A failed instance loses none. SwitchPost must be able to recognize the ID, so that an uncertain handover is neither lost nor sent twice.
+- An answer changes only the state of the person who sent it, and only if it fits the event, its occurrence and its version. The time stamp in the answer decides between two answers to the same version, because mail can arrive in the wrong order.
+- Until milestone 3, SyncBinder does not announce to CalDAV clients that it sends invitations. A JMAP change that asks for a message to somebody is refused with the error of the standard, not saved silently.
 
 ## 4. Open questions
 
-- **Rights.** Which rights a share can give, and what a delegate may do, for example answer invitations or see private events.
-- **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
-- **Rooms.** SyncBinder manages them, but an invitation needs a mail address that arrives somewhere.
-- **Tenant identity.** Proposal: the tenant name of Nauthilus holds in every product. Open is how SyncBinder learns the tenant of a request, and what ShardPost needs.
-- **Outlook add-in.** Not tested yet, in particular with shared calendars, invitations and task lists.
-- **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
-- **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
-- **Import** of existing calendars and address books.
-- **Gaps in the Director.** Which of them are closed there and which are solved in SyncBinder. [Section 6](#6-milestones) proposes the order. Web push comes later.
+### Before milestone 1
+
+- **Tenant.** Proposal: the tenant name of Nauthilus holds in every product. Open is whether a tenant has its own listener or host name, or one Director listener serves several, and what ShardPost needs.
+- **Stable identifier.** Whether a unique ID in Nauthilus is mandatory for every tenant, or the account name may stand in under the condition in 2.8.
+- **JMAP account ID.** One valid form for all products, and how existing accounts in ShardPost and SwitchPost move to it. What a person without a mailbox gets.
+- **Files.** Either they all stay in the mail store and SyncBinder reads them there with the login of the user, as SwitchPost reads messages, or their IDs name the owner.
+- **Alerts.** Alerts by mail need SwitchPost before milestone 3, and complete support needs push subscriptions. Either both move forward, or milestone 1 states what it lacks.
+- **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost. Which one leads after a change over the other protocol.
+- **Equal UIDs.** What happens when a DAV client copies an object to a second calendar or address book.
 - **Login tokens.** JMAP through the Director can use OAuth tokens. Which audience and scopes SyncBinder accepts.
-- **People who leave.** What happens to the calendars, shares and future events of a user whom Nauthilus no longer knows.
 - **News between instances.** How an instance learns of a change made in another one, for push.
 - **Backup and restore,** also of a single tenant or a single calendar.
-- **Large attachments.** In PostgreSQL, or later in Ceph.
 - **License, language and program layout.** The sister projects are written in Go; neither is decided for SyncBinder.
+
+### Later
+
+- **Rights.** Which rights a share can give, and what a delegate may do, for example answer invitations or see private events.
+- **Sharing over CalDAV and CardDAV.** Which extensions of which vendors SyncBinder speaks, or whether shares are set up over JMAP and administration only.
+- **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
+- **Incoming invitations.** Whether they are entered into the calendar at once or only shown. How ShardPost recognizes them and hands them over, and how forged ones are refused.
+- **Sender of an invitation.** Which account and address stand in it when a delegate acts, for a room, and for a person without a mailbox.
+- **Rooms.** SyncBinder manages them, but an invitation needs a mail address that arrives somewhere.
+- **People who leave.** What happens to the calendars, shares and future events of a user whom Nauthilus no longer knows.
+- **Import** of existing calendars and address books: from which systems, and by whom.
+- **Gaps in the Director.** Which of them are closed there and which are solved in SyncBinder. [Section 6](#6-milestones) proposes the order.
+- **Outlook add-in.** Not tested yet, in particular with shared calendars, invitations and task lists.
+- **Large attachments.** In PostgreSQL, or later in Ceph.
 
 ## 5. Optional: app passwords in Nauthilus
 
@@ -234,9 +252,11 @@ In Nauthilus:
 
 | No. | Content | Needed in other products |
 |---|---|---|
-| 1 | Foundation: PostgreSQL, tenants, login through Nauthilus, a person's own calendars and address books over CalDAV, CardDAV and JMAP | The Director passes CalDAV and CardDAV on and tells SyncBinder the tenant. Alerts and files over JMAP, see 2.2 |
-| 2 | Working together: sharing, delegation, free and busy times | Accounts, free and busy times and notices about shares in the Director, see 2.2. For searching groups, a list of them from Nauthilus, see 2.6 |
-| 3 | Invitations by mail | Submission through SwitchPost. ShardPost passes answers on |
+| 1 | Foundation: PostgreSQL, tenants, login through Nauthilus, a person's own calendars and address books over CalDAV, CardDAV and JMAP | The Director passes CalDAV and CardDAV on and tells SyncBinder the tenant. Valid JMAP account IDs in ShardPost and SwitchPost. Alerts and files over JMAP, see 2.2 |
+| 2 | Working together: sharing, delegation, free and busy times | Accounts, free and busy times and notices about shares in the Director, see 2.2. A share with a person or group works by exact name through Nauthilus today; searching for them needs an addition there, see 2.6 |
+| 3 | Invitations by mail | Submission through SwitchPost. ShardPost passes incoming invitations, cancellations and answers on |
 | 4 | Rooms, address book of the organization, task lists, import of existing data | Names and addresses of all people from Nauthilus, which lists account names only today |
+
+Free and busy times come over JMAP in milestone 2. CalDAV programs ask for them through the same feature that announces invitations ([RFC 6638](https://www.rfc-editor.org/rfc/rfc6638.html), section 5), so they get them with milestone 3.
 
 The data model has tenants, shares and task lists in mind from milestone 1 on (decisions 5, 6 and 9), even where they are offered later.
