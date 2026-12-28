@@ -26,7 +26,8 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | 12 | Classic Outlook for Windows is connected through the add-in [Outlook CalDav Synchronizer](https://github.com/aluxnimm/outlookcaldavsynchronizer). The Exchange protocols are left out for now. | The add-in speaks CalDAV and CardDAV already. Exchange would be a very large project with open patent questions, see [2.7](#27-outlook). The new Outlook stays unconnected. | Decided 2026-12-28 |
 | 13 | SyncBinder works without app passwords: Nauthilus checks the normal password. App passwords are optional and may be added to Nauthilus later as separate work, see [5](#5-optional-app-passwords-in-nauthilus). | Nothing has to wait for them. | Decided 2026-12-28 |
 | 14 | It is built in the four milestones of [section 6](#6-milestones). | Each one is useful by itself, and the first connects phones already. | Decided 2026-12-28 |
-| 15 | A user logs in with any name that Nauthilus accepts. SyncBinder knows the user by the tenant and the stable identifier from Nauthilus and never interprets a name. Mail addresses are attributes, used for invitations, and may change. | A mandatory mail address would rule out logins by another name, such as the unique identifier of the directory. | Decided 2026-12-28, details in [2.8](#28-identity-of-a-user) and under [open questions](#4-open-questions) |
+| 15 | A user logs in with any name that Nauthilus accepts. SyncBinder knows the user by the tenant and the stable identifier from Nauthilus and never interprets a name. Mail addresses are attributes, used for invitations, and may change. | A mandatory mail address would rule out logins by another name, such as the unique identifier of the directory. | Decided 2026-12-28, details in [2.8](#28-identity-of-a-user) |
+| 16 | SyncBinder is a server without a calendar interface of its own. People use it through existing programs, perhaps later through JMapper. It is administered over an API and the command line, and has a read-only MCP endpoint. | The same way as the other products. | Decided 2026-12-28; a web interface for administration is open |
 
 **Reading of decision 5, not confirmed yet.** Sharing with persons and groups at graded rights, delegation, free and busy lookups, rooms and equipment that can be booked, and an address book of the organization.
 
@@ -134,6 +135,12 @@ Checked in the source of Nauthilus, the Director, ShardPost and SwitchPost.
 - **JMAP account ID.** ShardPost uses the account name as the ID. SwitchPost asks the mail store for the ID and keeps it. The Director joins the accounts by this ID and routes by the account name in lower case.
 - **Change of the account name.** ShardPost, SwitchPost and the Director know the account name only, so for them a changed name is another account. SyncBinder can do better for its own data, not for the mail.
 
+**Applied to decision 15.** These details follow from the findings and were not confirmed one by one:
+
+- The stable identifier is the unique ID from Nauthilus. Where none is set up, it is the account name, with the limits above.
+- SyncBinder gives each user an ID of its own and finds it by the tenant and the stable identifier.
+- To the outside, the JMAP account ID is the one of the mail store.
+
 ## 3. Parts and their owners
 
 This follows from the decisions and leaves the open questions aside.
@@ -152,7 +159,7 @@ This follows from the decisions and leaves the open questions aside.
 - **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
 - **Rooms.** SyncBinder manages them, but an invitation needs a mail address that arrives somewhere.
 - **Tenant identity.** Proposal: the tenant name of Nauthilus holds in every product. Open is how SyncBinder learns the tenant of a request, and what ShardPost needs.
-- **Details of decision 15.** Proposal: the stable identifier is the unique ID from Nauthilus, or the account name where none is set up. SyncBinder gives each user an ID of its own behind it. To the outside, the JMAP account ID is the one of the mail store.
+- **Web interface for administration.** None of the other products has one. Proposal, not confirmed: none inside SyncBinder, but an administration API complete enough that one common web interface for all products can be built on it later, as a product of its own.
 - **Outlook add-in.** Not tested yet, in particular with shared calendars, invitations and task lists.
 - **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
 - **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
