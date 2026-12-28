@@ -21,6 +21,8 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | 7 | SyncBinder sends invitations by mail itself, through SwitchPost, and enters the answers into the event, also for people outside the organization. ShardPost passes incoming answers on to SyncBinder. | An event has one owner, whoever takes part. | Decided 2026-12-28 |
 | 8 | Users and groups come from Nauthilus, which reads the directory of the organization. SyncBinder manages no users and no passwords, only calendars, address books, rooms and shares. | People are maintained in one place. | Decided 2026-12-28 |
 | 9 | Task lists belong to the data model from the start. They are offered over CalDAV first, and over JMAP once its standard is finished. | CalDAV programs use tasks today, JMAP for tasks is a draft. | Decided 2026-12-28 |
+| 10 | Several instances run at the same time and keep all data in PostgreSQL. A small site runs one. | If one instance fails, the others go on. | Decided 2026-12-28 |
+| 11 | CalDAV and CardDAV are reached through the Director as well, which learns to pass them on. | One entrance for everything. | Decided 2026-12-28 |
 
 **Reading of decision 5, not confirmed yet.** Sharing with persons and groups at graded rights, delegation, free and busy lookups, rooms and equipment that can be booked, and an address book of the organization.
 
@@ -62,6 +64,8 @@ Checked in the source of nauthilus-director 1.3.0 and its guide `docs/operations
 | Alerts | The event `calendarAlert`, which the draft makes mandatory (section 6.4), is dropped. | Of the stream of a service only state events are passed on. |
 | Web push | No push to a sleeping device for calendars and contacts. | `PushSubscription` belongs to the primary and covers its types only. |
 | CalDAV and CardDAV | Not reachable through the Director. | It forwards the JMAP paths and nothing else. |
+
+**Effort for CalDAV and CardDAV.** Estimated from the source, not tried: clearly smaller than the division of JMAP requests, because a request goes to one product as a whole. The checks of passwords and tokens with their cache, TLS, the backend connections and the choice of a backend without shards exist in the JMAP listener. New are the paths, the WebDAV methods such as `PROPFIND` and `REPORT`, the discovery addresses `/.well-known/caldav` and `/.well-known/carddav`, configuration, metrics and tests. The open part is not the forwarding but the [login](#4-open-questions).
 
 SyncBinder must name each account as the mail store does, because the Director joins the accounts by their ID. SwitchPost already does this for submission.
 
@@ -139,7 +143,7 @@ This follows from the decisions and leaves the open questions aside.
 - **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
 - **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
 - **Import** of existing calendars and address books.
-- **Login of CalDAV and CardDAV programs.** Which credentials they use, and the public address they connect to.
+- **Login of CalDAV and CardDAV programs.** Many of them send a user name and a password with every request and cannot ask for a second factor. A password of its own for each device would keep the main password out of them.
 - **Gaps in the Director.** Which of them are closed there, which are solved in SyncBinder, and in what order.
 - **First milestone.**
 - **Large attachments.** In PostgreSQL, or later in Ceph.
