@@ -124,6 +124,15 @@ Nauthilus checks a login, looks up one account and lists accounts (`api/auth/v1/
 
 None of these ways was tested.
 
+### 2.8 Identity of a user
+
+Checked in the source of Nauthilus, the Director, ShardPost and SwitchPost.
+
+- **Account name.** Nauthilus returns the first value of the configured account attribute, whatever name was used to log in. It is therefore the same for every login name of a person, but only as stable as that attribute. If the attribute is the mail address, a new address is a new account.
+- **Unique ID.** Nauthilus can name a second attribute for it (`unique_user_id_field`), for example `entryUUID`, which survives a change of name or address. It is optional and has to be set up. It also tells a new person from a former one who had the same address.
+- **JMAP account ID.** ShardPost uses the account name as the ID. SwitchPost asks the mail store for the ID and keeps it. The Director joins the accounts by this ID and routes by the account name in lower case.
+- **Change of the account name.** ShardPost, SwitchPost and the Director know the account name only, so for them a changed name is another account. SyncBinder can do better for its own data, not for the mail.
+
 ## 3. Parts and their owners
 
 This follows from the decisions and leaves the open questions aside.
@@ -141,7 +150,11 @@ This follows from the decisions and leaves the open questions aside.
 - **Sharing in detail.** Confirmation of the reading of decision 5.
 - **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
 - **Rooms.** SyncBinder manages them, but an invitation needs a mail address that arrives somewhere.
-- **Tenant identity.** Proposal: the tenant name of Nauthilus in every product, and account names that are full mail addresses. Open is how SyncBinder learns the tenant of a request, and what ShardPost needs.
+- **Tenant and user identity.** Full mail addresses as mandatory account names were rejected on 2026-12-28: a login by another name, such as the unique identifier of the directory, must stay possible. Proposal:
+  - The tenant name of Nauthilus holds in every product. Open is how SyncBinder learns the tenant of a request, and what ShardPost needs.
+  - Every login name that Nauthilus accepts works. SyncBinder never interprets a name. Mail addresses are attributes for invitations and may change.
+  - SyncBinder gives each user an ID of its own and finds it by the tenant and the unique ID from Nauthilus, or by the account name where no unique ID is set up, see [2.8](#28-identity-of-a-user).
+  - To the outside, the JMAP account ID is the one of the mail store.
 - **Outlook add-in.** Not tested yet, in particular with shared calendars, invitations and task lists.
 - **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
 - **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
