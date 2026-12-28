@@ -4,6 +4,10 @@ Planning state of December 28, 2026. Nothing here is implemented.
 
 [Decisions](#1-decisions) are made. [Facts](#2-facts) were checked on the date above against the named source. [Open questions](#4-open-questions) are not decided, and nothing in this document should be read as an answer to them.
 
+## Goal
+
+SyncBinder is meant for organizations that want to keep their calendars and contacts under their own control instead of in Microsoft 365. Outlook should be connectable if that is possible.
+
 ## 1. Decisions
 
 | No. | Decision | Reason | Status |
@@ -12,6 +16,11 @@ Planning state of December 28, 2026. Nothing here is implemented.
 | 2 | It is reached over JMAP through the Nauthilus Director, which joins it with the other products to one JMAP session. | A client knows one server. | Decided |
 | 3 | It speaks JMAP, CalDAV and CardDAV. JMAP is the core. | The calendar and contacts programs in common use speak only CalDAV and CardDAV today, see [clients](#23-clients). | Decided 2026-12-28 |
 | 4 | It stores its data in PostgreSQL. | Events and contacts are many small records that are searched by time range and name. | Decided 2026-12-28, open to revision if reasons against it appear |
+| 5 | Sharing goes far enough for organizations and includes delegation, which means acting for somebody else. | See the goal. | Direction decided 2026-12-28, details below unconfirmed |
+| 6 | One installation serves several organizations (tenants) that are strictly separated, from the first version. | Separation is hard to add later. | Decided 2026-12-28 |
+| 7 | SyncBinder sends invitations by mail itself, through SwitchPost, and enters the answers into the event, also for people outside the organization. ShardPost passes incoming answers on to SyncBinder. | An event has one owner, whoever takes part. | Decided 2026-12-28 |
+
+**Reading of decision 5, not confirmed yet.** Sharing with persons and groups at graded rights, delegation, free and busy lookups, rooms and equipment that can be booked, and an address book of the organization.
 
 ## 2. Facts
 
@@ -69,6 +78,39 @@ SyncBinder must name each account as the mail store does, because the Director j
 
 When a client asks for it, the server itself must send invitations and answers ([JMAP for calendars](https://datatracker.ietf.org/doc/draft-ietf-jmap-calendars/), section 5.9.2). By mail that is iMIP ([RFC 6047](https://www.rfc-editor.org/rfc/rfc6047.html)). Refusing is allowed only with an error for the whole change.
 
+Neither way exists between the products yet. For sending, SwitchPost has the native submission contract that its JMAP service uses: a service hands over a message and names the user. For receiving, ShardPost has nothing that recognizes a calendar answer and passes it on. Its Sieve can hand a message to an allowed external program.
+
+### 2.5 Tenants in the sister projects
+
+Checked in the source on December 28, 2026. The products do not share one notion of a tenant.
+
+| Product | How a tenant is known | What it separates |
+|---|---|---|
+| Nauthilus 4.3 | A configured name, `[a-z0-9][a-z0-9-]{0,62}`. It comes from the pinned listener, from the host name at the identity provider, or from the caller in `x-nauthilus-tenant`. An unknown name is refused. | Issuer, clients, keys, sessions and the choice of user directories |
+| Director 1.3.0 | The routing attribute `tenant` in the answer of Nauthilus, otherwise `default`. A name for Nauthilus can be set as fixed metadata of an authority. | The placement of accounts. A JMAP service is not told the tenant. |
+| SwitchPost 0.3.1 | `nauthilus.tenant` in the login profile, fixed by configuration | Each instance has its own configuration and queue. The tables of the JMAP service know accounts only. |
+| ShardPost | None. It names no tenant to Nauthilus. | Every account has its own storage namespace, named after the account |
+
+Two tenants with an equal account name would therefore meet in ShardPost, unless account names are full mail addresses.
+
+### 2.6 Outlook
+
+| Way | Classic Outlook for Windows | New Outlook for Windows | Cost for SyncBinder |
+|---|---|---|---|
+| CalDAV and CardDAV | Not built in. The free add-in [Outlook CalDav Synchronizer](https://github.com/aluxnimm/outlookcaldavsynchronizer) (AGPL-3.0) does it; last commit August 2026. | No. It [loads no COM add-ins](https://learn.microsoft.com/en-us/office/dev/add-ins/outlook/one-outlook). | None beyond decision 3. An add-in on every PC. |
+| Exchange ActiveSync | Unclear. Microsoft [supports it for services other than Exchange](https://learn.microsoft.com/en-us/troubleshoot/outlook/profiles-and-accounts/outlook-cannot-use-activesync-connect-exchange); users report it as removed. | No | Medium. Its main use is phones, which have CalDAV and CardDAV or DAVx5. |
+| Exchange Web Services | Beside MAPI only | No | Large. Serves Outlook for Mac. Microsoft ends it in its own cloud in April 2027. |
+| MAPI over HTTP | Yes, the native way without an add-in | No | Very large |
+| Microsoft Graph | No | No. It is the interface of Microsoft's cloud. | Not a way to connect Outlook to another server |
+
+- **The new Outlook is closed.** Microsoft lists [the accounts it supports](https://learn.microsoft.com/en-us/microsoft-365-apps/outlook/get-started/supported-account-types): its own cloud, Gmail, Yahoo, iCloud, IMAP and POP. Exchange in an organization's own data center is excluded too.
+- **The classic one stays.** Microsoft extended its support from 2029 to at least 2035, as [reported on December 16, 2026](https://www.windowslatest.com/2026/12/16/classic-outlook-just-won-microsoft-adds-six-more-years-of-support-to-at-least-2035-and-stops-forcing-the-switch-to-new-outlook-on-windows/) from a notice to administrators. No public Microsoft page was found for it.
+- **Size.** [Stalwart](https://stalw.art/blog/microsoft-exchange-replacement/) added all Exchange protocols in November 2026 and names about 200,000 lines of code. [Gromox](https://github.com/grommunio/gromox) (AGPL-3.0) is another open implementation.
+- **More than SyncBinder.** An Exchange account holds mail, calendars and contacts together. SyncBinder alone cannot offer one. It would be a front end of its own before ShardPost, SwitchPost and SyncBinder.
+- **Patents.** Microsoft publishes the protocols, but [grants no patent licence with them](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-ashttp/4cbf28dc-2876-41c6-9d87-ba9db86cd40d). Its free [Open Specification Promise](https://learn.microsoft.com/en-us/openspecs/dev_center/ms-devcentlp/1c24c7c8-28b0-4ce1-a47d-95fe1ff504bc) names none of the ActiveSync, EWS or MAPI documents. A [pledge for open source developers](https://learn.microsoft.com/en-us/openspecs/dev_center/ms-devcentlp/a83d8d17-0cde-46df-a496-2686bff58d5d) ends where software is distributed commercially, which includes subscriptions. Microsoft offers licences for the rest. Which patents still apply was not checked. This needs a lawyer before any such work starts.
+
+None of these ways was tested.
+
 ## 3. Parts and their owners
 
 This follows from the decisions and leaves the open questions aside.
@@ -76,15 +118,18 @@ This follows from the decisions and leaves the open questions aside.
 | Part | Owner |
 |---|---|
 | Joining the JMAP sessions, dividing requests | Nauthilus Director |
-| Login | Nauthilus |
-| Calendars, events, address books, contacts | SyncBinder |
-| Mail, mailboxes | ShardPost |
+| Login, tenants | Nauthilus |
+| Calendars, events, address books, contacts, invitations and the state of the answers | SyncBinder |
+| Mail, mailboxes, recognizing incoming answers | ShardPost |
 | Mail transport, submission | SwitchPost |
 
 ## 4. Open questions
 
-- **Sharing.** Read or write, single persons or groups, acting for somebody else.
-- **Invitations by mail.** Who sends them, and how an answer in the mailbox reaches the calendar.
+- **Sharing in detail.** Confirmation of the reading of decision 5.
+- **Users and groups.** Where they come from.
+- **Tenant identity.** Proposal: the tenant name of Nauthilus in every product, and account names that are full mail addresses. Open is how SyncBinder learns the tenant of a request, and what ShardPost needs.
+- **Outlook.** Proposal: start with the add-in for the classic Outlook, and decide on an Exchange front end later as a project of its own.
+- **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
 - **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
 - **Tasks.** CalDAV programs such as Apple Reminders use them; JMAP has only a draft.
 - **Import** of existing calendars and address books.
