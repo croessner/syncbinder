@@ -143,7 +143,7 @@ Checked in the source of Nauthilus, the Director, ShardPost and SwitchPost.
 
 **Applied to decision 15.** These details follow from the findings and were not confirmed one by one:
 
-- The stable identifier is the unique ID from Nauthilus. The account name may stand in only where the organization guarantees that it never changes and is never given to another person. Otherwise a successor could get the calendars of a predecessor.
+- The stable identifier is the unique ID from Nauthilus. Which attribute supplies it is configured in Nauthilus, for example `entryUUID` or `uid`. SyncBinder prescribes none and gets its own protocol entry there. The account name may stand in only where the organization guarantees that it never changes and is never given to another person. Otherwise a successor could get the calendars of a predecessor.
 - SyncBinder gives each user an ID of its own and finds it by the tenant and the stable identifier.
 - To the outside, the JMAP account ID is the one of the mail store. Inside, it is never a key.
 
@@ -202,7 +202,7 @@ flowchart LR
 ### Before milestone 1
 
 - **Tenant.** Proposal: the tenant name of Nauthilus holds in every product. Open is whether a tenant has its own listener or host name, or one Director listener serves several, and what ShardPost needs.
-- **Stable identifier.** Whether a unique ID in Nauthilus is mandatory for every tenant, or the account name may stand in under the condition in 2.8.
+- **Stable identifier.** The attribute is a matter of configuration in Nauthilus. Open is only whether every tenant must configure one, or the account name may stand in under the condition in 2.8.
 - **JMAP account ID.** One valid form for all products, and how existing accounts in ShardPost and SwitchPost move to it. What a person without a mailbox gets.
 - **Files.** Either they all stay in the mail store and SyncBinder reads them there with the login of the user, as SwitchPost reads messages, or their IDs name the owner.
 - **Alerts.** Alerts by mail need SwitchPost before milestone 3, and complete support needs push subscriptions. Either both move forward, or milestone 1 states what it lacks.
