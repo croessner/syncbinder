@@ -25,6 +25,7 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | 11 | CalDAV and CardDAV are reached through the Director as well, which learns to pass them on. | One entrance for everything. | Decided 2026-12-28 |
 | 12 | Classic Outlook for Windows is connected through the add-in [Outlook CalDav Synchronizer](https://github.com/aluxnimm/outlookcaldavsynchronizer). The Exchange protocols are left out for now. | The add-in speaks CalDAV and CardDAV already. Exchange would be a very large project with open patent questions, see [2.7](#27-outlook). The new Outlook stays unconnected. | Decided 2026-12-28 |
 | 13 | SyncBinder works without app passwords: Nauthilus checks the normal password. App passwords are optional and may be added to Nauthilus later as separate work, see [5](#5-optional-app-passwords-in-nauthilus). | Nothing has to wait for them. | Decided 2026-12-28 |
+| 14 | It is built in the four milestones of [section 6](#6-milestones). | Each one is useful by itself, and the first connects phones already. | Decided 2026-12-28 |
 
 **Reading of decision 5, not confirmed yet.** Sharing with persons and groups at graded rights, delegation, free and busy lookups, rooms and equipment that can be booked, and an address book of the organization.
 
@@ -145,8 +146,7 @@ This follows from the decisions and leaves the open questions aside.
 - **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
 - **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
 - **Import** of existing calendars and address books.
-- **Gaps in the Director.** Which of them are closed there, which are solved in SyncBinder, and in what order.
-- **First milestone.**
+- **Gaps in the Director.** Which of them are closed there and which are solved in SyncBinder. The order follows the milestones. Proposal: alerts and files (contact photos) with milestone 1, accounts, free and busy times and notices about shares with milestone 2, web push later.
 - **Large attachments.** In PostgreSQL, or later in Ceph.
 - **License, language and program layout.** The sister projects are written in Go; neither is decided for SyncBinder.
 
@@ -170,3 +170,14 @@ In Nauthilus:
 - An account locked in LDAP must be refused in this step too, because the lock may only show in the bind.
 - Proposal for storage: hashes with the account, as with the recovery codes: an LDAP attribute, or the store of the Lua backend or plugin.
 - A Go plugin before `cache` and `ldap` can do the check without a change to the core, but has to fetch attributes and groups itself. Pages to create and revoke app passwords are needed either way.
+
+## 6. Milestones
+
+| No. | Content | Needed in other products |
+|---|---|---|
+| 1 | Foundation: PostgreSQL, tenants, login through Nauthilus, a person's own calendars and address books over CalDAV, CardDAV and JMAP | The Director passes CalDAV and CardDAV on |
+| 2 | Working together: sharing, delegation, free and busy times | Gaps in the Director, see 2.2. For searching groups, a list of them from Nauthilus, see 2.6 |
+| 3 | Invitations by mail | Submission through SwitchPost. ShardPost passes answers on |
+| 4 | Rooms, address book of the organization, task lists, import of existing data | Names and addresses of all people from Nauthilus, which lists account names only today |
+
+The data model has tenants, shares and task lists in mind from milestone 1 on (decisions 5, 6 and 9), even where they are offered later.
