@@ -144,7 +144,14 @@ This follows from the decisions and leaves the open questions aside.
 - **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
 - **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
 - **Import** of existing calendars and address books.
-- **Login of CalDAV and CardDAV programs.** Many of them send a user name and a password with every request and cannot ask for a second factor. A password of its own for each device would keep the main password out of them.
+- **Login of CalDAV and CardDAV programs.** Many of them send a user name and a password with every request and cannot ask for a second factor. A password of its own for each device would keep the main password out of them. Nauthilus has no such app passwords. Under discussion, read from its source and not tried:
+  - A step before the configured backends checks the app password. On a match the backends are asked for the account only, without a password, as Nauthilus already does for identity lookups. LDAP then never binds with an app password, so every backend type works.
+  - App passwords need a form that can be recognized. A wrong or revoked one then ends in that step and does not reach the LDAP bind.
+  - The step has to sit before the `cache` backend. That cache keeps one password for each account and cache name, refuses any other while the entry lives, and does not know the protocol.
+  - The browser login must refuse app passwords, because they would bypass the second factor.
+  - An account locked in LDAP must be refused in this step too, because the lock may only show in the bind.
+  - Proposal for storage: hashes with the account, as with the recovery codes: an LDAP attribute, or the store of the Lua backend or plugin.
+  - A Go plugin before `cache` and `ldap` can do the check without a change to the core, but has to fetch attributes and groups itself. Pages to create and revoke app passwords are needed either way.
 - **Gaps in the Director.** Which of them are closed there, which are solved in SyncBinder, and in what order.
 - **First milestone.**
 - **Large attachments.** In PostgreSQL, or later in Ceph.
