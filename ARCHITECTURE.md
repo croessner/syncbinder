@@ -26,6 +26,7 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | 12 | Classic Outlook for Windows is connected through the add-in [Outlook CalDav Synchronizer](https://github.com/aluxnimm/outlookcaldavsynchronizer). The Exchange protocols are left out for now. | The add-in speaks CalDAV and CardDAV already. Exchange would be a very large project with open patent questions, see [2.7](#27-outlook). The new Outlook stays unconnected. | Decided 2026-12-28 |
 | 13 | SyncBinder works without app passwords: Nauthilus checks the normal password. App passwords are optional and may be added to Nauthilus later as separate work, see [5](#5-optional-app-passwords-in-nauthilus). | Nothing has to wait for them. | Decided 2026-12-28 |
 | 14 | It is built in the four milestones of [section 6](#6-milestones). | Each one is useful by itself, and the first connects phones already. | Decided 2026-12-28 |
+| 15 | A user logs in with any name that Nauthilus accepts. SyncBinder knows the user by the tenant and the stable identifier from Nauthilus and never interprets a name. Mail addresses are attributes, used for invitations, and may change. | A mandatory mail address would rule out logins by another name, such as the unique identifier of the directory. | Decided 2026-12-28, details in [2.8](#28-identity-of-a-user) and under [open questions](#4-open-questions) |
 
 **Reading of decision 5, not confirmed yet.** Sharing with persons and groups at graded rights, delegation, free and busy lookups, rooms and equipment that can be booked, and an address book of the organization.
 
@@ -150,11 +151,8 @@ This follows from the decisions and leaves the open questions aside.
 - **Sharing in detail.** Confirmation of the reading of decision 5.
 - **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
 - **Rooms.** SyncBinder manages them, but an invitation needs a mail address that arrives somewhere.
-- **Tenant and user identity.** Full mail addresses as mandatory account names were rejected on 2026-12-28: a login by another name, such as the unique identifier of the directory, must stay possible. Proposal:
-  - The tenant name of Nauthilus holds in every product. Open is how SyncBinder learns the tenant of a request, and what ShardPost needs.
-  - Every login name that Nauthilus accepts works. SyncBinder never interprets a name. Mail addresses are attributes for invitations and may change.
-  - SyncBinder gives each user an ID of its own and finds it by the tenant and the unique ID from Nauthilus, or by the account name where no unique ID is set up, see [2.8](#28-identity-of-a-user).
-  - To the outside, the JMAP account ID is the one of the mail store.
+- **Tenant identity.** Proposal: the tenant name of Nauthilus holds in every product. Open is how SyncBinder learns the tenant of a request, and what ShardPost needs.
+- **Details of decision 15.** Proposal: the stable identifier is the unique ID from Nauthilus, or the account name where none is set up. SyncBinder gives each user an ID of its own behind it. To the outside, the JMAP account ID is the one of the mail store.
 - **Outlook add-in.** Not tested yet, in particular with shared calendars, invitations and task lists.
 - **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
 - **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
