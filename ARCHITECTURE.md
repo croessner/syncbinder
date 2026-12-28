@@ -2,7 +2,10 @@
 
 Planning state of December 28, 2026. Nothing here is implemented.
 
-[Decisions](#1-decisions) are made. [Facts](#2-facts) were checked on the date above against the named source. [Open questions](#4-open-questions) are not decided, and nothing in this document should be read as an answer to them.
+- [Decisions](#1-decisions) are made.
+- [Facts](#2-facts) were checked on the date above against the named source.
+- [How the parts work together](#3-how-the-parts-work-together) is a proposal that follows from both.
+- [Open questions](#4-open-questions) are not decided, and nothing in this document should be read as an answer to them.
 
 ## Goal
 
@@ -16,7 +19,7 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | 2 | It is reached over JMAP through the Nauthilus Director, which joins it with the other products to one JMAP session. | A client knows one server. | Decided |
 | 3 | It speaks JMAP, CalDAV and CardDAV. JMAP is the core. | The calendar and contacts programs in common use speak only CalDAV and CardDAV today, see [clients](#23-clients). | Decided 2026-12-28 |
 | 4 | It stores its data in PostgreSQL. | Events and contacts are many small records that are searched by time range and name. | Decided 2026-12-28, open to revision if reasons against it appear |
-| 5 | Sharing goes far enough for organizations and includes delegation, which means acting for somebody else. | See the goal. | Direction decided 2026-12-28, details below unconfirmed |
+| 5 | Sharing goes far enough for organizations and includes delegation, which means acting for somebody else. | See the goal. | Decided 2026-12-28, the graded rights are open |
 | 6 | One installation serves several organizations (tenants) that are strictly separated, from the first version. | Separation is hard to add later. | Decided 2026-12-28 |
 | 7 | SyncBinder sends invitations by mail itself, through SwitchPost, and enters the answers into the event, also for people outside the organization. ShardPost passes incoming answers on to SyncBinder. | An event has one owner, whoever takes part. | Decided 2026-12-28 |
 | 8 | Users and groups come from Nauthilus, which reads the directory of the organization. SyncBinder manages no users and no passwords, only calendars, address books, rooms and shares. | People are maintained in one place. | Decided 2026-12-28 |
@@ -27,9 +30,10 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | 13 | SyncBinder works without app passwords: Nauthilus checks the normal password. App passwords are optional and may be added to Nauthilus later as separate work, see [5](#5-optional-app-passwords-in-nauthilus). | Nothing has to wait for them. | Decided 2026-12-28 |
 | 14 | It is built in the four milestones of [section 6](#6-milestones). | Each one is useful by itself, and the first connects phones already. | Decided 2026-12-28 |
 | 15 | A user logs in with any name that Nauthilus accepts. SyncBinder knows the user by the tenant and the stable identifier from Nauthilus and never interprets a name. Mail addresses are attributes, used for invitations, and may change. | A mandatory mail address would rule out logins by another name, such as the unique identifier of the directory. | Decided 2026-12-28, details in [2.8](#28-identity-of-a-user) |
-| 16 | SyncBinder is a server without a calendar interface of its own. People use it through existing programs, perhaps later through JMapper. It is administered over an API and the command line, and has a read-only MCP endpoint. | The same way as the other products. | Decided 2026-12-28; a web interface for administration is open |
+| 16 | SyncBinder is a server without a calendar interface of its own. People use it through existing programs, perhaps later through JMapper. It is administered over an API and the command line, and has a read-only MCP endpoint. | The same way as the other products. | Decided 2026-12-28 |
+| 17 | SyncBinder has no web interface for administration. Its administration API is complete from the start and described with OpenAPI, so that one common web interface for all products can be built on it later, as a project of its own. | An organization wants to manage everything in one place. | Decided 2026-12-28 |
 
-**Reading of decision 5, not confirmed yet.** Sharing with persons and groups at graded rights, delegation, free and busy lookups, rooms and equipment that can be booked, and an address book of the organization.
+**Scope of decision 5.** Sharing with persons and groups, delegation, free and busy times, rooms and an address book of the organization are part of the agreed milestones (decision 14). Which rights can be given is open.
 
 ## 2. Facts
 
@@ -141,30 +145,67 @@ Checked in the source of Nauthilus, the Director, ShardPost and SwitchPost.
 - SyncBinder gives each user an ID of its own and finds it by the tenant and the stable identifier.
 - To the outside, the JMAP account ID is the one of the mail store.
 
-## 3. Parts and their owners
+## 3. How the parts work together
 
-This follows from the decisions and leaves the open questions aside.
+A proposal that follows from the decisions and the facts. The open questions stay open.
+
+### 3.1 Parts and their owners
 
 | Part | Owner |
 |---|---|
-| Joining the JMAP sessions, dividing requests | Nauthilus Director |
+| Entrance for all clients, joining the JMAP sessions, dividing requests | Nauthilus Director |
 | Login, tenants, users, groups | Nauthilus |
 | Calendars, events, task lists, address books, contacts, rooms, shares, invitations and the state of the answers | SyncBinder |
 | Mail, mailboxes, recognizing incoming answers | ShardPost |
 | Mail transport, submission | SwitchPost |
 
+```mermaid
+flowchart LR
+    C[Calendar, contacts and mail programs] -->|JMAP, CalDAV, CardDAV| D[Director]
+    D -->|calendars, contacts| B[SyncBinder instances]
+    D -->|mail| S[ShardPost]
+    D -->|JMAP submission| P[SwitchPost]
+    B --> G[(PostgreSQL)]
+    D -.->|login| N[Nauthilus]
+    B -.->|login, users, groups| N
+    B -->|invitations| P
+    S -->|answers| B
+```
+
+### 3.2 A request
+
+1. The Director checks the login with Nauthilus and passes the request on with the login data unchanged.
+2. SyncBinder checks the login with Nauthilus itself and does not trust the Director for it, as ShardPost and SwitchPost do.
+3. It finds the user by the tenant and the stable identifier (2.8). Without a known tenant it refuses the request.
+4. It checks the rights on the calendar or address book in one place, whichever protocol the request used.
+
+### 3.3 Data
+
+- **One model.** JMAP, CalDAV and CardDAV read and write the same objects. Every table has the tenant in its key.
+- **One order of changes.** A change and its entry in the change log are written in one transaction. JMAP states and the sync tokens of CalDAV and CardDAV come from this log, so no client misses a change that another protocol made.
+- **No state in an instance.** Any instance can answer any request. What an instance caches can be lost.
+
+### 3.4 Invitations
+
+- An invitation to be sent is stored in the same transaction as the event and handed to SwitchPost afterwards. A failed instance loses none. An uncertain handover is not repeated blindly.
+- An answer changes only the state of the person who sent it, and only if it fits the event and its current version.
+- Until milestone 3, SyncBinder does not announce to CalDAV clients that it sends invitations. A JMAP change that asks for sending is refused with the error of the standard, not saved silently.
+
 ## 4. Open questions
 
-- **Sharing in detail.** Confirmation of the reading of decision 5.
+- **Rights.** Which rights a share can give, and what a delegate may do, for example answer invitations or see private events.
 - **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
 - **Rooms.** SyncBinder manages them, but an invitation needs a mail address that arrives somewhere.
 - **Tenant identity.** Proposal: the tenant name of Nauthilus holds in every product. Open is how SyncBinder learns the tenant of a request, and what ShardPost needs.
-- **Web interface for administration.** None of the other products has one. Proposal, not confirmed: none inside SyncBinder, but an administration API complete enough that one common web interface for all products can be built on it later, as a product of its own.
 - **Outlook add-in.** Not tested yet, in particular with shared calendars, invitations and task lists.
 - **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
 - **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
 - **Import** of existing calendars and address books.
-- **Gaps in the Director.** Which of them are closed there and which are solved in SyncBinder. The order follows the milestones. Proposal: alerts and files (contact photos) with milestone 1, accounts, free and busy times and notices about shares with milestone 2, web push later.
+- **Gaps in the Director.** Which of them are closed there and which are solved in SyncBinder. [Section 6](#6-milestones) proposes the order. Web push comes later.
+- **Login tokens.** JMAP through the Director can use OAuth tokens. Which audience and scopes SyncBinder accepts.
+- **People who leave.** What happens to the calendars, shares and future events of a user whom Nauthilus no longer knows.
+- **News between instances.** How an instance learns of a change made in another one, for push.
+- **Backup and restore,** also of a single tenant or a single calendar.
 - **Large attachments.** In PostgreSQL, or later in Ceph.
 - **License, language and program layout.** The sister projects are written in Go; neither is decided for SyncBinder.
 
@@ -193,8 +234,8 @@ In Nauthilus:
 
 | No. | Content | Needed in other products |
 |---|---|---|
-| 1 | Foundation: PostgreSQL, tenants, login through Nauthilus, a person's own calendars and address books over CalDAV, CardDAV and JMAP | The Director passes CalDAV and CardDAV on |
-| 2 | Working together: sharing, delegation, free and busy times | Gaps in the Director, see 2.2. For searching groups, a list of them from Nauthilus, see 2.6 |
+| 1 | Foundation: PostgreSQL, tenants, login through Nauthilus, a person's own calendars and address books over CalDAV, CardDAV and JMAP | The Director passes CalDAV and CardDAV on and tells SyncBinder the tenant. Alerts and files over JMAP, see 2.2 |
+| 2 | Working together: sharing, delegation, free and busy times | Accounts, free and busy times and notices about shares in the Director, see 2.2. For searching groups, a list of them from Nauthilus, see 2.6 |
 | 3 | Invitations by mail | Submission through SwitchPost. ShardPost passes answers on |
 | 4 | Rooms, address book of the organization, task lists, import of existing data | Names and addresses of all people from Nauthilus, which lists account names only today |
 
