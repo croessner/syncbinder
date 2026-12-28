@@ -20,6 +20,7 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | 6 | One installation serves several organizations (tenants) that are strictly separated, from the first version. | Separation is hard to add later. | Decided 2026-12-28 |
 | 7 | SyncBinder sends invitations by mail itself, through SwitchPost, and enters the answers into the event, also for people outside the organization. ShardPost passes incoming answers on to SyncBinder. | An event has one owner, whoever takes part. | Decided 2026-12-28 |
 | 8 | Users and groups come from Nauthilus, which reads the directory of the organization. SyncBinder manages no users and no passwords, only calendars, address books, rooms and shares. | People are maintained in one place. | Decided 2026-12-28 |
+| 9 | Task lists belong to the data model from the start. They are offered over CalDAV first, and over JMAP once its standard is finished. | CalDAV programs use tasks today, JMAP for tasks is a draft. | Decided 2026-12-28 |
 
 **Reading of decision 5, not confirmed yet.** Sharing with persons and groups at graded rights, delegation, free and busy lookups, rooms and equipment that can be booked, and an address book of the organization.
 
@@ -124,7 +125,7 @@ This follows from the decisions and leaves the open questions aside.
 |---|---|
 | Joining the JMAP sessions, dividing requests | Nauthilus Director |
 | Login, tenants, users, groups | Nauthilus |
-| Calendars, events, address books, contacts, rooms, shares, invitations and the state of the answers | SyncBinder |
+| Calendars, events, task lists, address books, contacts, rooms, shares, invitations and the state of the answers | SyncBinder |
 | Mail, mailboxes, recognizing incoming answers | ShardPost |
 | Mail transport, submission | SwitchPost |
 
@@ -137,7 +138,6 @@ This follows from the decisions and leaves the open questions aside.
 - **Outlook.** Proposal: start with the add-in for the classic Outlook, and decide on an Exchange front end later as a project of its own.
 - **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
 - **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
-- **Tasks.** CalDAV programs such as Apple Reminders use them; JMAP has only a draft.
 - **Import** of existing calendars and address books.
 - **Login of CalDAV and CardDAV programs.** Which credentials they use, and the public address they connect to.
 - **Gaps in the Director.** Which of them are closed there, which are solved in SyncBinder, and in what order.
