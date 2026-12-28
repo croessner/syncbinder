@@ -24,6 +24,7 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | 10 | Several instances run at the same time and keep all data in PostgreSQL. A small site runs one. | If one instance fails, the others go on. | Decided 2026-12-28 |
 | 11 | CalDAV and CardDAV are reached through the Director as well, which learns to pass them on. | One entrance for everything. | Decided 2026-12-28 |
 | 12 | Classic Outlook for Windows is connected through the add-in [Outlook CalDav Synchronizer](https://github.com/aluxnimm/outlookcaldavsynchronizer). The Exchange protocols are left out for now. | The add-in speaks CalDAV and CardDAV already. Exchange would be a very large project with open patent questions, see [2.7](#27-outlook). The new Outlook stays unconnected. | Decided 2026-12-28 |
+| 13 | SyncBinder works without app passwords: Nauthilus checks the normal password. App passwords are optional and may be added to Nauthilus later as separate work, see [5](#5-optional-app-passwords-in-nauthilus). | Nothing has to wait for them. | Decided 2026-12-28 |
 
 **Reading of decision 5, not confirmed yet.** Sharing with persons and groups at graded rights, delegation, free and busy lookups, rooms and equipment that can be booked, and an address book of the organization.
 
@@ -66,7 +67,7 @@ Checked in the source of nauthilus-director 1.3.0 and its guide `docs/operations
 | Web push | No push to a sleeping device for calendars and contacts. | `PushSubscription` belongs to the primary and covers its types only. |
 | CalDAV and CardDAV | Not reachable through the Director. | It forwards the JMAP paths and nothing else. |
 
-**Effort for CalDAV and CardDAV.** Estimated from the source, not tried: clearly smaller than the division of JMAP requests, because a request goes to one product as a whole. The checks of passwords and tokens with their cache, TLS, the backend connections and the choice of a backend without shards exist in the JMAP listener. New are the paths, the WebDAV methods such as `PROPFIND` and `REPORT`, the discovery addresses `/.well-known/caldav` and `/.well-known/carddav`, configuration, metrics and tests. The open part is not the forwarding but the [login](#4-open-questions).
+**Effort for CalDAV and CardDAV.** Estimated from the source, not tried: clearly smaller than the division of JMAP requests, because a request goes to one product as a whole. The checks of passwords and tokens with their cache, TLS, the backend connections and the choice of a backend without shards exist in the JMAP listener. New are the paths, the WebDAV methods such as `PROPFIND` and `REPORT`, the discovery addresses `/.well-known/caldav` and `/.well-known/carddav`, configuration, metrics and tests. The login uses the normal password (decision 13).
 
 SyncBinder must name each account as the mail store does, because the Director joins the accounts by their ID. SwitchPost already does this for submission.
 
@@ -144,15 +145,28 @@ This follows from the decisions and leaves the open questions aside.
 - **Path of the answers.** How ShardPost recognizes a calendar answer and hands it over, and how a forged one is refused.
 - **Stored form.** JSCalendar and JSContact as the only form, or the original iCalendar and vCard text beside it, so that nothing a DAV client wrote is lost.
 - **Import** of existing calendars and address books.
-- **Login of CalDAV and CardDAV programs.** Many of them send a user name and a password with every request and cannot ask for a second factor. A password of its own for each device would keep the main password out of them. Nauthilus has no such app passwords. Under discussion, read from its source and not tried:
-  - A step before the configured backends checks the app password. On a match the backends are asked for the account only, without a password, as Nauthilus already does for identity lookups. LDAP then never binds with an app password, so every backend type works.
-  - App passwords need a form that can be recognized. A wrong or revoked one then ends in that step and does not reach the LDAP bind.
-  - The step has to sit before the `cache` backend. That cache keeps one password for each account and cache name, refuses any other while the entry lives, and does not know the protocol.
-  - The browser login must refuse app passwords, because they would bypass the second factor.
-  - An account locked in LDAP must be refused in this step too, because the lock may only show in the bind.
-  - Proposal for storage: hashes with the account, as with the recovery codes: an LDAP attribute, or the store of the Lua backend or plugin.
-  - A Go plugin before `cache` and `ldap` can do the check without a change to the core, but has to fetch attributes and groups itself. Pages to create and revoke app passwords are needed either way.
 - **Gaps in the Director.** Which of them are closed there, which are solved in SyncBinder, and in what order.
 - **First milestone.**
 - **Large attachments.** In PostgreSQL, or later in Ceph.
 - **License, language and program layout.** The sister projects are written in Go; neither is decided for SyncBinder.
+
+## 5. Optional: app passwords in Nauthilus
+
+Not part of SyncBinder. This is the design note for later work in Nauthilus, read from its source and not tried.
+
+Many CalDAV and CardDAV programs send a user name and a password with every request and cannot ask for a second factor. An app password is a random password for one device that can be revoked alone. Without them, the main password is stored on each device and works there without a second factor.
+
+SyncBinder needs no change when they arrive if it keeps two rules from the start:
+
+- It hands every password to Nauthilus as it came and expects no particular form.
+- It and the Director name the protocol of the login to Nauthilus, so that an app password can be limited to calendars and contacts.
+
+In Nauthilus:
+
+- A step before the configured backends checks the app password. On a match the backends are asked for the account only, without a password, as Nauthilus already does for identity lookups. LDAP then never binds with an app password, so every backend type works.
+- App passwords need a form that can be recognized. A wrong or revoked one then ends in that step and does not reach the LDAP bind.
+- The step has to sit before the `cache` backend. That cache keeps one password for each account and cache name, refuses any other while the entry lives, and does not know the protocol.
+- The browser login must refuse app passwords, because they would bypass the second factor.
+- An account locked in LDAP must be refused in this step too, because the lock may only show in the bind.
+- Proposal for storage: hashes with the account, as with the recovery codes: an LDAP attribute, or the store of the Lua backend or plugin.
+- A Go plugin before `cache` and `ldap` can do the check without a change to the core, but has to fetch attributes and groups itself. Pages to create and revoke app passwords are needed either way.
