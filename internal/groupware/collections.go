@@ -7,6 +7,7 @@ package groupware
 import (
 	"context"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -178,6 +179,14 @@ func IsDefault(c *store.Collection) bool { return c.Data["isDefault"] == true }
 // AddCollection creates a calendar or an address book. Without a name for the
 // address its ID is used.
 func (w *Writer) AddCollection(ctx context.Context, k store.Kind, name string, data Object) (*store.Collection, error) {
+	if !w.MayManage() {
+		return nil, errRights
+	}
+
+	if _, _, hosted := ReadHostedName(name); hosted {
+		return nil, invalid("name", "names like this belong to collections of others")
+	}
+
 	n := &store.Collection{Kind: k, Name: name, Data: jsobj.Clone(data)}
 	delete(n.Data, "isDefault")
 
@@ -185,7 +194,7 @@ func (w *Writer) AddCollection(ctx context.Context, k store.Kind, name string, d
 		return nil, err
 	}
 
-	all, err := w.Collections(ctx, k)
+	all, err := w.whole.Collections(ctx, k)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +209,7 @@ func (w *Writer) AddCollection(ctx context.Context, k store.Kind, name string, d
 
 	if name == "" {
 		// The ID is the number of the change that creates it.
-		n.Name = "c" + strconv.FormatInt(w.Seq+1, 36)
+		n.Name = "c" + strconv.FormatInt(w.c.Seq+1, 36)
 		for slices.ContainsFunc(all, func(c *store.Collection) bool { return c.Name == n.Name }) {
 			n.Name += "-"
 		}
@@ -212,12 +221,24 @@ func (w *Writer) AddCollection(ctx context.Context, k store.Kind, name string, d
 		}
 	}
 
-	return n, w.c.AddCollection(ctx, n)
+	if err := w.c.AddCollection(ctx, n); err != nil || w.IsOwner() {
+		return n, err
+	}
+
+	w.rights[n.ID] = AllRights(k)
+	w.limit()
+	_, err = w.seeCollections([]*store.Collection{n}, nil)
+
+	return n, err
 }
 
 // UpdateCollection stores changed data of a collection. It reports whether
 // anything changed.
 func (w *Writer) UpdateCollection(ctx context.Context, c *store.Collection, data Object) (bool, error) {
+	if !w.IsOwner() {
+		return w.updateHosted(ctx, c, data)
+	}
+
 	n := *c
 	n.Data = jsobj.Clone(data)
 	delete(n.Data, "isDefault")
@@ -239,10 +260,72 @@ func (w *Writer) UpdateCollection(ctx context.Context, c *store.Collection, data
 	return true, w.c.UpdateCollection(ctx, c)
 }
 
+// updateHosted changes a collection of somebody else. Most of it the user sets
+// only for themselves.
+func (w *Writer) updateHosted(ctx context.Context, c *store.Collection, data Object) (bool, error) {
+	n := *c
+	n.Data = jsobj.Clone(data)
+	delete(n.Data, "isDefault")
+
+	if err := w.checkCollection(ctx, &n); err != nil {
+		return false, err
+	}
+
+	if IsDefault(c) {
+		n.Data["isDefault"] = true
+	}
+
+	if c.Kind == store.Calendar && n.Data[availability] == nil {
+		n.Data[availability] = Properties(c.Kind)[availability]
+	}
+
+	if jsobj.Equal(n.Data, c.Data) {
+		return false, nil
+	}
+
+	if !jsobj.Equal(n.Data["description"], c.Data["description"]) {
+		if !w.MayManage() {
+			return false, &Refusal{Kind: ErrForbidden, Property: "description"}
+		}
+
+		whole, err := w.wholeCollection(ctx, c)
+		if err == nil {
+			if whole.Data["description"] = n.Data["description"]; n.Data["description"] == nil {
+				delete(whole.Data, "description")
+			}
+
+			err = w.c.UpdateCollection(ctx, whole)
+		}
+
+		if err != nil {
+			return false, err
+		}
+	}
+
+	own := maps.Clone(w.settings[c.ID])
+	if own == nil {
+		own = Object{}
+	}
+
+	for _, name := range slices.Concat(inherited, separate) {
+		if v, before := n.Data[name], c.Data[name]; !jsobj.Equal(v, before) {
+			own[name] = v
+		}
+	}
+
+	c.Data, w.settings[c.ID] = n.Data, own
+
+	return true, w.c.SetCollection(ctx, c, w.User.Subject, own)
+}
+
 // SetDefault makes a collection the default one. It returns the collections
 // that changed.
 func (w *Writer) SetDefault(ctx context.Context, k store.Kind, id string) (changed []*store.Collection, err error) {
-	all, err := w.Collections(ctx, k)
+	if !w.MayManage() {
+		return nil, errRights
+	}
+
+	all, err := w.whole.Collections(ctx, k)
 	if err != nil {
 		return nil, err
 	}
@@ -272,12 +355,51 @@ func (w *Writer) SetDefault(ctx context.Context, k store.Kind, id string) (chang
 		changed = append(changed, c)
 	}
 
-	return changed, nil
+	return w.seeCollections(changed, nil)
 }
 
 // DeleteCollection deletes a collection. If contents is set, what lies in it
 // leaves it, and is deleted unless it lies in another one too.
 func (w *Writer) DeleteCollection(ctx context.Context, c *store.Collection, contents bool) error {
+	if w.Rights(c)&MayDelete == 0 {
+		return errRights
+	}
+
+	shares, err := w.whole.Shares(ctx)
+	if err != nil {
+		return err
+	}
+
+	whole, err := w.wholeCollection(ctx, c)
+	if err != nil {
+		return err
+	}
+
+	// What the user does not see goes too.
+	full := *w
+	full.quiet, full.Reader = true, Reader{View: w.whole, User: w.User.host(), Rules: w.Rules, Now: w.Now, whole: w.whole}
+
+	if err := full.deleteCollection(ctx, c, contents); err != nil {
+		return err
+	}
+
+	for _, s := range shares {
+		if s.Collection == c.ID {
+			if err := w.tell(ctx, c, whole.Data["name"], s.ID, Rights(s.Rights), 0); err != nil {
+				return err
+			}
+		}
+	}
+
+	if !w.IsOwner() {
+		delete(w.rights, c.ID)
+		w.limit()
+	}
+
+	return nil
+}
+
+func (w *Writer) deleteCollection(ctx context.Context, c *store.Collection, contents bool) error {
 	items, err := w.ItemsIn(ctx, c.Kind.Of(), store.Range{Collections: []string{c.ID}})
 	if err != nil {
 		return err

@@ -6,6 +6,7 @@ package jmapserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -15,7 +16,6 @@ import (
 	"time"
 
 	"github.com/croessner/syncbinder/internal/groupware"
-	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
 )
 
@@ -36,6 +36,7 @@ type events struct {
 
 	mu      sync.Mutex
 	count   int
+	each    map[int64]int                        // open streams by person
 	streams map[int64]map[chan struct{}]struct{} // by account
 }
 
@@ -71,42 +72,84 @@ func (e *events) wakeAll() {
 	}
 }
 
-func (e *events) join(account int64) (<-chan struct{}, func(), bool) {
+// join opens a stream of a person. It hears of their own account first.
+func (e *events) join(account int64) (*listener, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	all := e.streams[account]
-	if e.count >= e.srv.Streams || len(all) >= e.srv.StreamsEach {
-		return nil, nil, false
+	if e.count >= e.srv.Streams || e.each[account] >= e.srv.StreamsEach {
+		return nil, false
 	}
 
-	if all == nil {
-		all = map[chan struct{}]struct{}{}
-		e.streams[account] = all
-	}
-
-	c := make(chan struct{}, 1)
-	all[c] = struct{}{}
+	l := &listener{events: e, own: account, c: make(chan struct{}, 1)}
 	e.count++
+	e.each[account]++
+	l.set([]int64{account})
 
-	return c, func() {
-		e.mu.Lock()
-		defer e.mu.Unlock()
+	return l, true
+}
 
-		if delete(all, c); len(all) == 0 {
-			delete(e.streams, account)
+// listener is one stream and the accounts that it hears of.
+type listener struct {
+	events *events
+	own    int64
+	in     []int64
+	c      chan struct{}
+}
+
+func (l *listener) set(accounts []int64) {
+	for _, a := range l.in {
+		if all := l.events.streams[a]; all != nil {
+			if delete(all, l.c); len(all) == 0 {
+				delete(l.events.streams, a)
+			}
+		}
+	}
+
+	l.in = accounts
+
+	for _, a := range accounts {
+		if l.events.streams[a] == nil {
+			l.events.streams[a] = map[chan struct{}]struct{}{}
 		}
 
-		e.count--
-	}, true
+		l.events.streams[a][l.c] = struct{}{}
+	}
+}
+
+// listen changes the accounts to hear of.
+func (l *listener) listen(accounts []int64) {
+	if slices.Equal(accounts, l.in) {
+		return
+	}
+
+	l.events.mu.Lock()
+	defer l.events.mu.Unlock()
+
+	l.set(accounts)
+
+	// Something may have changed since the states were read.
+	poke(map[chan struct{}]struct{}{l.c: {}})
+}
+
+func (l *listener) leave() {
+	l.events.mu.Lock()
+	defer l.events.mu.Unlock()
+
+	l.set(nil)
+	l.events.count--
+
+	if l.events.each[l.own]--; l.events.each[l.own] == 0 {
+		delete(l.events.each, l.own)
+	}
 }
 
 // typesOf are the types whose changes a user may hear of.
 func typesOf(u *groupware.User) map[string]store.Kind {
 	all := map[string]store.Kind{}
 
-	for _, d := range []*dataType{calendarType, eventType, addressBookType, cardType} {
-		if u.May(d.kind) {
+	for _, d := range []*dataType{calendarType, eventType, addressBookType, cardType, eventNoticeType.dataType, shareNoticeType.dataType} {
+		if may(u, d.capability) {
 			all[d.name] = d.kind
 		}
 	}
@@ -162,15 +205,15 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request, u *groupware.User
 		return
 	}
 
-	changed, leave, ok := e.join(u.Account)
+	l, ok := e.join(u.Account)
 	if !ok {
 		unavailableNow(w, "too many event streams")
 
 		return
 	}
-	defer leave()
+	defer l.leave()
 
-	s := &stream{srv: e.srv, subscription: sub, user: u, w: w, c: http.NewResponseController(w)}
+	s := &stream{srv: e.srv, listener: l, subscription: sub, user: u, w: w, control: http.NewResponseController(w)}
 
 	var err error
 	if s.states, err = s.read(r.Context()); err != nil {
@@ -179,7 +222,7 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request, u *groupware.User
 		return
 	}
 
-	_ = s.c.SetReadDeadline(time.Time{}) // the request is complete; its deadline would end the stream
+	_ = s.control.SetReadDeadline(time.Time{}) // the request is complete; its deadline would end the stream
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -195,42 +238,117 @@ func (e *events) serve(w http.ResponseWriter, r *http.Request, u *groupware.User
 		}
 	}
 
-	s.follow(r.Context(), changed)
+	s.follow(r.Context())
 }
 
 // stream is one open event stream with the states its client knows.
 type stream struct {
 	subscription
 
-	srv    *Server
-	user   *groupware.User
-	w      http.ResponseWriter
-	c      *http.ResponseController
-	states map[string]string
+	*listener
+
+	srv     *Server
+	user    *groupware.User
+	w       http.ResponseWriter
+	control *http.ResponseController
+	states  states
 }
 
-func (s *stream) read(ctx context.Context) (map[string]string, error) {
-	states := map[string]string{}
+// states are those of the types by account.
+type states map[string]map[string]string
 
-	return states, s.srv.service.Read(ctx, s.user, func(r *groupware.Reader) error {
-		for name, k := range s.types {
-			states[name] = stateOf(r.State(k))
+// since returns what differs from states that a client knows.
+func (s states) since(known states) states {
+	fresh := states{}
+
+	for account, types := range s {
+		for name, state := range types {
+			if state == known[account][name] {
+				continue
+			}
+
+			if fresh[account] == nil {
+				fresh[account] = map[string]string{}
+			}
+
+			fresh[account][name] = state
 		}
-
-		return nil
-	})
-}
-
-func (s *stream) id() string {
-	parts := []string{}
-	for _, name := range jsobj.SortedKeys(s.states) {
-		parts = append(parts, s.states[name])
 	}
 
-	return strings.Join(parts, ".")
+	return fresh
 }
 
-func (s *stream) follow(ctx context.Context, changed <-chan struct{}) {
+// states reads the states of the types in the account of a person and in those
+// where they subscribe to something. It also returns the numbers of the
+// accounts.
+func (s *Server) states(ctx context.Context, u *groupware.User, types map[string]store.Kind) (states, []int64, error) {
+	hosts, err := s.service.Hosts(ctx, u)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	all, accounts := states{}, []int64{}
+
+	read := func(u *groupware.User, subject string) error {
+		found := map[string]string{}
+
+		err := s.service.Read(ctx, u, func(r *groupware.Reader) error {
+			for name, k := range types {
+				if u.Host == nil || k != store.ShareNotice && mayHear(u, k) {
+					found[name] = stateIn(r, k)
+				}
+			}
+
+			return nil
+		})
+		if err == nil {
+			all[subject], accounts = found, append(accounts, u.Account)
+		}
+
+		return err
+	}
+
+	if err := read(u, u.Subject); err != nil {
+		return nil, nil, err
+	}
+
+	for _, h := range hosts {
+		if !h.Subscribed {
+			continue
+		}
+
+		there := u.In(h.Account)
+		there.Calendars, there.Contacts = h.Calendars, h.Contacts
+
+		// The share may have ended in the meantime.
+		if err := read(there, h.Subject); err != nil && !errors.Is(err, groupware.ErrNotFound) && !errors.Is(err, store.ErrNotFound) {
+			return nil, nil, err
+		}
+	}
+
+	return all, accounts, nil
+}
+
+func mayHear(u *groupware.User, k store.Kind) bool {
+	if k == store.EventNotice {
+		return u.Calendars
+	}
+
+	return u.May(k)
+}
+
+func (s *stream) read(ctx context.Context) (states, error) {
+	all, accounts, err := s.srv.states(ctx, s.user, s.types)
+	if err == nil {
+		s.listen(accounts)
+	}
+
+	return all, err
+}
+
+func (s *stream) id() string { return short(string(asDeterministic(s.states))) }
+
+func (s *stream) follow(ctx context.Context) {
 	var pings <-chan time.Time
 
 	if s.ping > 0 {
@@ -258,7 +376,7 @@ func (s *stream) follow(ctx context.Context, changed <-chan struct{}) {
 			}
 
 			continue
-		case <-changed:
+		case <-s.c:
 		case <-again.C:
 		}
 
@@ -276,14 +394,7 @@ func (s *stream) update(ctx context.Context) (sent bool, _ error) {
 		return false, err
 	}
 
-	fresh := map[string]string{}
-
-	for name, state := range next {
-		if state != s.states[name] {
-			fresh[name] = state
-		}
-	}
-
+	fresh := next.since(s.states)
 	if s.states = next; len(fresh) == 0 {
 		return false, nil
 	}
@@ -292,17 +403,17 @@ func (s *stream) update(ctx context.Context) (sent bool, _ error) {
 }
 
 func (s *stream) write(text string) error {
-	_ = s.c.SetWriteDeadline(time.Now().Add(eventWrite))
+	_ = s.control.SetWriteDeadline(time.Now().Add(eventWrite))
 
 	if _, err := strings.NewReader(text).WriteTo(s.w); err != nil {
 		return err
 	}
 
-	return s.c.Flush()
+	return s.control.Flush()
 }
 
-func (s *stream) change(states map[string]string) error {
-	raw := asDeterministic(map[string]any{"@type": "StateChange", "changed": map[string]any{s.user.Subject: states}})
+func (s *stream) change(all states) error {
+	raw := asDeterministic(map[string]any{"@type": "StateChange", "changed": all})
 
 	return s.write("event: state\nid: " + s.id() + "\ndata: " + string(raw) + "\n\n")
 }

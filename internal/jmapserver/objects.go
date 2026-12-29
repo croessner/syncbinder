@@ -8,6 +8,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/jsobj"
@@ -94,11 +95,36 @@ type getResponse struct {
 }
 
 func (t *turn) newGet(state string) *getResponse {
-	return &getResponse{AccountID: t.user.Subject, State: state, List: []groupware.Object{}, NotFound: []string{}}
+	return &getResponse{AccountID: t.account, State: state, List: []groupware.Object{}, NotFound: []string{}}
 }
 
 // stateOf writes the number of a change as a state.
 func stateOf(n int64) string { return strconv.FormatInt(n, 36) }
+
+// stateIn is the state of a type in an account. In that of somebody else it
+// also depends on what the user may see.
+func stateIn(r *groupware.Reader, k store.Kind) string { return stateOf(r.State(k)) + suffix(r) }
+
+func suffix(r *groupware.Reader) string {
+	if a := r.Access(); a != "" {
+		return "." + a
+	}
+
+	return ""
+}
+
+// numberIn reads the number in a state that ends as it would now. With another
+// end nobody knows what changed.
+func numberIn(state, end string) (int64, error) {
+	number, ok := strings.CutSuffix(state, end)
+
+	n, known := parseState(number)
+	if !ok || !known {
+		return 0, &methodError{Type: errCannotCalculate}
+	}
+
+	return n, nil
+}
 
 func parseState(s string) (int64, bool) {
 	n, err := strconv.ParseInt(s, 36, 64)
@@ -152,25 +178,29 @@ func changesOf(d *dataType) method {
 			return nil, merr
 		}
 
-		from, ok := parseState(since)
-		if !ok {
-			return nil, &methodError{Type: errCannotCalculate}
-		}
-
-		out := &changesResponse{AccountID: t.user.Subject, OldState: since}
+		out := &changesResponse{AccountID: t.account, OldState: since}
 
 		return out, t.read(ctx, func(r *groupware.Reader) error {
+			from, err := numberIn(since, suffix(r))
+			if err != nil {
+				return err
+			}
+
 			c, err := r.Since(ctx, d.kind, from, limit)
 			if err != nil {
 				return err
 			}
 
-			out.NewState, out.HasMore = stateOf(c.To), c.More
-			out.Created, out.Updated, out.Destroyed = filled(c.Created), filled(c.Updated), filled(c.Destroyed)
+			out.fill(r, c)
 
 			return nil
 		})
 	}
+}
+
+func (c *changesResponse) fill(r *groupware.Reader, found *store.Changes) {
+	c.NewState, c.HasMore = stateOf(found.To)+suffix(r), found.More
+	c.Created, c.Updated, c.Destroyed = filled(found.Created), filled(found.Updated), filled(found.Destroyed)
 }
 
 type setRequest struct {
@@ -198,7 +228,7 @@ func (t *turn) readSet(args object, more map[string]any) (*setRequest, *methodEr
 	}
 
 	if len(q.create)+len(update)+len(destroy) > maxObjectsInSet {
-		return nil, &methodError{Type: errRequestTooLarge, Description: "at most " + strconv.Itoa(maxObjectsInSet) + " objects"}
+		return nil, tooManySet()
 	}
 
 	q.update = map[string]groupware.Object{}
@@ -219,6 +249,10 @@ func (t *turn) readSet(args object, more map[string]any) (*setRequest, *methodEr
 	}
 
 	return q, nil
+}
+
+func tooManySet() *methodError {
+	return &methodError{Type: errRequestTooLarge, Description: "at most " + strconv.Itoa(maxObjectsInSet) + " objects"}
 }
 
 func (q *setRequest) check(state string) error {
@@ -243,7 +277,7 @@ type setResponse struct {
 
 func (t *turn) newSet() *setResponse {
 	return &setResponse{
-		AccountID: t.user.Subject, Created: map[string]groupware.Object{}, Updated: map[string]any{}, Destroyed: []string{},
+		AccountID: t.account, Created: map[string]groupware.Object{}, Updated: map[string]any{}, Destroyed: []string{},
 		NotCreated: map[string]*setError{}, NotUpdated: map[string]*setError{}, NotDestroyed: map[string]*setError{},
 	}
 }

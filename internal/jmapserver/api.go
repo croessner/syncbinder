@@ -24,9 +24,13 @@ const (
 	capParse     = "urn:ietf:params:jmap:calendars:parse"
 	capContacts  = "urn:ietf:params:jmap:contacts"
 	capMail      = "urn:ietf:params:jmap:mail" // of the mail store
+
+	capPrincipals   = "urn:ietf:params:jmap:principals"
+	capOwner        = "urn:ietf:params:jmap:principals:owner" // of an account only
+	capAvailability = "urn:ietf:params:jmap:principals:availability"
 )
 
-var capabilities = []string{capCore, capCalendars, capParse, capContacts}
+var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability}
 
 // The limits of the core capability (RFC 8620 §2).
 const (
@@ -124,11 +128,16 @@ const (
 	errAnchorNotFound    = "anchorNotFound"
 	errNotSupported      = "accountNotSupportedByMethod"
 	errFromNotFound      = "fromAccountNotFound"
+	errFromNotSupported  = "fromAccountNotSupportedByMethod"
 	errTooManyChanges    = "tooManyChanges"
 	errTooLongPeriod     = "expandDurationTooLarge"
 	errOccurrences       = "cannotCalculateOccurrences"
 	errUnsupportedFilter = "unsupportedFilter"
 	errUnsupportedSort   = "unsupportedSort"
+	errNotFound          = "notFound"
+	errForbidden         = "forbidden"
+	errTooLarge          = "tooLarge"
+	errRateLimit         = "rateLimit"
 )
 
 func invalidArguments(format string, a ...any) *methodError {

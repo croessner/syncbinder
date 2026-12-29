@@ -14,18 +14,23 @@ import (
 	"github.com/croessner/syncbinder/internal/store"
 )
 
-// rights are those of the owner. Nothing can be shared yet.
-var rights = map[store.Kind]groupware.Object{
-	store.Calendar: {
-		"mayReadFreeBusy": true, "mayReadItems": true, "mayWriteAll": true, "mayWriteOwn": true, "mayUpdatePrivate": true, "mayRSVP": true,
-		"mayShare": false, "mayDelete": true,
-	},
-	store.AddressBook: {"mayRead": true, "mayWrite": true, "mayShare": false, "mayDelete": true},
-}
+// viewCollection is a calendar or an address book as the client sees it. shares
+// are the rights of others, nil if the user may not know them.
+func viewCollection(r *groupware.Reader, c *store.Collection, shares map[string]groupware.Rights) groupware.Object {
+	rights := r.Rights(c)
+	o := groupware.Object{"id": c.ID, "isDefault": groupware.IsDefault(c), "shareWith": nil, "myRights": rights.Object(c.Kind)}
 
-// viewCollection is a calendar or an address book as the client sees it.
-func viewCollection(c *store.Collection) groupware.Object {
-	o := groupware.Object{"id": c.ID, "isDefault": groupware.IsDefault(c), "shareWith": nil, "myRights": jsobj.Clone(rights[c.Kind])}
+	if rights&groupware.MayShare != 0 && len(shares) > 0 {
+		with := groupware.Object{}
+
+		for who, rights := range shares {
+			if id := groupware.PublicID(who); id != "" {
+				with[id] = rights.Object(c.Kind)
+			}
+		}
+
+		o["shareWith"] = with
+	}
 
 	for name, standard := range groupware.Properties(c.Kind) {
 		if v, ok := c.Data[name]; ok {
@@ -55,10 +60,6 @@ func stored(k store.Kind, o, before, old groupware.Object) (groupware.Object, er
 		}
 	}
 
-	if with, _ := o["shareWith"].(groupware.Object); len(with) > 0 {
-		return nil, &setError{Type: "forbidden", Properties: []string{"shareWith"}, Description: "sharing is not possible"}
-	}
-
 	settable := groupware.Properties(k)
 
 	for name, v := range o {
@@ -75,6 +76,42 @@ func stored(k store.Kind, o, before, old groupware.Object) (groupware.Object, er
 	return data, nil
 }
 
+// sharesOf reads the property shareWith. The result has the principals whose
+// rights change.
+func sharesOf(k store.Kind, o, before groupware.Object) (map[string]groupware.Rights, error) {
+	want := map[string]groupware.Rights{}
+
+	if jsobj.Equal(o["shareWith"], before["shareWith"]) {
+		return want, nil
+	}
+
+	with, ok := o["shareWith"].(groupware.Object)
+	if !ok && o["shareWith"] != nil {
+		return nil, wrongProperty("shareWith", "not an object")
+	}
+
+	for _, id := range jsobj.Keys(before["shareWith"]) {
+		if with[id] == nil {
+			want[groupware.PrincipalOf(id)] = 0
+		}
+	}
+
+	for _, id := range jsobj.Keys(with) {
+		if with[id] == nil {
+			continue
+		}
+
+		rights, err := groupware.ReadRights(k, with[id])
+		if err != nil {
+			return nil, wrongProperty("shareWith", err.Error())
+		}
+
+		want[groupware.PrincipalOf(id)] = rights
+	}
+
+	return want, nil
+}
+
 func collectionProperties(k store.Kind) []string {
 	return append(jsobj.SortedKeys(groupware.Properties(k)), "id", "isDefault", "shareWith", "myRights")
 }
@@ -89,9 +126,14 @@ func collectionGet(d *dataType) method {
 		var out *getResponse
 
 		merr = t.read(ctx, func(r *groupware.Reader) error {
-			out = t.newGet(stateOf(r.State(d.kind)))
+			out = t.newGet(stateIn(r, d.kind))
 
 			all, err := r.Collections(ctx, d.kind)
+			if err != nil {
+				return err
+			}
+
+			shares, err := r.ShareWith(ctx)
 			if err != nil {
 				return err
 			}
@@ -99,7 +141,7 @@ func collectionGet(d *dataType) method {
 			known := map[string]groupware.Object{}
 
 			for _, c := range all {
-				known[c.ID] = viewCollection(c)
+				known[c.ID] = viewCollection(r, c, shares[c.ID])
 				if q.ids == nil {
 					out.List = append(out.List, q.pick(known[c.ID]))
 				}
@@ -149,6 +191,7 @@ type collectionRun struct {
 
 	contents bool
 	out      *setResponse
+	shares   map[string]map[string]groupware.Rights
 }
 
 // noted puts an error that concerns one object where it belongs, and returns
@@ -169,13 +212,17 @@ func noted(err error, where map[string]*setError, id string) error {
 }
 
 func (s *collectionRun) run(ctx context.Context, w *groupware.Writer, standard *string) error {
-	s.out.OldState = stateOf(w.State(s.kind))
+	s.out.OldState = stateIn(&w.Reader, s.kind)
 	if err := s.check(s.out.OldState); err != nil {
 		return err
 	}
 
 	all, err := w.Collections(ctx, s.kind)
 	if err != nil {
+		return err
+	}
+
+	if s.shares, err = w.ShareWith(ctx); err != nil {
 		return err
 	}
 
@@ -194,7 +241,7 @@ func (s *collectionRun) run(ctx context.Context, w *groupware.Writer, standard *
 		}
 	}
 
-	s.out.NewState = stateOf(w.State(s.kind))
+	s.out.NewState = stateIn(&w.Reader, s.kind)
 
 	return nil
 }
@@ -227,15 +274,37 @@ func (s *collectionRun) make(ctx context.Context, w *groupware.Writer, name stri
 		return err
 	}
 
+	want, err := sharesOf(s.kind, s.create[name], nil)
+	if err != nil {
+		return err
+	}
+
 	c, err := w.AddCollection(ctx, s.kind, "", data)
 	if err != nil {
 		return err
 	}
 
+	if err := s.share(ctx, w, c, want); err != nil {
+		return errors.Join(err, w.DeleteCollection(ctx, c, true))
+	}
+
 	s.created[name] = c.ID
-	s.out.Created[name] = news(s.create[name], viewCollection(c))
+	s.out.Created[name] = news(s.create[name], viewCollection(&w.Reader, c, s.shares[c.ID]))
 
 	return nil
+}
+
+func (s *collectionRun) share(ctx context.Context, w *groupware.Writer, c *store.Collection, want map[string]groupware.Rights) error {
+	if len(want) == 0 {
+		return nil
+	}
+
+	err := w.Share(ctx, c, want)
+	if err == nil {
+		s.shares, err = w.ShareWith(ctx)
+	}
+
+	return err
 }
 
 func (s *collectionRun) change(ctx context.Context, w *groupware.Writer, c *store.Collection, patch groupware.Object) error {
@@ -243,7 +312,7 @@ func (s *collectionRun) change(ctx context.Context, w *groupware.Writer, c *stor
 		return groupware.ErrNotFound
 	}
 
-	before := viewCollection(c)
+	before := viewCollection(&w.Reader, c, s.shares[c.ID])
 
 	n, err := jsobj.Apply(before, patch)
 	if err != nil {
@@ -268,11 +337,27 @@ func (s *collectionRun) change(ctx context.Context, w *groupware.Writer, c *stor
 		return err
 	}
 
+	want, err := sharesOf(s.kind, n, before)
+	if err != nil {
+		return err
+	}
+
+	// A refusal must leave nothing behind.
+	if len(want) > 0 {
+		if _, _, err := w.MayGive(ctx, c, want); err != nil {
+			return err
+		}
+	}
+
 	if _, err := w.UpdateCollection(ctx, c, data); err != nil {
 		return err
 	}
 
-	s.out.Updated[c.ID] = orNil(news(n, viewCollection(c)))
+	if err := s.share(ctx, w, c, want); err != nil {
+		return err
+	}
+
+	s.out.Updated[c.ID] = orNil(news(n, viewCollection(&w.Reader, c, s.shares[c.ID])))
 
 	return nil
 }

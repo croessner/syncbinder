@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -48,6 +49,12 @@ const (
 	Event
 	AddressBook
 	Contact
+	// EventNotice tells that somebody else changed an event, ShareNotice that
+	// somebody shared something or does so no longer.
+	EventNotice
+	ShareNotice
+
+	kinds = iota
 )
 
 // Of is the kind of the objects in a collection of this kind.
@@ -113,17 +120,25 @@ func wrap(err error) error {
 	return err
 }
 
+// Person is who logs in.
+type Person struct {
+	Subject, Name, Display string
+	Attribute              string // that the subject comes from at the login server
+	Groups                 []string
+}
+
 // Account is a person with the calendars and address books that belong to
 // them.
 type Account struct {
-	Tenant, Subject, Name string
-	Attribute             string // that the subject comes from at the login server
-	ID                    int64
-	Seq, Floor            int64
-	States                []int64
-	Zones                 string // the version of the time zone rules
-	TimeZone              string // the person's own, if known
-	Created, Seen         time.Time
+	Person
+
+	Tenant        string
+	ID            int64
+	Seq, Floor    int64
+	States        []int64
+	Zones         string // the version of the time zone rules
+	TimeZone      string // the person's own, if known
+	Created, Seen time.Time
 }
 
 // State is the number of the last change of a kind, or a later one if the traces
@@ -133,12 +148,12 @@ func (a *Account) State(k Kind) int64 { return max(a.States[k-1], a.Floor) }
 // Empty reports whether nothing was ever stored in the account.
 func (a *Account) Empty() bool { return a.Seq == a.ID<<32 }
 
-const accountColumns = `tenant, id, subject, name, attribute, seq, floor, states, zones, time_zone, created, seen`
+const accountColumns = `tenant, id, subject, name, display, groups, attribute, seq, floor, states, zones, time_zone, created, seen`
 
 func scanAccount(row pgx.CollectableRow) (*Account, error) {
 	a := &Account{}
 
-	return a, row.Scan(&a.Tenant, &a.ID, &a.Subject, &a.Name, &a.Attribute, &a.Seq, &a.Floor, &a.States, &a.Zones, &a.TimeZone, &a.Created, &a.Seen)
+	return a, row.Scan(&a.Tenant, &a.ID, &a.Subject, &a.Name, &a.Display, &a.Groups, &a.Attribute, &a.Seq, &a.Floor, &a.States, &a.Zones, &a.TimeZone, &a.Created, &a.Seen)
 }
 
 func one[T any](ctx context.Context, q querier, scan pgx.RowToFunc[T], sql string, args ...any) (T, error) {
@@ -166,35 +181,53 @@ func all[T any](ctx context.Context, q querier, scan pgx.RowToFunc[T], sql strin
 }
 
 // Login returns the account of a person, and creates it at the first login.
-// fresh reports the latter. If the person had another name before, renamed is
-// asked whether that is in order.
-func (s *Store) Login(ctx context.Context, tenant, subject, attribute, name string, renamed func(before string) error) (a *Account, fresh bool, err error) {
-	a, err = s.Find(ctx, tenant, subject)
+// noted reports that it was the first one, or that something about the person
+// is new, or that a day has passed. If the person had another name before,
+// renamed is asked whether that is in order.
+func (s *Store) Login(ctx context.Context, tenant string, p Person, renamed func(before string) error) (a *Account, noted bool, err error) {
+	if p.Groups == nil {
+		p.Groups = []string{}
+	}
+
+	a, err = s.Find(ctx, tenant, p.Subject)
 
 	switch {
 	case errors.Is(err, ErrNotFound):
 	case err != nil:
 		return nil, false, err
-	case a.Attribute != attribute:
+	case a.Attribute != p.Attribute:
 		return nil, false, ErrAttribute
-	case a.Name != name:
+	case a.Name != p.Name:
 		if err := renamed(a.Name); err != nil {
 			return nil, false, err
 		}
-	case time.Since(a.Seen) < 24*time.Hour:
+	case time.Since(a.Seen) < 24*time.Hour && a.Display == p.Display && slices.Equal(a.Groups, p.Groups):
 		return a, false, nil
 	}
 
 	// With several logins at once, one of them creates the account.
-	a, err = one(ctx, s.pool, scanAccount, `INSERT INTO accounts (id, seq, floor, states, tenant, subject, name, attribute, zones) OVERRIDING SYSTEM VALUE
-		SELECT n.id, n.id << 32, n.id << 32, array_fill(n.id << 32, ARRAY[4]), $1, $2, $3, $4, version
+	a, err = one(ctx, s.pool, scanAccount, `INSERT INTO accounts (id, seq, floor, states, tenant, subject, name, display, groups, attribute, zones) OVERRIDING SYSTEM VALUE
+		SELECT n.id, n.id << 32, n.id << 32, array_fill(n.id << 32, ARRAY[$7::integer]), $1, $2, $3, $4, $5, $6, version
 		FROM (SELECT nextval(pg_get_serial_sequence('accounts', 'id')) AS id) n, zone_active
-		ON CONFLICT (tenant, subject) DO UPDATE SET name = excluded.name, seen = now() RETURNING `+accountColumns, tenant, subject, name, attribute)
+		ON CONFLICT (tenant, subject) DO UPDATE SET name = excluded.name, display = excluded.display, groups = excluded.groups, seen = now()
+		RETURNING `+accountColumns, tenant, p.Subject, p.Name, p.Display, p.Groups, p.Attribute, kinds)
 	if errors.Is(err, ErrNotFound) {
 		return nil, false, fmt.Errorf("%w: no version of the time zone rules is active", ErrDatabase)
 	}
 
-	return a, err == nil && a.Empty(), err
+	return a, err == nil, err
+}
+
+// ByIDs returns the accounts with these numbers.
+func (s *Store) ByIDs(ctx context.Context, tenant string, ids []int64) (map[int64]*Account, error) {
+	found, err := all(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND id = ANY($2)`, tenant, ids)
+
+	byID := make(map[int64]*Account, len(found))
+	for _, a := range found {
+		byID[a.ID] = a
+	}
+
+	return byID, err
 }
 
 // Accounts returns the accounts of a tenant after the given subject.
@@ -231,6 +264,14 @@ type View struct {
 	*Account
 
 	q querier
+	// only are the collections that somebody else may see, nil for the owner.
+	only []string
+}
+
+// Only is the view of somebody who sees only these collections, and no secret
+// events.
+func (v *View) Only(collections []string) *View {
+	return &View{v.Account, v.q, append([]string{}, collections...)}
 }
 
 // View calls f with an account as it is now.
@@ -241,7 +282,7 @@ func (s *Store) View(ctx context.Context, tenant string, id int64, f func(*View)
 			return err
 		}
 
-		return f(&View{a, tx})
+		return f(&View{Account: a, q: tx})
 	}))
 }
 
@@ -261,7 +302,7 @@ func (s *Store) Change(ctx context.Context, tenant string, id int64, f func(*Cha
 			return err
 		}
 
-		c := &Change{View{a, tx}, a.Seq}
+		c := &Change{View{Account: a, q: tx}, a.Seq}
 		if err := f(c); err != nil {
 			return err
 		}

@@ -81,7 +81,7 @@ type asked struct {
 }
 
 func (s *itemRun) run(ctx context.Context) error {
-	s.out.OldState = stateOf(s.w.State(s.kind))
+	s.out.OldState = stateIn(&s.w.Reader, s.kind)
 	if err := s.check(s.out.OldState); err != nil {
 		return err
 	}
@@ -133,7 +133,7 @@ func (s *itemRun) run(ctx context.Context) error {
 		}
 	}
 
-	s.out.NewState = stateOf(s.w.State(s.kind))
+	s.out.NewState = stateIn(&s.w.Reader, s.kind)
 
 	return nil
 }

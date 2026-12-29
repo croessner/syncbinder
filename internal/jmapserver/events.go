@@ -34,7 +34,7 @@ func (s *itemRun) addresses(o groupware.Object) bool {
 	return hasPeople(o, func(p groupware.Object) bool {
 		a := jsobj.Text(p, "calendarAddress")
 
-		return a != "" && !s.isUser(a)
+		return a != "" && !slices.ContainsFunc(s.w.Addresses(), func(own string) bool { return strings.EqualFold(own, a) })
 	})
 }
 
@@ -129,7 +129,7 @@ func (s *itemRun) finishEvent(k *work, n *store.Item) error {
 	}
 
 	person := func(p groupware.Object) bool { return p["calendarAddress"] != nil }
-	if all := s.user.Addresses(); n.Data["organizerCalendarAddress"] == nil && len(all) > 0 && hasPeople(n.Data, person) && !hasPeople(old, person) {
+	if all := s.w.OwnerAddresses(); n.Data["organizerCalendarAddress"] == nil && len(all) > 0 && hasPeople(n.Data, person) && !hasPeople(old, person) {
 		n.Data["organizerCalendarAddress"] = all[0]
 	}
 

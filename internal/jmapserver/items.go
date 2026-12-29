@@ -44,11 +44,7 @@ func (t *turn) complete(o groupware.Object) {
 func (t *turn) isOrigin(o groupware.Object) bool {
 	organizer := jsobj.Text(o, "organizerCalendarAddress")
 
-	return organizer == "" || t.isUser(organizer)
-}
-
-func (t *turn) isUser(address string) bool {
-	return slices.ContainsFunc(t.user.Addresses(), func(a string) bool { return strings.EqualFold(a, address) })
+	return organizer == "" || slices.ContainsFunc(t.user.OwnerAddresses(), func(a string) bool { return strings.EqualFold(a, organizer) })
 }
 
 func cardGet(ctx context.Context, t *turn, args object) (any, *methodError) {
@@ -60,7 +56,7 @@ func cardGet(ctx context.Context, t *turn, args object) (any, *methodError) {
 	var out *getResponse
 
 	merr = t.read(ctx, func(r *groupware.Reader) error {
-		out = t.newGet(stateOf(r.State(store.Contact)))
+		out = t.newGet(stateIn(r, store.Contact))
 
 		items, err := t.items(ctx, r, store.Contact, q.ids)
 		if err != nil {
@@ -178,7 +174,7 @@ func (t *turn) events(ctx context.Context, r *groupware.Reader, q *eventRequest)
 		return nil, invalidArguments("the time zone is not known")
 	}
 
-	out := t.newGet(stateOf(r.State(store.Event)))
+	out := t.newGet(stateIn(r, store.Event))
 
 	if q.ids == nil {
 		items, err := t.items(ctx, r, store.Event, nil)
@@ -226,7 +222,7 @@ func (t *turn) events(ctx context.Context, r *groupware.Reader, q *eventRequest)
 			continue
 		}
 
-		if o, err = q.show(t, r, o); err != nil {
+		if o, err = q.show(r, o); err != nil {
 			return nil, err
 		}
 
@@ -267,7 +263,7 @@ func (t *turn) instanceView(o groupware.Object, i *store.Item, recurrence string
 }
 
 // show reduces an event to what the client asked for.
-func (q *eventRequest) show(t *turn, r *groupware.Reader, o groupware.Object) (groupware.Object, error) {
+func (q *eventRequest) show(r *groupware.Reader, o groupware.Object) (groupware.Object, error) {
 	if q.wants("utcStart") || q.wants("utcEnd") {
 		start, end, err := times(r, o, q.floating)
 		if err != nil {
@@ -286,7 +282,7 @@ func (q *eventRequest) show(t *turn, r *groupware.Reader, o groupware.Object) (g
 	}
 
 	if q.reduce {
-		t.reduce(o)
+		groupware.ReduceParticipants(o, r.Addresses())
 	}
 
 	if q.properties == nil {
@@ -340,43 +336,4 @@ func times(r *groupware.Reader, o groupware.Object, floating *time.Location) (st
 	}
 
 	return s.Times()
-}
-
-// reduce leaves out the participants that are neither owners nor the user.
-func (t *turn) reduce(o groupware.Object) {
-	keep := func(p any) bool {
-		one, _ := p.(groupware.Object)
-
-		return one["isOwner"] == true || t.isUser(jsobj.Text(one, "calendarAddress"))
-	}
-
-	filter := func(all groupware.Object) {
-		for id, p := range all {
-			if !keep(p) {
-				delete(all, id)
-			}
-		}
-	}
-
-	all, _ := o["participants"].(groupware.Object)
-	filter(all)
-
-	overrides, _ := o["recurrenceOverrides"].(groupware.Object)
-
-	for _, v := range overrides {
-		patch, _ := v.(groupware.Object)
-
-		for pointer, v := range patch {
-			path := jsobj.Path(pointer)
-
-			switch {
-			case path[0] != "participants":
-			case len(path) == 1:
-				set, _ := v.(groupware.Object)
-				filter(set)
-			case all[path[1]] == nil && (len(path) > 2 || !keep(v)):
-				delete(patch, pointer)
-			}
-		}
-	}
 }

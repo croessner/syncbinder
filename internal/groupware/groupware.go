@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,7 +51,9 @@ type Refusal struct {
 }
 
 func (r *Refusal) Error() string {
-	return strings.TrimSuffix(strings.Join([]string{r.Kind.Error(), r.Property, r.Text}, ": "), ": ")
+	parts := slices.DeleteFunc([]string{r.Kind.Error(), r.Property, r.Text}, func(s string) bool { return s == "" })
+
+	return strings.Join(parts, ": ")
 }
 
 func (r *Refusal) Unwrap() error { return r.Kind }
@@ -91,20 +94,25 @@ type Tenant struct {
 	// starts with.
 	CalendarName, AddressBookName string
 	Limits                        Limits
+	// Directory finds persons who were never here; it may be nil.
+	Directory Directory
 }
 
 // Service is the entrance of the package.
 type Service struct {
 	Store *store.Store
 	Now   func() time.Time
+	// Sent is called when news waits for Deliver; it may be nil.
+	Sent func()
 
-	mu    sync.Mutex
-	zones map[string]*caltime.Zones
+	mu     sync.Mutex
+	zones  map[string]*caltime.Zones
+	missed map[string]*misses
 }
 
 // New returns the service on a database.
 func New(s *store.Store) *Service {
-	return &Service{Store: s, Now: time.Now, zones: map[string]*caltime.Zones{}}
+	return &Service{Store: s, Now: time.Now, zones: map[string]*caltime.Zones{}, missed: map[string]*misses{}}
 }
 
 // Zones returns a version of the time zone rules.
@@ -147,7 +155,13 @@ type User struct {
 	Subject, Attribute string
 	Name, DisplayName  string
 	Groups             []string
-	Account            int64
+	// Account is the one that is read or changed. Host is the person that it
+	// belongs to, nil if it is the user.
+	Account int64
+	Host    *store.Account
+	home    int64 // the account of the user, if there is a host
+	// ClientIP is where the request came from.
+	ClientIP string
 	// Calendars and Contacts say what the login is good for.
 	Calendars, Contacts bool
 }
@@ -162,9 +176,13 @@ func (u *User) May(k store.Kind) bool {
 }
 
 // Addresses are the calendar addresses of the user.
-func (u *User) Addresses() []string {
-	if at := strings.IndexByte(u.Name, '@'); at > 0 && at < len(u.Name)-1 {
-		return []string{"mailto:" + u.Name}
+func (u *User) Addresses() []string { return AddressesOf(u.Name) }
+
+// AddressesOf returns the calendar addresses that follow from the name of an
+// account.
+func AddressesOf(name string) []string {
+	if at := strings.IndexByte(name, '@'); at > 0 && at < len(name)-1 {
+		return []string{"mailto:" + name}
 	}
 
 	return nil
@@ -173,7 +191,11 @@ func (u *User) Addresses() []string {
 // Open finds the account of a user, and creates it at the first login. If the
 // user had another name before, renamed is asked whether that is in order.
 func (s *Service) Open(ctx context.Context, u *User, renamed func(before string) error) error {
-	a, _, err := s.Store.Login(ctx, u.Tenant.Name, u.Subject, u.Attribute, u.Name, renamed)
+	a, noted, err := s.Store.Login(ctx, u.Tenant.Name, store.Person{Subject: u.Subject, Name: u.Name, Display: u.DisplayName, Attribute: u.Attribute, Groups: u.Groups}, renamed)
+	if err == nil && noted {
+		err = s.Know(ctx, u)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -195,20 +217,42 @@ func (s *Service) Open(ctx context.Context, u *User, renamed func(before string)
 	})
 }
 
+// Know notes a person and their groups as principals.
+func (s *Service) Know(ctx context.Context, u *User) error {
+	all := []store.Principal{{ID: store.PersonPrefix + u.Subject, Name: u.Name, Display: u.DisplayName}}
+	for _, g := range u.Groups {
+		all = append(all, store.Principal{ID: store.GroupPrefix + g, Name: g})
+	}
+
+	return s.Store.PutPrincipals(ctx, u.Tenant.Name, all...)
+}
+
 // Reader reads an account for a user. Everything it returns belongs to one
 // moment.
 type Reader struct {
+	// View shows what the user may see. Items and collections are read by the
+	// methods of Reader, which also show them as the user sees them.
 	*store.View
 
 	User  *User
 	Rules *caltime.Zones
 	Now   time.Time
+
+	whole    *store.View       // as the owner sees it
+	rights   map[string]Rights // by collection, nil for the owner
+	delegate bool
+	settings map[string]Object // of the user, by collection
 }
 
 func (s *Service) reader(ctx context.Context, u *User, v *store.View) (Reader, error) {
 	z, err := s.zonesFrom(ctx, v.ZoneRules, v.Zones)
 
-	return Reader{View: v, User: u, Rules: z, Now: s.Now().UTC()}, err
+	r := Reader{View: v, whole: v, User: u, Rules: z, Now: s.Now().UTC()}
+	if err == nil {
+		err = r.admit(ctx)
+	}
+
+	return r, err
 }
 
 // Read calls f with the account of the user.
@@ -231,19 +275,30 @@ type Writer struct {
 	stored int64 // bytes of files that came with items
 	// files came with items that are not stored yet.
 	files map[string]*store.File
+	sent  bool // news for other accounts
+	quiet bool // no news about events
 }
 
 // Write calls f with the account of the user and keeps the changes unless f
 // returns an error.
 func (s *Service) Write(ctx context.Context, u *User, f func(*Writer) error) error {
-	return s.Store.Change(ctx, u.Tenant.Name, u.Account, func(c *store.Change) error {
+	var w *Writer
+
+	err := s.Store.Change(ctx, u.Tenant.Name, u.Account, func(c *store.Change) error {
 		r, err := s.reader(ctx, u, &c.View)
 		if err != nil {
 			return err
 		}
 
-		return f(&Writer{Reader: r, c: c, files: map[string]*store.File{}})
+		w = &Writer{Reader: r, c: c, files: map[string]*store.File{}}
+
+		return f(w)
 	})
+	if err == nil && w.sent && s.Sent != nil {
+		s.Sent()
+	}
+
+	return err
 }
 
 // Location returns the time zone for events without one: that of the calendars

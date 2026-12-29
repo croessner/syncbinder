@@ -47,16 +47,49 @@ func Leave(i *store.Item, collection string) *Draft {
 }
 
 func (d *Draft) changes() bool {
-	return d.Old == nil || d.New == nil || !slices.Equal(d.Old.In, d.New.In) || !jsobj.Equal(d.Old.Data, d.New.Data)
+	return d.Old == nil || d.New == nil || d.New.Own != nil || !slices.Equal(d.Old.In, d.New.In) || !jsobj.Equal(d.Old.Data, d.New.Data)
 }
 
 // Apply does what the drafts want. A draft that breaks a rule gets an error and
 // is left out; the others count. What drafts do to each other counts only
 // after all of them. An error that is returned concerns all.
 func (w *Writer) Apply(ctx context.Context, k store.Kind, drafts []*Draft) error {
-	b := &batch{w: w, kind: k, known: map[string]*store.Collection{}, final: map[string][]*store.Item{}, before: map[string][]*store.Item{}}
+	b := &batch{w: w, kind: k}
 
-	all, err := w.Collections(ctx, k-1)
+	if !w.IsOwner() {
+		if err := b.permitted(ctx, drafts); err != nil {
+			return err
+		}
+	}
+
+	if err := b.apply(ctx, drafts); err != nil {
+		return err
+	}
+
+	if err := b.notify(ctx, drafts); err != nil || w.IsOwner() {
+		return err
+	}
+
+	for _, d := range drafts {
+		if d.Err == nil && d.New != nil {
+			own := d.New.Own
+			if own == nil {
+				own = b.own[d.New.ID]
+			}
+
+			d.New = w.asSeen(d.New, own)
+		}
+	}
+
+	return nil
+}
+
+// apply does what the drafts of whole items want.
+func (b *batch) apply(ctx context.Context, drafts []*Draft) error {
+	w := b.w
+	b.known, b.final, b.before = map[string]*store.Collection{}, map[string][]*store.Item{}, map[string][]*store.Item{}
+
+	all, err := w.whole.Collections(ctx, b.kind-1)
 	if err != nil {
 		return err
 	}
@@ -70,7 +103,11 @@ func (w *Writer) Apply(ctx context.Context, k store.Kind, drafts []*Draft) error
 	}
 
 	for _, d := range drafts {
-		if d.Err = b.check(ctx, d); d.Err != nil && !isRefusal(d.Err) {
+		if d.Err == nil {
+			d.Err = b.check(ctx, d)
+		}
+
+		if d.Err != nil && !isRefusal(d.Err) {
 			return d.Err
 		}
 	}
@@ -95,6 +132,7 @@ type batch struct {
 	usage  store.Usage
 	before map[string][]*store.Item // by UID
 	final  map[string][]*store.Item
+	own    map[string]Object // what the user set for themselves, by ID
 }
 
 // check completes the new item and checks it by itself.
@@ -105,6 +143,8 @@ func (b *batch) check(ctx context.Context, d *Draft) error {
 	}
 
 	n.Kind = b.kind
+	n.Private, n.Secret = b.kind == store.Event && privacy(n.Data) == "private", b.kind == store.Event && privacy(n.Data) == "secret"
+
 	if err := b.checkPlaces(n); err != nil {
 		return err
 	}
@@ -163,9 +203,12 @@ func (b *batch) count(d *Draft, items, files int64) error {
 	return nil
 }
 
+// placesOf are the properties in JMAP that name the collections of an item.
+var placesOf = map[store.Kind]string{store.Event: "calendarIds", store.Contact: "addressBookIds"}
+
 // checkPlaces checks the collections that an item lies in.
 func (b *batch) checkPlaces(n *store.Item) error {
-	property := map[store.Kind]string{store.Event: "calendarIds", store.Contact: "addressBookIds"}[b.kind]
+	property := placesOf[b.kind]
 
 	slices.Sort(n.In)
 
@@ -246,7 +289,7 @@ func (b *batch) arrange(ctx context.Context, drafts []*Draft) error {
 			}
 
 			if other := b.conflict(d.New); other != nil {
-				d.Err = &Refusal{Kind: ErrExists, Property: "uid", Item: other}
+				d.Err = b.exists(other)
 
 				continue
 			}
@@ -258,6 +301,15 @@ func (b *batch) arrange(ctx context.Context, drafts []*Draft) error {
 	b.privacy(drafts)
 
 	return nil
+}
+
+// exists refuses an item because of another one, which the user may not know.
+func (b *batch) exists(other *store.Item) error {
+	if r := &b.w.Reader; !r.IsOwner() && (other.Secret || !slices.ContainsFunc(other.In, func(id string) bool { return r.rights[id]&MayReadItems != 0 })) {
+		return &Refusal{Kind: ErrForbidden, Text: "this uid cannot be used here"}
+	}
+
+	return &Refusal{Kind: ErrExists, Property: "uid", Item: other}
 }
 
 // untouched collects what exists with the UIDs, and what of it no draft
@@ -279,7 +331,7 @@ func (b *batch) untouched(ctx context.Context, drafts []*Draft) error {
 		}
 	}
 
-	found, err := b.w.ItemsWith(ctx, b.kind, uids...)
+	found, err := b.w.whole.ItemsWith(ctx, b.kind, uids...)
 	if err != nil {
 		return err
 	}
@@ -304,8 +356,8 @@ func (b *batch) conflict(n *store.Item) *store.Item {
 	return nil
 }
 
-func privacy(i *store.Item) string {
-	if p := jsobj.Text(i.Data, "privacy"); p != "" {
+func privacy(o Object) string {
+	if p := jsobj.Text(o, "privacy"); p != "" {
 		return p
 	}
 
@@ -315,7 +367,7 @@ func privacy(i *store.Item) string {
 // privacy refuses all changes of a UID whose events would differ in it.
 func (b *batch) privacy(drafts []*Draft) {
 	for uid, items := range b.final {
-		if b.kind != store.Event || !slices.ContainsFunc(items, func(i *store.Item) bool { return privacy(i) != privacy(items[0]) }) {
+		if b.kind != store.Event || !slices.ContainsFunc(items, func(i *store.Item) bool { return privacy(i.Data) != privacy(items[0].Data) }) {
 			continue
 		}
 
@@ -359,7 +411,7 @@ func (b *batch) write(ctx context.Context, drafts []*Draft) error {
 
 		names[d.New.UID] = d.Names
 
-		if d.Old == nil || !jsobj.Equal(d.Old.Data, d.New.Data) {
+		if d.Old == nil || d.New.Own != nil || !jsobj.Equal(d.Old.Data, d.New.Data) {
 			changed[d.New.ID] = true
 		}
 	}
@@ -381,15 +433,21 @@ func (b *batch) put(ctx context.Context, d *Draft) error {
 		d.New.ID, d.New.Created = d.Old.ID, d.Old.Created
 	}
 
-	if err := b.w.c.PutItem(ctx, d.New); err != nil {
+	if err := b.w.c.PutItem(ctx, d.New, d.Old); err != nil {
 		return err
+	}
+
+	if d.New.Own != nil {
+		if err := b.w.c.SetItem(ctx, d.New.ID, b.w.User.Subject, d.New.Own); err != nil {
+			return err
+		}
 	}
 
 	files := Files(d.New.Data)
 
 	for _, id := range files {
 		if f := b.w.files[id]; f != nil {
-			if err := b.w.c.AddFile(ctx, f); err != nil {
+			if err := b.w.c.AddFile(ctx, f, b.w.User.Subject); err != nil {
 				return err
 			}
 
@@ -414,10 +472,12 @@ func in(items []*store.Item, collection string) (ids []string) {
 
 // entries brings the resources of a UID in line with its items.
 func (b *batch) entries(ctx context.Context, uid string, names map[string]string, changed map[string]bool) error {
-	have, err := b.w.EntriesWith(ctx, b.kind-1, uid)
+	have, err := b.w.whole.EntriesWith(ctx, b.kind-1, uid)
 	if err != nil {
 		return err
 	}
+
+	secret := len(b.final[uid]) > 0 && b.final[uid][0].Secret
 
 	for id := range b.known {
 		old, now := in(b.before[uid], id), in(b.final[uid], id)
@@ -434,10 +494,10 @@ func (b *batch) entries(ctx context.Context, uid string, names map[string]string
 			}
 
 			if err == nil {
-				err = b.w.c.PutEntry(ctx, b.kind, e)
+				err = b.w.c.PutEntry(ctx, b.kind, e, secret)
 			}
 		case !slices.Equal(old, now) || slices.ContainsFunc(now, func(id string) bool { return changed[id] }):
-			err = b.w.c.PutEntry(ctx, b.kind, have[at])
+			err = b.w.c.PutEntry(ctx, b.kind, have[at], secret)
 		}
 
 		if err != nil {
@@ -467,7 +527,7 @@ func (w *Writer) freeName(ctx context.Context, k store.Kind, collection, uid str
 	// Somebody may have used a name for another object before.
 	for n := 0; ; n++ {
 		if name != "" {
-			if _, err := w.Entry(ctx, collection, name+end); errors.Is(err, store.ErrNotFound) {
+			if _, err := w.whole.Entry(ctx, collection, name+end); errors.Is(err, store.ErrNotFound) {
 				return name + end, nil
 			} else if err != nil {
 				return "", err

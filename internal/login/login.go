@@ -103,7 +103,26 @@ func New(s *groupware.Service, t *groupware.Tenant, c config.Login, log *slog.Lo
 		k.token[protocol] = o
 	}
 
+	t.Directory = k.find
+
 	return k, nil
+}
+
+// find looks for a person whose name another one typed.
+func (k *Checker) find(ctx context.Context, u *groupware.User, name string) (*store.Person, error) {
+	ctx, cancel := context.WithTimeout(ctx, k.settings.Timeout.Std())
+	defer cancel()
+
+	v := k.password.Lookup(ctx, name, nauthilus.Facts{Protocol: names[config.JMAP], Method: "plain", SessionID: rand.Text(), ClientIP: u.ClientIP})
+
+	switch v.Result {
+	case nauthilus.OK:
+		return &store.Person{Subject: v.UniqueID, Name: v.Account, Display: v.DisplayName}, nil
+	case nauthilus.Invalid:
+		return nil, nil //nolint:nilnil // there is nobody
+	}
+
+	return nil, fmt.Errorf("people cannot be looked for: %s", v.Cause)
 }
 
 func host(address string) string {
@@ -310,7 +329,7 @@ func (k *Checker) decide(ctx context.Context, f nauthilus.Facts, protocol, way s
 	}
 
 	u := &groupware.User{
-		Tenant: k.Tenant, Subject: v.UniqueID, Attribute: v.Attribute, Name: v.Account, DisplayName: v.DisplayName, Groups: v.Groups,
+		Tenant: k.Tenant, Subject: v.UniqueID, Attribute: v.Attribute, Name: v.Account, DisplayName: v.DisplayName, Groups: v.Groups, ClientIP: f.ClientIP,
 		Calendars: protocol != config.CardDAV, Contacts: protocol != config.CalDAV,
 	}
 

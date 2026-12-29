@@ -38,27 +38,16 @@ func readFilter(raw jsonFilter, k store.Kind, loc *time.Location, depth int) (*f
 		return nil, nil
 	}
 
-	fields := object{}
-	if json.Unmarshal(raw, &fields) != nil {
-		return nil, invalidArguments("a filter is no object")
+	fields, operator, conditions, merr := readOperator(raw, depth)
+	if merr != nil {
+		return nil, merr
 	}
 
-	if depth > maxFilterDepth {
-		return nil, &methodError{Type: errUnsupportedFilter, Description: "the filter is too deep"}
-	}
-
-	if fields["operator"] == nil {
+	if operator == "" {
 		return readCondition(fields, k, loc)
 	}
 
-	f, conditions := &filter{}, []jsonFilter{}
-	if err := fields.take(map[string]any{"operator": &f.operator, "conditions": &conditions}); err != nil {
-		return nil, err
-	}
-
-	if !slices.Contains([]string{"AND", "OR", "NOT"}, f.operator) {
-		return nil, invalidArguments("the operator of a filter is AND, OR or NOT")
-	}
+	f := &filter{operator: operator}
 
 	for _, c := range conditions {
 		one, err := readFilter(c, k, loc, depth+1)
@@ -74,6 +63,43 @@ func readFilter(raw jsonFilter, k store.Kind, loc *time.Location, depth int) (*f
 	}
 
 	return f, nil
+}
+
+// readOperator reads one level of a filter. Without an operator it is a
+// condition with these fields.
+func readOperator(raw jsonFilter, depth int) (fields object, operator string, conditions []jsonFilter, _ *methodError) {
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil, "", nil, invalidArguments("a filter is no object")
+	}
+
+	if depth > maxFilterDepth {
+		return nil, "", nil, &methodError{Type: errUnsupportedFilter, Description: "the filter is too deep"}
+	}
+
+	if fields["operator"] == nil {
+		return fields, "", nil, nil
+	}
+
+	if err := fields.take(map[string]any{"operator": &operator, "conditions": &conditions}); err != nil {
+		return nil, "", nil, err
+	}
+
+	if !slices.Contains([]string{"AND", "OR", "NOT"}, operator) {
+		return nil, "", nil, invalidArguments("the operator of a filter is AND, OR or NOT")
+	}
+
+	return fields, operator, conditions, nil
+}
+
+// takeKnown reads the fields of a condition, and refuses those it does not know.
+func takeKnown(fields object, want map[string]any) *methodError {
+	for name := range fields {
+		if want[name] == nil {
+			return &methodError{Type: errUnsupportedFilter, Description: "cannot filter by " + clip(name)}
+		}
+	}
+
+	return fields.take(want)
 }
 
 func readCondition(fields object, k store.Kind, loc *time.Location) (*filter, error) {

@@ -22,16 +22,9 @@ type File struct {
 	ID, Type string
 	Size     int
 	Data     []byte
-	Used     bool // an object refers to it
+	Used     bool     // an object refers to it
+	By       []string // the subjects of those who uploaded it
 }
-
-// AddFile stores a file and sets its ID. The same content has the same ID.
-func (s *Store) AddFile(ctx context.Context, a *Account, f *File) error {
-	return addFile(ctx, s.pool, a, f)
-}
-
-// AddFile stores a file as a part of the change.
-func (c *Change) AddFile(ctx context.Context, f *File) error { return addFile(ctx, c.q, c.Account, f) }
 
 // Name sets the ID and the size of a file.
 func (f *File) Name() {
@@ -39,11 +32,14 @@ func (f *File) Name() {
 	f.ID, f.Size = FilePrefix+base64.RawURLEncoding.EncodeToString(sum[:]), len(f.Data)
 }
 
-func addFile(ctx context.Context, q querier, a *Account, f *File) error {
+// AddFile stores a file that somebody uploaded and sets its ID. The same content
+// has the same ID.
+func (c *Change) AddFile(ctx context.Context, f *File, by string) error {
 	f.Name()
 
-	_, err := q.Exec(ctx, `INSERT INTO files (tenant, account, id, type, size, data) VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (tenant, account, id) DO UPDATE SET uploaded = now()`, a.Tenant, a.ID, f.ID, f.Type, f.Size, f.Data)
+	_, err := c.q.Exec(ctx, `INSERT INTO files (tenant, account, id, type, size, data, by) VALUES ($1, $2, $3, $4, $5, $6, ARRAY[$7::text])
+		ON CONFLICT (tenant, account, id) DO UPDATE SET uploaded = now(), by = array_remove(files.by, $7::text) || excluded.by`,
+		c.Tenant, c.ID, f.ID, f.Type, f.Size, f.Data, by)
 
 	return wrap(err)
 }
@@ -53,15 +49,16 @@ func (v *View) File(ctx context.Context, id string) (*File, error) {
 	return one(ctx, v.q, func(row pgx.CollectableRow) (*File, error) {
 		f := &File{ID: id}
 
-		return f, row.Scan(&f.Type, &f.Size, &f.Data, &f.Used)
-	}, `SELECT type, size, data, EXISTS (SELECT 1 FROM file_uses u WHERE u.tenant = f.tenant AND u.account = f.account AND u.file = f.id)
+		return f, row.Scan(&f.Type, &f.Size, &f.Data, &f.By, &f.Used)
+	}, `SELECT type, size, data, by, EXISTS (SELECT 1 FROM file_uses u WHERE u.tenant = f.tenant AND u.account = f.account AND u.file = f.id)
 		FROM files f WHERE tenant = $1 AND account = $2 AND id = $3`, v.Tenant, v.ID, id)
 }
 
-// FileKinds returns the kinds of the objects that refer to a file.
+// FileKinds returns the kinds of the objects that refer to a file. Others learn
+// nothing of the files of private events.
 func (v *View) FileKinds(ctx context.Context, id string) ([]Kind, error) {
 	return all(ctx, v.q, pgx.RowTo[Kind], `SELECT DISTINCT o.kind FROM file_uses u JOIN objects o ON o.tenant = u.tenant AND o.account = u.account AND o.id = u.object
-		WHERE u.tenant = $1 AND u.account = $2 AND u.file = $3`, v.Tenant, v.ID, id)
+		WHERE u.tenant = $1 AND u.account = $2 AND u.file = $3`+seen+` AND ($4::text[] IS NULL OR NOT o.private)`, v.Tenant, v.ID, id, v.only)
 }
 
 // Missing returns those of the files that do not exist.
@@ -103,9 +100,16 @@ func (s *Store) Clean(ctx context.Context, unused, history time.Duration) (files
 	const old = ` AND f.uploaded < now() - $1::interval
 		AND NOT EXISTS (SELECT 1 FROM file_uses u WHERE u.tenant = f.tenant AND u.account = f.account AND u.file = f.id)`
 
+	// News for people who never came.
+	if _, err := s.pool.Exec(ctx, `DELETE FROM outgoing WHERE at < now() - $1::interval`, history); err != nil {
+		return 0, 0, wrap(err)
+	}
+
 	accounts, err := all(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM accounts a WHERE
 		EXISTS (SELECT 1 FROM files f WHERE f.tenant = a.tenant AND f.account = a.id`+old+`) OR
-		EXISTS (SELECT 1 FROM gone g WHERE g.tenant = a.tenant AND g.account = a.id AND g.at < now() - $2::interval)`, unused, history)
+		EXISTS (SELECT 1 FROM gone g WHERE g.tenant = a.tenant AND g.account = a.id AND g.at < now() - $2::interval) OR
+		EXISTS (SELECT 1 FROM departures g WHERE g.tenant = a.tenant AND g.account = a.id AND g.at < now() - $2::interval) OR
+		EXISTS (SELECT 1 FROM notices n WHERE n.tenant = a.tenant AND n.account = a.id AND n.expired > 0 AND n.at < now() - $2::interval)`, unused, history)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -126,8 +130,11 @@ func (s *Store) Clean(ctx context.Context, unused, history time.Duration) (files
 
 			files += t.RowsAffected()
 
-			t, err = tx.Exec(ctx, `WITH old AS (DELETE FROM gone WHERE tenant = $1 AND account = $2 AND at < now() - $3::interval RETURNING changed)
-				UPDATE accounts SET floor = greatest(floor, (SELECT max(changed) FROM old)) WHERE tenant = $1 AND id = $2 AND EXISTS (SELECT 1 FROM old)`, a.Tenant, a.ID, history)
+			t, err = tx.Exec(ctx, `WITH old AS (DELETE FROM gone WHERE tenant = $1 AND account = $2 AND at < now() - $3::interval RETURNING changed),
+					parted AS (DELETE FROM departures WHERE tenant = $1 AND account = $2 AND at < now() - $3::interval RETURNING changed),
+					news AS (DELETE FROM notices WHERE tenant = $1 AND account = $2 AND expired > 0 AND at < now() - $3::interval RETURNING expired)
+				UPDATE accounts SET floor = greatest(floor, (SELECT max(changed) FROM old), (SELECT max(changed) FROM parted), (SELECT max(expired) FROM news))
+				WHERE tenant = $1 AND id = $2 AND (EXISTS (SELECT 1 FROM old) OR EXISTS (SELECT 1 FROM parted) OR EXISTS (SELECT 1 FROM news))`, a.Tenant, a.ID, history)
 			traces += t.RowsAffected()
 
 			return err

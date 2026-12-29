@@ -21,12 +21,19 @@ import (
 
 // turn is one request of a user while it is answered.
 type turn struct {
-	srv     *Server
-	user    *groupware.User
-	r       *http.Request
-	using   []string
-	created map[string]string
-	done    []invocation
+	srv *Server
+	// login is the person who asks, user the same in the account that the
+	// current call names.
+	login, user *groupware.User
+	account     string
+	guest       *groupware.Host // of the current call, nil at home
+	hosts       []*groupware.Host
+	implied     []invocation // calls that follow from the current one
+	lookups     int          // of principals so far
+	r           *http.Request
+	using       []string
+	created     map[string]string
+	done        []invocation
 	// resolved and answered are the octets of references and responses so far.
 	resolved, answered int
 }
@@ -55,8 +62,8 @@ var (
 
 // The types without a kind of their own in the store.
 const (
-	identityName     = "ParticipantIdentity"
-	notificationName = "CalendarEventNotification"
+	identityName  = "ParticipantIdentity"
+	principalName = "Principal"
 )
 
 // methods are the calls the server answers.
@@ -69,25 +76,34 @@ func allMethods() map[string]served {
 		identityName + "/get":              {capCalendars, identityGet},
 		identityName + "/changes":          {capCalendars, identityChanges},
 		identityName + "/set":              {capCalendars, identitySet},
-		notificationName + "/get":          {capCalendars, notificationGet},
-		notificationName + "/changes":      {capCalendars, notificationChanges},
-		notificationName + "/set":          {capCalendars, notificationSet},
-		notificationName + "/query":        {capCalendars, notificationQuery},
-		notificationName + "/queryChanges": {capCalendars, notificationQueryChanges},
+		principalName + "/get":             {capPrincipals, principalGet},
+		principalName + "/changes":         {capPrincipals, principalChanges},
+		principalName + "/set":             {capPrincipals, principalSet},
+		principalName + "/query":           {capPrincipals, principalQuery},
+		principalName + "/queryChanges":    {capPrincipals, principalQueryChanges},
+		principalName + "/getAvailability": {capAvailability, availabilityGet},
 		eventType.name + "/query":          {capCalendars, queryOf(eventType)},
 		eventType.name + "/queryChanges":   {capCalendars, queryChangesOf(eventType)},
 		cardType.name + "/query":           {capContacts, queryOf(cardType)},
 		cardType.name + "/queryChanges":    {capContacts, queryChangesOf(cardType)},
 		eventType.name + "/get":            {capCalendars, eventGet},
 		cardType.name + "/get":             {capContacts, cardGet},
-		"Blob/copy":                        {capCore, copyOf},
-		eventType.name + "/copy":           {capCalendars, copyOf},
-		cardType.name + "/copy":            {capContacts, copyOf},
+		"Blob/copy":                        {capCore, blobCopy},
+		eventType.name + "/copy":           {capCalendars, itemCopy(eventType)},
+		cardType.name + "/copy":            {capContacts, itemCopy(cardType)},
 	}
 
 	for _, d := range []*dataType{calendarType, addressBookType} {
 		all[d.name+"/get"] = served{d.capability, collectionGet(d)}
 		all[d.name+"/set"] = served{d.capability, collectionSet(d)}
+	}
+
+	for _, d := range []*noticeType{eventNoticeType, shareNoticeType} {
+		all[d.name+"/get"] = served{d.capability, d.get}
+		all[d.name+"/changes"] = served{d.capability, d.changes}
+		all[d.name+"/set"] = served{d.capability, d.set}
+		all[d.name+"/query"] = served{d.capability, d.query}
+		all[d.name+"/queryChanges"] = served{d.capability, d.queryChanges}
 	}
 
 	for _, d := range []*dataType{eventType, cardType} {
@@ -104,7 +120,7 @@ func allMethods() map[string]served {
 // may reports whether the login is good for a capability.
 func may(u *groupware.User, capability string) bool {
 	switch capability {
-	case capCalendars, capParse:
+	case capCalendars, capParse, capAvailability:
 		return u.Calendars
 	case capContacts:
 		return u.Contacts
@@ -146,6 +162,12 @@ func (t *turn) run(ctx context.Context, calls []invocation) {
 		}
 
 		t.done = append(t.done, invocation{c.Name, raw, c.ID})
+
+		if next := t.implied; len(next) > 0 {
+			t.implied = nil
+			next[0].ID = c.ID
+			t.run(ctx, next)
+		}
 	}
 }
 
@@ -170,12 +192,8 @@ func (t *turn) call(ctx context.Context, c invocation) (any, *methodError) {
 			return nil, invalidArguments("accountId is missing")
 		}
 
-		if account != t.user.Subject {
-			return nil, &methodError{Type: errAccountNotFound}
-		}
-
-		if !may(t.user, m.capability) {
-			return nil, &methodError{Type: errNotSupported}
+		if err := t.enter(ctx, account, m.capability); err != nil {
+			return nil, err
 		}
 
 		delete(args, "accountId")
@@ -184,19 +202,50 @@ func (t *turn) call(ctx context.Context, c invocation) (any, *methodError) {
 	return m.run(ctx, t, args)
 }
 
-// copyOf answers /copy. There is one account only, and nothing can be copied
-// within it.
-func copyOf(_ context.Context, t *turn, args object) (any, *methodError) {
-	var from string
-	if json.Unmarshal(args["fromAccountId"], &from) != nil {
-		return nil, invalidArguments("fromAccountId is missing")
+// visit returns the user in an account and what they may see there, nil if
+// there is no such account for them.
+func (t *turn) visit(ctx context.Context, account string) (*groupware.User, *groupware.Host, error) {
+	if account == t.login.Subject {
+		return t.login, nil, nil
 	}
 
-	if from == t.user.Subject {
-		return nil, invalidArguments("both accounts are the same")
+	if t.hosts == nil {
+		all, err := t.srv.service.Hosts(ctx, t.login)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		t.hosts = append([]*groupware.Host{}, all...)
 	}
 
-	return nil, &methodError{Type: errFromNotFound}
+	for _, h := range t.hosts {
+		if h.Subject == account && (h.Calendars || h.Contacts) {
+			u := t.login.In(h.Account)
+			u.Calendars, u.Contacts = h.Calendars, h.Contacts
+
+			return u, h, nil
+		}
+	}
+
+	return nil, nil, nil
+}
+
+// enter makes an account that of the current call.
+func (t *turn) enter(ctx context.Context, account, capability string) *methodError {
+	u, h, err := t.visit(ctx, account)
+
+	switch {
+	case err != nil:
+		return t.explain(err)
+	case u == nil:
+		return &methodError{Type: errAccountNotFound}
+	case !may(u, capability) || h != nil && (capability == capPrincipals || capability == capAvailability):
+		return &methodError{Type: errNotSupported}
+	}
+
+	t.user, t.account, t.guest = u, account, h
+
+	return nil
 }
 
 // read calls f with the account as it is.
@@ -224,6 +273,8 @@ func (t *turn) explain(err error) *methodError {
 		return nil
 	case errors.As(err, &me):
 		return me
+	case errors.Is(err, groupware.ErrNotFound) && t.user.Host != nil:
+		return &methodError{Type: errAccountNotFound} // nothing is shared any more
 	case errors.Is(err, store.ErrTooOld):
 		return &methodError{Type: errCannotCalculate}
 	case errors.Is(err, groupware.ErrCalculate):
@@ -287,7 +338,12 @@ func refusal(err error) *setError {
 
 	for _, k := range refusals {
 		if errors.Is(err, k.err) {
-			return &setError{Type: k.kind, Description: err.Error()}
+			out := &setError{Type: k.kind, Description: err.Error()}
+			if errors.As(err, &r) && r.Property != "" {
+				out.Properties = jsobj.Path(r.Property)[:1]
+			}
+
+			return out
 		}
 	}
 

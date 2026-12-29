@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"time"
 
@@ -38,14 +39,14 @@ func scanCollection(row pgx.CollectableRow) (*Collection, error) {
 // Collections returns all collections of a kind in the order of their
 // creation.
 func (v *View) Collections(ctx context.Context, k Kind) ([]*Collection, error) {
-	return all(ctx, v.q, scanCollection, `SELECT `+collectionColumns+` FROM collections WHERE tenant = $1 AND account = $2 AND kind = $3 ORDER BY created`,
-		v.Tenant, v.ID, k)
+	return all(ctx, v.q, scanCollection, `SELECT `+collectionColumns+` FROM collections WHERE tenant = $1 AND account = $2 AND kind = $3
+		AND ($4::text[] IS NULL OR id = ANY($4)) ORDER BY created`, v.Tenant, v.ID, k, v.only)
 }
 
 // CollectionNamed returns the collection with a name.
 func (v *View) CollectionNamed(ctx context.Context, k Kind, name string) (*Collection, error) {
-	return one(ctx, v.q, scanCollection, `SELECT `+collectionColumns+` FROM collections WHERE tenant = $1 AND account = $2 AND kind = $3 AND name = $4`,
-		v.Tenant, v.ID, k, name)
+	return one(ctx, v.q, scanCollection, `SELECT `+collectionColumns+` FROM collections WHERE tenant = $1 AND account = $2 AND kind = $3 AND name = $4
+		AND ($5::text[] IS NULL OR id = ANY($5))`, v.Tenant, v.ID, k, name, v.only)
 }
 
 // Item is an event or a contact.
@@ -60,9 +61,16 @@ type Item struct {
 	Created    int64
 	Changed    int64
 	In         []string // the collections, sorted
+	// Others learn only the times of a private event, and nothing of a secret one.
+	Private, Secret bool
+	// Whole is the item as it is stored, if this one is as somebody else than
+	// the owner sees it.
+	Whole *Item
+	// Own is what this person set for themselves, if that changes.
+	Own Object
 }
 
-const itemColumns = `o.id, o.kind, o.uid, o.occurrence, o.data, o.starts, o.ends, o.created, o.changed,
+const itemColumns = `o.id, o.kind, o.uid, o.occurrence, o.data, o.starts, o.ends, o.created, o.changed, o.private, o.secret,
 	ARRAY(SELECT collection FROM memberships m WHERE m.tenant = o.tenant AND m.account = o.account AND m.object = o.id ORDER BY collection)`
 
 func scanItem(row pgx.CollectableRow) (*Item, error) {
@@ -70,7 +78,7 @@ func scanItem(row pgx.CollectableRow) (*Item, error) {
 
 	var starts, ends *time.Time
 
-	err := row.Scan(&i.ID, &i.Kind, &i.UID, &i.Occurrence, &i.Data, &starts, &ends, &i.Created, &i.Changed, &i.In)
+	err := row.Scan(&i.ID, &i.Kind, &i.UID, &i.Occurrence, &i.Data, &starts, &ends, &i.Created, &i.Changed, &i.Private, &i.Secret, &i.In)
 	if starts != nil {
 		i.Starts = *starts
 	}
@@ -82,19 +90,24 @@ func scanItem(row pgx.CollectableRow) (*Item, error) {
 	return i, err
 }
 
+// seen limits a query for objects to those that the view shows. Its argument is
+// the fourth one.
+const seen = ` AND ($4::text[] IS NULL OR NOT o.secret AND EXISTS
+	(SELECT 1 FROM memberships s WHERE s.tenant = o.tenant AND s.account = o.account AND s.object = o.id AND s.collection = ANY($4)))`
+
 func (v *View) items(ctx context.Context, k Kind, where string, args ...any) ([]*Item, error) {
-	return all(ctx, v.q, scanItem, `SELECT `+itemColumns+` FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+where+` ORDER BY o.created`,
-		append([]any{v.Tenant, v.ID, k}, args...)...)
+	return all(ctx, v.q, scanItem, `SELECT `+itemColumns+` FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+seen+where+` ORDER BY o.created`,
+		append([]any{v.Tenant, v.ID, k, v.only}, args...)...)
 }
 
 // Items returns the items with these IDs that exist.
 func (v *View) Items(ctx context.Context, k Kind, ids []string) ([]*Item, error) {
-	return v.items(ctx, k, ` AND o.id = ANY($4)`, ids)
+	return v.items(ctx, k, ` AND o.id = ANY($5)`, ids)
 }
 
 // ItemsWith returns the items with these UIDs.
 func (v *View) ItemsWith(ctx context.Context, k Kind, uids ...string) ([]*Item, error) {
-	return v.items(ctx, k, ` AND md5(o.uid) IN (SELECT md5(u) FROM unnest($4::text[]) u) AND o.uid = ANY($4)`, uids)
+	return v.items(ctx, k, ` AND md5(o.uid) IN (SELECT md5(u) FROM unnest($5::text[]) u) AND o.uid = ANY($5)`, uids)
 }
 
 // Range selects items. A zero value leaves a side open, and no collections
@@ -116,8 +129,8 @@ func (r Range) times() (from, to *time.Time) {
 	return from, to
 }
 
-const inRange = ` AND ($4::timestamptz IS NULL OR o.ends IS NULL OR o.ends >= $4) AND ($5::timestamptz IS NULL OR o.starts IS NULL OR o.starts <= $5)
-	AND ($6::text[] IS NULL OR EXISTS (SELECT 1 FROM memberships m WHERE m.tenant = o.tenant AND m.account = o.account AND m.object = o.id AND m.collection = ANY($6)))`
+const inRange = ` AND ($5::timestamptz IS NULL OR o.ends IS NULL OR o.ends >= $5) AND ($6::timestamptz IS NULL OR o.starts IS NULL OR o.starts <= $6)
+	AND ($7::text[] IS NULL OR EXISTS (SELECT 1 FROM memberships m WHERE m.tenant = o.tenant AND m.account = o.account AND m.object = o.id AND m.collection = ANY($7)))`
 
 // ItemsIn returns the items that may lie in the range.
 func (v *View) ItemsIn(ctx context.Context, k Kind, r Range) ([]*Item, error) {
@@ -132,9 +145,9 @@ const (
 	eachBytes = 8 << 20
 )
 
-// Each calls f with the items that may lie in the range, in the order of their
-// creation. It holds only some of them at a time.
-func (v *View) Each(ctx context.Context, k Kind, r Range, f func(*Item) error) error {
+// Each calls f with the items that may lie in the range, some of them at a time,
+// in the order of their creation.
+func (v *View) Each(ctx context.Context, k Kind, r Range, f func([]*Item) error) error {
 	type size struct {
 		id   string
 		size int
@@ -143,8 +156,8 @@ func (v *View) Each(ctx context.Context, k Kind, r Range, f func(*Item) error) e
 	from, to := r.times()
 
 	found, err := all(ctx, v.q, func(row pgx.CollectableRow) (o size, err error) { return o, row.Scan(&o.id, &o.size) },
-		`SELECT o.id, o.size FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+inRange+` ORDER BY o.created`,
-		v.Tenant, v.ID, k, from, to, r.Collections)
+		`SELECT o.id, o.size FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+seen+inRange+` ORDER BY o.created`,
+		v.Tenant, v.ID, k, v.only, from, to, r.Collections)
 	if err != nil {
 		return err
 	}
@@ -162,14 +175,8 @@ func (v *View) Each(ctx context.Context, k Kind, r Range, f func(*Item) error) e
 			return err
 		}
 
-		for _, i := range items {
-			if err := ctx.Err(); err != nil {
-				return wrap(err)
-			}
-
-			if err := f(i); err != nil {
-				return err
-			}
+		if err := errors.Join(wrap(ctx.Err()), f(items)); err != nil {
+			return err
 		}
 	}
 
@@ -180,13 +187,13 @@ func (v *View) Each(ctx context.Context, k Kind, r Range, f func(*Item) error) e
 func (v *View) UIDsIn(ctx context.Context, k Kind, r Range) ([]string, error) {
 	from, to := r.times()
 
-	return all(ctx, v.q, pgx.RowTo[string], `SELECT DISTINCT o.uid FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+inRange,
-		v.Tenant, v.ID, k, from, to, r.Collections)
+	return all(ctx, v.q, pgx.RowTo[string], `SELECT DISTINCT o.uid FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+seen+inRange,
+		v.Tenant, v.ID, k, v.only, from, to, r.Collections)
 }
 
 // Count returns how many items of a kind there are.
 func (v *View) Count(ctx context.Context, k Kind) (int, error) {
-	return one(ctx, v.q, pgx.RowTo[int], `SELECT count(*) FROM objects WHERE tenant = $1 AND account = $2 AND kind = $3`, v.Tenant, v.ID, k)
+	return one(ctx, v.q, pgx.RowTo[int], `SELECT count(*) FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+seen, v.Tenant, v.ID, k, v.only)
 }
 
 // Changes are the IDs of what was created, changed and deleted, in the order
@@ -197,36 +204,42 @@ type Changes struct {
 	More                        bool
 }
 
+// changed is one change: 1 for created, 2 for updated, 3 for destroyed.
+type changed struct {
+	id string
+	op int
+	at int64
+}
+
+func scanChanged(row pgx.CollectableRow) (c changed, err error) {
+	return c, row.Scan(&c.id, &c.op, &c.at)
+}
+
 // Since returns the changes of a kind after a number, at most limit of them. A
 // limit of 0 means all. For a collection, only changes of its own count.
 func (v *View) Since(ctx context.Context, k Kind, since int64, limit int) (*Changes, error) {
+	return v.since(k, since, limit, func(most *int) ([]changed, error) {
+		sql, args := v.sinceSQL(k), []any{v.Tenant, v.ID, k, since, most}
+		if v.only != nil {
+			args = append(args, v.only)
+		}
+
+		return all(ctx, v.q, scanChanged, sql, args...)
+	})
+}
+
+// since sorts what find returns. most is one more than the limit, nil for none.
+func (v *View) since(k Kind, since int64, limit int, find func(most *int) ([]changed, error)) (*Changes, error) {
 	if since < v.Floor || since > v.Seq {
 		return nil, ErrTooOld
 	}
 
-	table := "objects"
-	if k == Calendar || k == AddressBook {
-		table = "collections"
-	}
-
-	type change struct {
-		id string
-		op int
-		at int64
-	}
-
 	var most *int
-
 	if limit > 0 {
-		n := limit + 1
-		most = &n
+		most = new(limit + 1)
 	}
 
-	found, err := all(ctx, v.q, func(row pgx.CollectableRow) (c change, err error) { return c, row.Scan(&c.id, &c.op, &c.at) },
-		`SELECT id, 1, created FROM `+table+` WHERE tenant = $1 AND account = $2 AND kind = $3 AND created > $4
-		UNION ALL SELECT id, 2, changed FROM `+table+` WHERE tenant = $1 AND account = $2 AND kind = $3 AND changed > $4 AND created <= $4
-		UNION ALL SELECT id, 3, changed FROM gone WHERE tenant = $1 AND account = $2 AND kind = $3 AND collection = '' AND changed > $4 AND created <= $4
-		ORDER BY 3 LIMIT $5`, v.Tenant, v.ID, k, since, most)
+	found, err := find(most)
 	if err != nil {
 		return nil, err
 	}
@@ -252,38 +265,81 @@ func (v *View) Since(ctx context.Context, k Kind, since int64, limit int) (*Chan
 	return r, nil
 }
 
+// sinceSQL selects the changes: the ID, 1 for created, 2 for updated or 3 for
+// destroyed, and the number.
+func (v *View) sinceSQL(k Kind) string {
+	table := "objects"
+	if k == Calendar || k == AddressBook {
+		table = "collections"
+	}
+
+	switch {
+	case v.only == nil:
+		return `SELECT id, 1, created FROM ` + table + ` WHERE tenant = $1 AND account = $2 AND kind = $3 AND created > $4
+			UNION ALL SELECT id, 2, changed FROM ` + table + ` WHERE tenant = $1 AND account = $2 AND kind = $3 AND changed > $4 AND created <= $4
+			UNION ALL SELECT id, 3, changed FROM gone WHERE tenant = $1 AND account = $2 AND kind = $3 AND collection = '' AND changed > $4 AND created <= $4
+			ORDER BY 3 LIMIT $5`
+	case table == "collections":
+		// Which collections somebody sees is a part of their state, so none goes
+		// away unnoticed.
+		return `SELECT id, CASE WHEN created > $4 THEN 1 ELSE 2 END, changed FROM collections
+			WHERE tenant = $1 AND account = $2 AND kind = $3 AND changed > $4 AND id = ANY($6) ORDER BY 3 LIMIT $5`
+	}
+
+	// For others an object begins when it enters a collection that they see, and
+	// ends when it left the last one.
+	return `WITH here AS (SELECT o.id, o.changed, min(m.entered) AS entered FROM objects o
+				JOIN memberships m ON m.tenant = o.tenant AND m.account = o.account AND m.object = o.id AND m.collection = ANY($6)
+				WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3 AND NOT o.secret GROUP BY o.tenant, o.account, o.id),
+			was AS (SELECT object AS id, max(changed) AS changed FROM departures
+				WHERE tenant = $1 AND account = $2 AND kind = $3 AND collection = ANY($6) AND changed > $4 AND entered <= $4 GROUP BY object)
+		SELECT id, 1, entered FROM here WHERE changed > $4 AND entered > $4 AND id NOT IN (SELECT id FROM was)
+		UNION ALL SELECT id, 2, changed FROM here WHERE changed > $4 AND (entered <= $4 OR id IN (SELECT id FROM was))
+		UNION ALL SELECT id, 3, changed FROM was WHERE id NOT IN (SELECT id FROM here)
+		ORDER BY 3 LIMIT $5`
+}
+
 // Entry is a resource of CalDAV or CardDAV.
 type Entry struct {
 	Collection, Name, UID string
 	Changed               int64 // its ETag
 	Gone                  bool
+	// secret is the change since which others do not see it, 0 if they do.
+	secret int64
 }
 
-const entryColumns = `collection, name, uid, changed`
+// Secret reports whether nobody but the owner sees the resource.
+func (e *Entry) Secret() bool { return e.secret > 0 }
+
+const entryColumns = `collection, name, uid, changed, secret`
 
 func scanEntry(row pgx.CollectableRow) (*Entry, error) {
 	e := &Entry{}
 
-	return e, row.Scan(&e.Collection, &e.Name, &e.UID, &e.Changed)
+	return e, row.Scan(&e.Collection, &e.Name, &e.UID, &e.Changed, &e.secret)
 }
+
+// seenEntry limits a query for resources to those that the view shows.
+const seenEntry = ` AND ($5::text[] IS NULL OR secret = 0 AND collection = ANY($5))`
 
 // Entry returns the resource with a name.
 func (v *View) Entry(ctx context.Context, collection, name string) (*Entry, error) {
-	return one(ctx, v.q, scanEntry, `SELECT `+entryColumns+` FROM entries WHERE tenant = $1 AND account = $2 AND collection = $3 AND name = $4`,
-		v.Tenant, v.ID, collection, name)
+	return one(ctx, v.q, scanEntry, `SELECT `+entryColumns+` FROM entries WHERE tenant = $1 AND account = $2 AND collection = $3 AND name = $4`+seenEntry,
+		v.Tenant, v.ID, collection, name, v.only)
 }
 
 // Entries returns the resources of a collection, or only those with the given
 // names.
 func (v *View) Entries(ctx context.Context, collection string, names []string) ([]*Entry, error) {
 	return all(ctx, v.q, scanEntry, `SELECT `+entryColumns+` FROM entries WHERE tenant = $1 AND account = $2 AND collection = $3
-		AND ($4::text[] IS NULL OR name = ANY($4)) ORDER BY name`, v.Tenant, v.ID, collection, names)
+		AND ($4::text[] IS NULL OR name = ANY($4))`+seenEntry+` ORDER BY name`, v.Tenant, v.ID, collection, names, v.only)
 }
 
 // EntriesWith returns the resources with a UID in all collections.
 func (v *View) EntriesWith(ctx context.Context, k Kind, uid string) ([]*Entry, error) {
-	return all(ctx, v.q, scanEntry, `SELECT e.collection, e.name, e.uid, e.changed FROM entries e JOIN collections c USING (tenant, account)
-		WHERE e.tenant = $1 AND e.account = $2 AND c.id = e.collection AND c.kind = $3 AND md5(e.uid) = md5($4) AND e.uid = $4`, v.Tenant, v.ID, k, uid)
+	return all(ctx, v.q, scanEntry, `SELECT `+entryColumns+` FROM entries e WHERE tenant = $1 AND account = $2 AND md5(uid) = md5($4) AND uid = $4
+		AND EXISTS (SELECT 1 FROM collections c WHERE c.tenant = e.tenant AND c.account = e.account AND c.id = e.collection AND c.kind = $3)`+seenEntry,
+		v.Tenant, v.ID, k, uid, v.only)
 }
 
 // SyncState is the number that follows the changes in a collection. The numbers
@@ -303,9 +359,11 @@ func (v *View) EntriesSince(ctx context.Context, c *Collection, since, known int
 		e := &Entry{Collection: c.ID}
 
 		return e, row.Scan(&e.Name, &e.UID, &e.Changed, &e.Gone)
-	}, `SELECT name, uid, changed, false FROM entries WHERE tenant = $1 AND account = $2 AND collection = $3 AND changed > $4
+	}, `SELECT name, uid, changed, $7 AND secret > 0 FROM entries WHERE tenant = $1 AND account = $2 AND collection = $3 AND changed > $4
+			AND (NOT $7 OR secret = 0 OR secret > $4 AND $4 > 0)
 		UNION ALL SELECT id, '', changed, true FROM gone WHERE tenant = $1 AND account = $2 AND kind = $5 AND collection = $3 AND changed > $4 AND $4 > 0
-		ORDER BY 3 LIMIT $6`, v.Tenant, v.ID, c.ID, since, c.Kind.Of(), limit+1)
+			AND NOT ($7 AND secret)
+		ORDER BY 3 LIMIT $6`, v.Tenant, v.ID, c.ID, since, c.Kind.Of(), limit+1, v.only != nil)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -319,7 +377,7 @@ func (v *View) EntriesSince(ctx context.Context, c *Collection, since, known int
 
 // id is the ID of what the change with this number created.
 func (k Kind) id(seq int64) string {
-	return string("?ceak"[k]) + strconv.FormatInt(seq, 36)
+	return string("?ceaknh"[k]) + strconv.FormatInt(seq, 36)
 }
 
 // AddCollection creates a collection and sets its ID and numbers.
@@ -353,13 +411,13 @@ func (c *Change) DeleteCollection(ctx context.Context, n *Collection) error {
 		return wrap(err)
 	}
 
-	return c.bury(ctx, n.Kind, "", n.ID, n.Created, c.next(n.Kind))
+	return c.bury(ctx, n.Kind, "", n.ID, n.Created, c.next(n.Kind), false)
 }
 
-func (c *Change) bury(ctx context.Context, k Kind, collection, id string, created, changed int64) error {
-	_, err := c.q.Exec(ctx, `INSERT INTO gone (tenant, account, kind, collection, id, created, changed) VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (tenant, account, kind, collection, id) DO UPDATE SET changed = excluded.changed, at = now()`,
-		c.Tenant, c.ID, k, collection, id, created, changed)
+func (c *Change) bury(ctx context.Context, k Kind, collection, id string, created, changed int64, secret bool) error {
+	_, err := c.q.Exec(ctx, `INSERT INTO gone (tenant, account, kind, collection, id, created, changed, secret) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (tenant, account, kind, collection, id) DO UPDATE SET changed = excluded.changed, secret = excluded.secret, at = now()`,
+		c.Tenant, c.ID, k, collection, id, created, changed, secret)
 
 	return wrap(err)
 }
@@ -372,9 +430,9 @@ func moment(t time.Time) *time.Time {
 	return &t
 }
 
-// PutItem creates an item without an ID and stores one with an ID. It sets
-// what the item has from the database.
-func (c *Change) PutItem(ctx context.Context, i *Item) error {
+// PutItem creates an item without an ID and stores one with an ID. old is what
+// it was before. It sets what the item has from the database.
+func (c *Change) PutItem(ctx context.Context, i, old *Item) error {
 	raw, err := json.Marshal(i.Data)
 	if err != nil {
 		return err
@@ -386,40 +444,83 @@ func (c *Change) PutItem(ctx context.Context, i *Item) error {
 		i.Created, i.ID = i.Changed, i.Kind.id(i.Changed)
 	}
 
-	if _, err := c.q.Exec(ctx, `INSERT INTO objects (tenant, account, id, kind, uid, occurrence, data, size, starts, ends, created, changed)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (tenant, account, id) DO UPDATE
-		SET uid = excluded.uid, occurrence = excluded.occurrence, data = excluded.data, size = excluded.size, starts = excluded.starts, ends = excluded.ends, changed = excluded.changed`,
-		c.Tenant, c.ID, i.ID, i.Kind, i.UID, i.Occurrence, raw, len(raw), moment(i.Starts), moment(i.Ends), i.Created, i.Changed); err != nil {
+	if _, err := c.q.Exec(ctx, `INSERT INTO objects (tenant, account, id, kind, uid, occurrence, data, size, starts, ends, created, changed, private, secret)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (tenant, account, id) DO UPDATE
+		SET uid = excluded.uid, occurrence = excluded.occurrence, data = excluded.data, size = excluded.size, starts = excluded.starts, ends = excluded.ends, changed = excluded.changed,
+			private = excluded.private, secret = excluded.secret`,
+		c.Tenant, c.ID, i.ID, i.Kind, i.UID, i.Occurrence, raw, len(raw), moment(i.Starts), moment(i.Ends), i.Created, i.Changed, i.Private, i.Secret); err != nil {
 		return wrap(err)
+	}
+
+	// What becomes secret leaves all collections in the eyes of others, and what
+	// is no longer so enters them.
+	if old != nil && !old.Secret {
+		stay := i.In
+		if i.Secret {
+			stay = []string{}
+		}
+
+		if err := c.depart(ctx, i, stay); err != nil {
+			return err
+		}
 	}
 
 	if _, err := c.q.Exec(ctx, `DELETE FROM memberships WHERE tenant = $1 AND account = $2 AND object = $3 AND collection <> ALL($4)`, c.Tenant, c.ID, i.ID, i.In); err != nil {
 		return wrap(err)
 	}
 
-	_, err = c.q.Exec(ctx, `INSERT INTO memberships (tenant, account, object, collection) SELECT $1, $2, $3, unnest($4::text[]) ON CONFLICT DO NOTHING`,
-		c.Tenant, c.ID, i.ID, i.In)
+	_, err = c.q.Exec(ctx, `INSERT INTO memberships (tenant, account, object, collection, entered) SELECT $1, $2, $3, unnest($4::text[]), $5
+		ON CONFLICT (tenant, account, object, collection) DO UPDATE SET entered = excluded.entered WHERE $6`,
+		c.Tenant, c.ID, i.ID, i.In, i.Changed, old != nil && old.Secret && !i.Secret)
+
+	return wrap(err)
+}
+
+// depart notes that an item leaves all collections but some.
+func (c *Change) depart(ctx context.Context, i *Item, stay []string) error {
+	_, err := c.q.Exec(ctx, `INSERT INTO departures (tenant, account, kind, collection, object, entered, changed)
+		SELECT tenant, account, $4, collection, object, entered, $5 FROM memberships WHERE tenant = $1 AND account = $2 AND object = $3 AND collection <> ALL($6)
+		ON CONFLICT (tenant, account, collection, object) DO UPDATE SET entered = least(departures.entered, excluded.entered), changed = excluded.changed, at = now()`,
+		c.Tenant, c.ID, i.ID, i.Kind, c.Seq, stay)
 
 	return wrap(err)
 }
 
 // DeleteItem deletes an item.
 func (c *Change) DeleteItem(ctx context.Context, i *Item) error {
+	at := c.next(i.Kind)
+
+	if !i.Secret {
+		if err := c.depart(ctx, i, []string{}); err != nil {
+			return err
+		}
+	}
+
 	if _, err := c.q.Exec(ctx, `DELETE FROM objects WHERE tenant = $1 AND account = $2 AND id = $3`, c.Tenant, c.ID, i.ID); err != nil {
 		return wrap(err)
 	}
 
-	return c.bury(ctx, i.Kind, "", i.ID, i.Created, c.next(i.Kind))
+	return c.bury(ctx, i.Kind, "", i.ID, i.Created, at, i.Secret)
 }
 
 // PutEntry stores a resource with a new ETag. For JMAP nothing changes by it.
-func (c *Change) PutEntry(ctx context.Context, k Kind, e *Entry) error {
+func (c *Change) PutEntry(ctx context.Context, k Kind, e *Entry, secret bool) error {
 	c.Seq++
+
+	switch {
+	case !secret:
+		e.secret = 0
+	case e.Changed == 0: // others never saw it
+		e.secret = 1
+	case e.secret == 0:
+		e.secret = c.Seq
+	}
+
 	e.Changed = c.Seq
 
-	if _, err := c.q.Exec(ctx, `INSERT INTO entries (tenant, account, collection, name, uid, changed) VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (tenant, account, collection, name) DO UPDATE SET uid = excluded.uid, changed = excluded.changed`,
-		c.Tenant, c.ID, e.Collection, e.Name, e.UID, e.Changed); err != nil {
+	if _, err := c.q.Exec(ctx, `INSERT INTO entries (tenant, account, collection, name, uid, changed, secret) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (tenant, account, collection, name) DO UPDATE SET uid = excluded.uid, changed = excluded.changed, secret = excluded.secret`,
+		c.Tenant, c.ID, e.Collection, e.Name, e.UID, e.Changed, e.secret); err != nil {
 		return wrap(err)
 	}
 
@@ -440,7 +541,7 @@ func (c *Change) DeleteEntry(ctx context.Context, k Kind, e *Entry) error {
 		return wrap(err)
 	}
 
-	if err := c.bury(ctx, k, e.Collection, e.Name, 0, e.Changed); err != nil {
+	if err := c.bury(ctx, k, e.Collection, e.Name, 0, e.Changed, e.secret > 0); err != nil {
 		return err
 	}
 

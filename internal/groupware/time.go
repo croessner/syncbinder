@@ -37,7 +37,15 @@ func (r *Reader) Busy(ctx context.Context, c *store.Collection, from, to time.Ti
 		left = r.User.Tenant.Limits.Occurrences
 	)
 
-	err := r.Each(ctx, store.Event, store.Range{From: from, To: to, Collections: []string{c.ID}}, func(i *store.Item) error {
+	if r.Rights(c)&MayReadFreeBusy == 0 {
+		return nil, errRights
+	}
+
+	each := func(i *store.Item) error {
+		if i.Secret && !r.IsOwner() {
+			return nil
+		}
+
 		s, err := jscal.Open(i.Data, r.Rules, loc)
 		if err != nil {
 			return err
@@ -57,8 +65,17 @@ func (r *Reader) Busy(ctx context.Context, c *store.Collection, from, to time.Ti
 		}
 
 		return nil
-	})
-	if err != nil {
+	}
+
+	if err := r.whole.Each(ctx, store.Event, store.Range{From: from, To: to, Collections: []string{c.ID}}, func(some []*store.Item) error {
+		for _, i := range some {
+			if err := each(i); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 
@@ -112,7 +129,7 @@ func (s *Service) Renew(ctx context.Context, a *store.Account) error {
 			}
 
 			for _, e := range entries {
-				if err := c.PutEntry(ctx, store.Event, e); err != nil {
+				if err := c.PutEntry(ctx, store.Event, e, e.Secret()); err != nil {
 					return err
 				}
 			}

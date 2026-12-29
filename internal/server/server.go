@@ -37,6 +37,8 @@ const (
 	cleanEvery  = time.Hour
 	listenAgain = 5 * time.Second
 	jobTime     = 10 * time.Minute
+	// deliverEvery finds news that another instance left behind.
+	deliverEvery = 10 * time.Second
 )
 
 // Log returns the log that the configuration asks for.
@@ -138,6 +140,7 @@ type server struct {
 	registry *metrics.Registry
 	fronts   []*front.Front
 	admin    *admin.Admin
+	sent     chan struct{} // news waits for its receivers
 }
 
 // Check does what can be done without the database: it reads all files that the
@@ -219,7 +222,7 @@ func run(ctx context.Context, st *store.Store, c *config.Config, log *slog.Logge
 		return err
 	}
 
-	s := &server{c: c, log: log, service: groupware.New(st), registry: metrics.New(0)}
+	s := &server{c: c, log: log, service: groupware.New(st), registry: metrics.New(0), sent: make(chan struct{}, 1)}
 	defer s.close()
 
 	if err := s.prepare(); err != nil {
@@ -249,6 +252,15 @@ func run(ctx context.Context, st *store.Store, c *config.Config, log *slog.Logge
 	})()
 
 	g.Go(func() error { return s.hear(ctx) })
+
+	s.service.Sent = func() {
+		select {
+		case s.sent <- struct{}{}:
+		default:
+		}
+	}
+
+	g.Go(func() error { return s.deliver(ctx) })
 	g.Go(func() error { return s.repeat(ctx, forgetEvery, s.forget) })
 	g.Go(func() error { return s.repeat(ctx, renewEvery, s.renew) })
 	g.Go(func() error { return s.repeat(ctx, cleanEvery, s.clean) })
@@ -384,6 +396,28 @@ func (s *server) repeat(ctx context.Context, every time.Duration, job func(conte
 	}
 
 	return nil
+}
+
+// deliver brings news about shares to those whom it concerns, at once and
+// again from time to time.
+func (s *server) deliver(ctx context.Context) error {
+	for {
+		more, err := s.service.Deliver(ctx)
+		if err != nil && ctx.Err() == nil {
+			s.log.Warn("news about shares not delivered", "error", err)
+		}
+
+		if more && err == nil {
+			continue
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-s.sent:
+		case <-time.After(deliverEvery):
+		}
+	}
 }
 
 func (s *server) forget(context.Context) error {

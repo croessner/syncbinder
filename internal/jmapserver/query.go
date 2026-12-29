@@ -84,7 +84,7 @@ func (q *queryRequest) answer(t *turn, ids []string, state string) (any, *method
 		at = max(at+q.offset, 0)
 	}
 
-	out := &queryResponse{AccountID: t.user.Subject, QueryState: state, CanChanges: true, Position: at, IDs: []string{}}
+	out := &queryResponse{AccountID: t.account, QueryState: state, CanChanges: true, Position: at, IDs: []string{}}
 	if q.total {
 		out.Total = new(len(ids))
 	}
@@ -103,6 +103,16 @@ func (q *queryRequest) answer(t *turn, ids []string, state string) (any, *method
 	}
 
 	return out, nil
+}
+
+// answerFixed is an answer whose changes nobody can calculate.
+func (q *queryRequest) answerFixed(t *turn, ids []string, state string) (any, *methodError) {
+	out, err := q.answer(t, ids, state)
+	if a, ok := out.(*queryResponse); ok {
+		a.CanChanges = false
+	}
+
+	return out, err
 }
 
 type queryChangesRequest struct {
@@ -154,7 +164,7 @@ type queryChangesResponse struct {
 // answer tells what changed: all that is not as it was is taken out, and what
 // of it is in the result now, comes in again.
 func (q *queryChangesRequest) answer(t *turn, changed, ids []string, state string) (any, *methodError) {
-	out := &queryChangesResponse{AccountID: t.user.Subject, Old: q.since, New: state, Removed: filled(changed), Added: []added{}}
+	out := &queryChangesResponse{AccountID: t.account, Old: q.since, New: state, Removed: filled(changed), Added: []added{}}
 	if q.total {
 		out.Total = new(len(ids))
 	}
@@ -393,12 +403,15 @@ func (s *search) keys(id string, o groupware.Object, start time.Time) []string {
 
 // queryState also names the rules that occurrences are calculated by.
 func (s *search) queryState(r *groupware.Reader) string {
-	state := stateOf(r.State(s.kind))
+	return stateOf(r.State(s.kind)) + s.suffix(r)
+}
+
+func (s *search) suffix(r *groupware.Reader) string {
 	if s.kind == store.Event {
-		state += "." + r.Rules.Version
+		return suffix(r) + "." + r.Rules.Version
 	}
 
-	return state
+	return suffix(r)
 }
 
 func queryOf(d *dataType) method {
@@ -450,11 +463,9 @@ func queryChangesOf(d *dataType) method {
 				return err
 			}
 
-			number, rules, _ := strings.Cut(q.since, ".")
-
-			since, ok := parseState(number)
-			if !ok || s.kind == store.Event && rules != r.Rules.Version || s.kind != store.Event && rules != "" {
-				return &methodError{Type: errCannotCalculate}
+			since, err := numberIn(q.since, s.suffix(r))
+			if err != nil {
+				return err
 			}
 
 			c, err := r.Since(ctx, d.kind, since, 0)

@@ -43,11 +43,18 @@ func divide(all []*store.Item, collection string) (here, elsewhere []*store.Item
 
 func (r *Reader) entry(ctx context.Context, collection, name string) (*store.Entry, error) {
 	e, err := r.Entry(ctx, collection, name)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, nil //nolint:nilnil // there is none
+	if !errors.Is(err, store.ErrNotFound) {
+		return e, err
 	}
 
-	return e, err
+	// Somebody else must not take the place of what they do not see.
+	if _, err := r.whole.Entry(ctx, collection, name); err == nil {
+		return nil, errRights
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+
+	return nil, nil //nolint:nilnil // there is none
 }
 
 // PutResource stores what a program wrote to a resource. match checks the
@@ -165,8 +172,13 @@ func (w *Writer) rename(ctx context.Context, c *store.Collection, e, old *store.
 		}
 	}
 
-	return errors.Join(w.c.DeleteEntry(ctx, c.Kind.Of(), &store.Entry{Collection: c.ID, Name: e.Name}),
-		w.c.PutEntry(ctx, c.Kind.Of(), &store.Entry{Collection: c.ID, Name: name, UID: e.UID}))
+	if w.Rights(c)&MayWriteAll == 0 {
+		return errRights
+	}
+
+	secret := e.Secret()
+
+	return errors.Join(w.c.DeleteEntry(ctx, c.Kind.Of(), e), w.c.PutEntry(ctx, c.Kind.Of(), &store.Entry{Collection: c.ID, Name: name, UID: e.UID}, secret))
 }
 
 // Transfer copies or moves a resource. A resource that is there already is

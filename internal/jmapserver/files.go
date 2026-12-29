@@ -88,7 +88,7 @@ func (t *turn) fetch(ctx context.Context, q *setRequest) (map[string]*file, *met
 }
 
 func (t *turn) fetchFile(ctx context.Context, id string) (*file, *methodError) {
-	mediaType, data, err := t.srv.mail.file(ctx, t.user, t.r.Header.Get("Authorization"), id, int64(t.user.Tenant.Limits.FileBytes))
+	mediaType, data, err := t.srv.mail.file(ctx, t.login, t.r.Header.Get("Authorization"), id, int64(t.user.Tenant.Limits.FileBytes))
 
 	switch {
 	case errors.Is(err, errNoFile):
@@ -148,18 +148,6 @@ func (s *itemRun) replaceFiles(o groupware.Object) error {
 	})
 }
 
-// uploads: who uploaded a file may read it until something refers to it. The
-// login that can use it decides from then on.
-func readable(ctx context.Context, r *groupware.Reader, f *store.File) (bool, error) {
-	if !f.Used {
-		return true, nil // the account has one user
-	}
-
-	kinds, err := r.FileKinds(ctx, f.ID)
-
-	return slices.ContainsFunc(kinds, r.User.May), err
-}
-
 // file reads a file of this store.
 func (s *Server) file(ctx context.Context, u *groupware.User, id string) (f *store.File, err error) {
 	return f, s.service.Read(ctx, u, func(r *groupware.Reader) error {
@@ -167,7 +155,7 @@ func (s *Server) file(ctx context.Context, u *groupware.User, id string) (f *sto
 			return err
 		}
 
-		if ok, err := readable(ctx, r, f); err != nil || !ok {
+		if ok, err := r.MayFetch(ctx, f); err != nil || !ok {
 			return errors.Join(err, store.ErrNotFound)
 		}
 
@@ -175,10 +163,28 @@ func (s *Server) file(ctx context.Context, u *groupware.User, id string) (f *sto
 	})
 }
 
-func (s *Server) upload(w http.ResponseWriter, r *http.Request, u *groupware.User) {
-	if r.PathValue("account") != u.Subject {
-		fail(w, &problem{Status: http.StatusNotFound})
+// visit is the user in the account that a path names. Without one it answers
+// the request.
+func (s *Server) visit(w http.ResponseWriter, r *http.Request, u *groupware.User, account string) (*groupware.User, bool) {
+	t := &turn{srv: s, login: u}
 
+	there, _, err := t.visit(r.Context(), account)
+
+	switch {
+	case err != nil:
+		s.failed(w, u, err)
+	case there == nil:
+		fail(w, &problem{Status: http.StatusNotFound})
+	}
+
+	return there, there != nil
+}
+
+func (s *Server) upload(w http.ResponseWriter, r *http.Request, u *groupware.User) {
+	account := r.PathValue("account")
+
+	u, ok := s.visit(w, r, u, account)
+	if !ok {
 		return
 	}
 
@@ -219,12 +225,14 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, u *groupware.Use
 	})
 
 	switch {
+	case errors.Is(err, groupware.ErrForbidden):
+		fail(w, &problem{Status: http.StatusForbidden, Detail: "this account is not yours to write to"})
 	case errors.Is(err, groupware.ErrOverQuota):
 		fail(w, &problem{Status: http.StatusInsufficientStorage, Detail: "the account has no space left"})
 	case err != nil:
 		s.failed(w, u, err)
 	default:
-		s.answer(w, http.StatusCreated, map[string]any{"accountId": u.Subject, "blobId": f.ID, "type": f.Type, "size": f.Size})
+		s.answer(w, http.StatusCreated, map[string]any{"accountId": account, "blobId": f.ID, "type": f.Type, "size": f.Size})
 	}
 }
 
@@ -234,9 +242,8 @@ func (s *Server) failed(w http.ResponseWriter, u *groupware.User, err error) {
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request, u *groupware.User) {
-	if r.PathValue("account") != u.Subject {
-		fail(w, &problem{Status: http.StatusNotFound})
-
+	u, ok := s.visit(w, r, u, r.PathValue("account"))
+	if !ok {
 		return
 	}
 
@@ -298,7 +305,7 @@ func eventParse(ctx context.Context, t *turn, args object) (any, *methodError) {
 		return nil, &methodError{Type: errRequestTooLarge, Description: "too many files"}
 	}
 
-	out := &parseResponse{AccountID: t.user.Subject, Parsed: map[string][]groupware.Object{}, NotFound: []string{}, NotParsable: []string{}}
+	out := &parseResponse{AccountID: t.account, Parsed: map[string][]groupware.Object{}, NotFound: []string{}, NotParsable: []string{}}
 
 	for _, id := range ids {
 		data, merr := t.parsed(ctx, id)

@@ -41,6 +41,8 @@ CREATE TABLE accounts (
 	id        bigint GENERATED ALWAYS AS IDENTITY,
 	subject   text NOT NULL,
 	name      text NOT NULL,
+	display   text NOT NULL DEFAULT '',
+	groups    text[] NOT NULL DEFAULT '{}', -- at the last login
 	attribute text NOT NULL, -- that the subject comes from
 	seq       bigint NOT NULL,
 	floor     bigint NOT NULL,
@@ -52,6 +54,7 @@ CREATE TABLE accounts (
 	PRIMARY KEY (tenant, id),
 	UNIQUE (tenant, subject));
 CREATE INDEX accounts_zones ON accounts (zones);
+CREATE INDEX accounts_groups ON accounts USING gin (groups);
 
 -- A calendar or an address book. created and changed are numbers of changes,
 -- content is that of the last change of something in it.
@@ -71,7 +74,8 @@ CREATE TABLE collections (
 
 -- An event or a contact. occurrence is the recurrence id of a single
 -- occurrence whose series is not here. starts and ends enclose all
--- occurrences; an empty end means that there is none.
+-- occurrences; an empty end means that there is none. Nobody but the owner of the
+-- account sees that a secret event exists, or more of a private one than its time.
 CREATE TABLE objects (
 	tenant     text NOT NULL,
 	account    bigint NOT NULL,
@@ -81,6 +85,8 @@ CREATE TABLE objects (
 	occurrence text NOT NULL DEFAULT '',
 	data       jsonb NOT NULL,
 	size       integer NOT NULL,
+	secret     boolean NOT NULL DEFAULT false,
+	private    boolean NOT NULL DEFAULT false,
 	starts     timestamptz,
 	ends       timestamptz,
 	created    bigint NOT NULL,
@@ -90,18 +96,37 @@ CREATE TABLE objects (
 CREATE UNIQUE INDEX objects_uid ON objects (tenant, account, kind, md5(uid), occurrence);
 CREATE INDEX objects_changed ON objects (tenant, account, kind, changed);
 
+-- entered is the number of the change since which others can see the object in
+-- the collection.
 CREATE TABLE memberships (
 	tenant     text NOT NULL,
 	account    bigint NOT NULL,
 	object     text NOT NULL,
 	collection text NOT NULL,
+	entered    bigint NOT NULL,
 	PRIMARY KEY (tenant, account, object, collection),
 	FOREIGN KEY (tenant, account, object) REFERENCES objects ON DELETE CASCADE,
 	FOREIGN KEY (tenant, account, collection) REFERENCES collections);
 CREATE INDEX memberships_collection ON memberships (tenant, account, collection);
 
+-- What left a collection, for those who see only some of them. entered is the
+-- first time that it was there.
+CREATE TABLE departures (
+	tenant     text NOT NULL,
+	account    bigint NOT NULL,
+	kind       smallint NOT NULL,
+	collection text NOT NULL,
+	object     text NOT NULL,
+	entered    bigint NOT NULL,
+	changed    bigint NOT NULL,
+	at         timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (tenant, account, collection, object),
+	FOREIGN KEY (tenant, account, collection) REFERENCES collections ON DELETE CASCADE);
+CREATE INDEX departures_at ON departures (at);
+
 -- A resource of CalDAV or CardDAV: all objects with one UID in a collection.
--- changed is its ETag.
+-- changed is its ETag. secret is the number of the change that hid it from
+-- others, 0 if they see it.
 CREATE TABLE entries (
 	tenant     text NOT NULL,
 	account    bigint NOT NULL,
@@ -109,6 +134,7 @@ CREATE TABLE entries (
 	name       text NOT NULL,
 	uid        text NOT NULL,
 	changed    bigint NOT NULL,
+	secret     bigint NOT NULL DEFAULT 0,
 	PRIMARY KEY (tenant, account, collection, name),
 	FOREIGN KEY (tenant, account, collection) REFERENCES collections ON DELETE CASCADE);
 CREATE UNIQUE INDEX entries_uid ON entries (tenant, account, collection, md5(uid));
@@ -124,6 +150,7 @@ CREATE TABLE gone (
 	id         text NOT NULL,
 	created    bigint NOT NULL,
 	changed    bigint NOT NULL,
+	secret     boolean NOT NULL DEFAULT false, -- others never knew it
 	at         timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (tenant, account, kind, collection, id),
 	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE);
@@ -136,6 +163,7 @@ CREATE TABLE files (
 	type     text NOT NULL,
 	size     integer NOT NULL,
 	data     bytea NOT NULL,
+	by       text[] NOT NULL, -- the subjects of those who uploaded it
 	uploaded timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (tenant, account, id),
 	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE);
@@ -151,6 +179,95 @@ CREATE TABLE file_uses (
 	FOREIGN KEY (tenant, account, file) REFERENCES files ON DELETE CASCADE,
 	FOREIGN KEY (tenant, account, object) REFERENCES objects ON DELETE CASCADE);
 CREATE INDEX file_uses_object ON file_uses (tenant, account, object);
+
+-- The persons and groups that Nauthilus named. An id begins with p: and the
+-- subject of a person, or with g: and the name of a group.
+CREATE TABLE principals (
+	tenant  text NOT NULL,
+	id      text NOT NULL,
+	name    text NOT NULL, -- of the account or the group
+	display text NOT NULL DEFAULT '',
+	seen    timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (tenant, id));
+CREATE INDEX principals_name ON principals (tenant, lower(name));
+
+-- Who may do what in a collection of somebody else.
+CREATE TABLE shares (
+	tenant     text NOT NULL,
+	account    bigint NOT NULL,
+	collection text NOT NULL,
+	grantee    text NOT NULL,
+	rights     integer NOT NULL,
+	PRIMARY KEY (tenant, account, collection, grantee),
+	FOREIGN KEY (tenant, grantee) REFERENCES principals,
+	FOREIGN KEY (tenant, account, collection) REFERENCES collections ON DELETE CASCADE);
+CREATE INDEX shares_grantee ON shares (tenant, grantee);
+
+-- Who acts for somebody else in everything.
+CREATE TABLE delegates (
+	tenant  text NOT NULL,
+	account bigint NOT NULL,
+	grantee text NOT NULL,
+	PRIMARY KEY (tenant, account, grantee),
+	FOREIGN KEY (tenant, grantee) REFERENCES principals,
+	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE);
+CREATE INDEX delegates_grantee ON delegates (tenant, grantee);
+
+-- What a person set for a collection or an object of somebody else.
+CREATE TABLE collection_settings (
+	tenant     text NOT NULL,
+	account    bigint NOT NULL,
+	collection text NOT NULL,
+	person     text NOT NULL,
+	data       jsonb NOT NULL,
+	PRIMARY KEY (tenant, account, collection, person),
+	FOREIGN KEY (tenant, account, collection) REFERENCES collections ON DELETE CASCADE);
+CREATE TABLE object_settings (
+	tenant  text NOT NULL,
+	account bigint NOT NULL,
+	object  text NOT NULL,
+	person  text NOT NULL,
+	data    jsonb NOT NULL,
+	PRIMARY KEY (tenant, account, object, person),
+	FOREIGN KEY (tenant, account, object) REFERENCES objects ON DELETE CASCADE);
+
+-- News that a person can dismiss: that somebody changed an event, for all who
+-- see its calendars, or that somebody shared something, for the account.
+-- expired is the number of the change that took it away from everybody.
+CREATE TABLE notices (
+	tenant      text NOT NULL,
+	account     bigint NOT NULL,
+	id          text NOT NULL,
+	kind        smallint NOT NULL,
+	about       text NOT NULL,
+	by          text NOT NULL, -- the principal who did it
+	collections text[] NOT NULL,
+	data        jsonb NOT NULL,
+	created     bigint NOT NULL,
+	expired     bigint NOT NULL DEFAULT 0,
+	at          timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (tenant, account, id),
+	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE);
+CREATE INDEX notices_created ON notices (tenant, account, kind, created);
+CREATE INDEX notices_at ON notices (at);
+CREATE TABLE dismissals (
+	tenant  text NOT NULL,
+	account bigint NOT NULL,
+	notice  text NOT NULL,
+	person  text NOT NULL,
+	changed bigint NOT NULL,
+	PRIMARY KEY (tenant, account, notice, person),
+	FOREIGN KEY (tenant, account, notice) REFERENCES notices ON DELETE CASCADE);
+
+-- News about shares on their way to the account of the person. A change locks
+-- one account only, so they get there by another one.
+CREATE TABLE outgoing (
+	id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	tenant text NOT NULL,
+	person text NOT NULL,
+	about  text NOT NULL,
+	data   jsonb NOT NULL,
+	at     timestamptz NOT NULL DEFAULT now());
 `}
 
 // migrationLock is the advisory lock that lets one instance change the schema

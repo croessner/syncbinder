@@ -1,0 +1,446 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+package jmapserver
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/store"
+)
+
+// Principals (RFC 9670, section 2) are the persons and groups that Nauthilus
+// names. Nobody can list them all: a client finds those around the user, and
+// others by exactly their name.
+
+// maxLookups bounds the names that one request looks for.
+const maxLookups = 5
+
+// The state never changes, because nobody hears of changes in a directory.
+const noState = "0"
+
+var principalProperties = []string{"id", "type", "name", "description", "email", "timeZone", "capabilities", "accounts"}
+
+// host returns the account of a principal, if the user sees anything there.
+func (t *turn) host(ctx context.Context, p *store.Principal) (*groupware.Host, error) {
+	if _, _, err := t.visit(ctx, ""); err != nil { // reads the hosts
+		return nil, err
+	}
+
+	for _, h := range t.hosts {
+		if store.PersonPrefix+h.Subject == p.ID {
+			return h, nil
+		}
+	}
+
+	return nil, nil //nolint:nilnil // there is none
+}
+
+func (t *turn) viewPrincipal(ctx context.Context, p *store.Principal) (groupware.Object, error) {
+	id, group := groupware.PublicID(p.ID), strings.HasPrefix(p.ID, store.GroupPrefix)
+	if id == "" {
+		return nil, nil //nolint:nilnil // it cannot be named
+	}
+
+	o := groupware.Object{"id": id, "type": "individual", "name": p.Display, "description": nil, "email": nil, "timeZone": nil, "accounts": nil}
+	if p.Display == "" {
+		o["name"] = p.Name
+	}
+
+	var address any
+
+	if group {
+		o["type"] = "group"
+	} else if all := groupware.AddressesOf(p.Name); len(all) > 0 {
+		address, o["email"] = all[0], strings.TrimPrefix(all[0], "mailto:")
+	}
+
+	self := p.ID == store.PersonPrefix+t.login.Subject
+	calendars := groupware.Object{"accountId": nil, "mayGetAvailability": self, "mayShareWith": !self, "calendarAddress": address}
+	contacts := groupware.Object{"accountId": nil, "mayShareWith": !self}
+
+	h, err := t.host(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+
+	switch {
+	case self:
+		calendars["accountId"], contacts["accountId"] = t.login.Subject, t.login.Subject
+		o["accounts"] = groupware.Object{t.login.Subject: t.srv.ownAccount(t.login)}
+	case h != nil:
+		if h.Calendars {
+			calendars["accountId"] = h.Subject
+		}
+
+		if h.Contacts {
+			contacts["accountId"] = h.Subject
+		}
+
+		if calendars["mayGetAvailability"] = h.FreeBusy; h.Calendars || h.Contacts {
+			o["accounts"] = groupware.Object{h.Subject: t.srv.hostAccount(t.login, h)}
+		}
+	}
+
+	all := groupware.Object{}
+	if o["capabilities"] = all; t.login.Calendars {
+		all[capCalendars] = calendars
+	}
+
+	if t.login.Contacts {
+		all[capContacts] = contacts
+	}
+
+	return o, nil
+}
+
+func (t *turn) viewPrincipals(ctx context.Context, found []store.Principal) ([]groupware.Object, error) {
+	var all []groupware.Object
+
+	for i := range found {
+		o, err := t.viewPrincipal(ctx, &found[i])
+		if err != nil {
+			return nil, err
+		}
+
+		if o != nil {
+			all = append(all, o)
+		}
+	}
+
+	return all, nil
+}
+
+func (t *turn) limited(err error) *methodError {
+	if errors.Is(err, groupware.ErrTooMany) {
+		return &methodError{Type: errRateLimit, Description: err.Error()}
+	}
+
+	return t.explain(err)
+}
+
+func principalGet(ctx context.Context, t *turn, args object) (any, *methodError) {
+	q, merr := t.readGet(args, principalProperties, nil)
+	if merr != nil {
+		return nil, merr
+	}
+
+	var (
+		found []store.Principal
+		err   error
+	)
+
+	if q.ids == nil {
+		found, err = t.srv.service.Around(ctx, t.login)
+	} else {
+		names := make([]string, len(q.ids))
+		for i, id := range q.ids {
+			names[i] = groupware.PrincipalOf(id)
+		}
+
+		found, err = t.srv.service.Principals(ctx, t.login, names)
+	}
+
+	if err != nil {
+		return nil, t.limited(err)
+	}
+
+	all, err := t.viewPrincipals(ctx, found)
+	if err != nil {
+		return nil, t.explain(err)
+	}
+
+	out := t.newGet(noState)
+
+	for _, o := range all {
+		out.List = append(out.List, q.pick(o))
+	}
+
+	for _, id := range q.ids {
+		if !slices.ContainsFunc(all, func(o groupware.Object) bool { return o["id"] == id }) {
+			out.NotFound = append(out.NotFound, id)
+		}
+	}
+
+	return out, nil
+}
+
+func principalChanges(_ context.Context, _ *turn, args object) (any, *methodError) {
+	if _, _, merr := readChanges(args); merr != nil {
+		return nil, merr
+	}
+
+	return nil, &methodError{Type: errCannotCalculate}
+}
+
+// principalSet refuses everything: principals change at Nauthilus.
+func principalSet(ctx context.Context, t *turn, args object) (any, *methodError) {
+	around, err := t.srv.service.Around(ctx, t.login)
+	if err != nil {
+		return nil, t.explain(err)
+	}
+
+	all, err := t.viewPrincipals(ctx, around)
+	if err != nil {
+		return nil, t.explain(err)
+	}
+
+	return t.fixedSet(args, nil, all, noState)
+}
+
+// principalSearch is the filter of a Principal/query and the names in it.
+type principalSearch struct {
+	names   []string
+	accepts func(groupware.Object) bool
+}
+
+func holds(v any, part string) bool {
+	s, _ := v.(string)
+
+	return strings.Contains(strings.ToLower(s), strings.ToLower(part))
+}
+
+func (s *principalSearch) condition(fields object) (func(groupware.Object) bool, *methodError) {
+	var (
+		accounts                                  *[]string
+		email, name, text, kind, zone, calAddress *string
+	)
+
+	want := map[string]any{
+		"accountIds": &accounts, "email": &email, "name": &name, "text": &text, "type": &kind, "timeZone": &zone, "calendarAddress": &calAddress,
+	}
+
+	if err := takeKnown(fields, want); err != nil {
+		return nil, err
+	}
+
+	for _, v := range []*string{email, name, text, calAddress} {
+		if v != nil && *v != "" && !slices.Contains(s.names, *v) {
+			s.names = append(s.names, *v)
+		}
+	}
+
+	is := func(want *string, test func(string) bool) bool { return want == nil || test(*want) }
+
+	return func(o groupware.Object) bool {
+		return (accounts == nil || slices.ContainsFunc(*accounts, func(id string) bool { return jsobj.Inner(o["accounts"], id) != nil })) &&
+			is(email, func(v string) bool { return holds(o["email"], v) }) &&
+			is(name, func(v string) bool { return holds(o["name"], v) }) &&
+			is(text, func(v string) bool { return holds(o["name"], v) || holds(o["email"], v) }) &&
+			is(kind, func(v string) bool { return o["type"] == v }) &&
+			is(zone, func(v string) bool { return o["timeZone"] == v }) &&
+			is(calAddress, func(v string) bool {
+				return strings.EqualFold(jsobj.Text(jsobj.Inner(o["capabilities"], capCalendars), "calendarAddress"), v)
+			})
+	}, nil
+}
+
+func principalQuery(ctx context.Context, t *turn, args object) (any, *methodError) {
+	var (
+		raw  jsonFilter
+		sort []*comparator
+		s    = &principalSearch{}
+	)
+
+	q, merr := readQuery(args, map[string]any{"filter": &raw, "sort": &sort})
+	if merr != nil {
+		return nil, merr
+	}
+
+	if len(sort) > 0 {
+		return nil, &methodError{Type: errUnsupportedSort, Description: "principals come in the order of their names"}
+	}
+
+	if s.accepts, merr = readTree(raw, 0, s.condition); merr != nil {
+		return nil, merr
+	}
+
+	found, merr := t.findPrincipals(ctx, s.names)
+	if merr != nil {
+		return nil, merr
+	}
+
+	all, err := t.viewPrincipals(ctx, found)
+	if err != nil {
+		return nil, t.explain(err)
+	}
+
+	all = slices.DeleteFunc(all, func(o groupware.Object) bool { return !s.accepts(o) })
+	slices.SortStableFunc(all, func(a, b groupware.Object) int {
+		return strings.Compare(strings.ToLower(jsobj.Text(a, "name")), strings.ToLower(jsobj.Text(b, "name")))
+	})
+
+	ids := []string{}
+	for _, o := range all {
+		ids = append(ids, jsobj.Text(o, "id"))
+	}
+
+	return q.answerFixed(t, ids, noState)
+}
+
+// findPrincipals returns those around the user and those with one of the names.
+func (t *turn) findPrincipals(ctx context.Context, names []string) ([]store.Principal, *methodError) {
+	found, err := t.srv.service.Around(ctx, t.login)
+	if err != nil {
+		return nil, t.explain(err)
+	}
+
+	for _, name := range names {
+		if t.lookups++; t.lookups > maxLookups {
+			return nil, &methodError{Type: errRequestTooLarge, Description: "too many names in one request"}
+		}
+
+		more, err := t.srv.service.Named(ctx, t.login, name)
+		if err != nil {
+			return nil, t.limited(err)
+		}
+
+		for _, p := range more {
+			if !slices.ContainsFunc(found, func(o store.Principal) bool { return o.ID == p.ID }) {
+				found = append(found, p)
+			}
+		}
+	}
+
+	return found, nil
+}
+
+func principalQueryChanges(_ context.Context, _ *turn, args object) (any, *methodError) {
+	var filter, sort any
+
+	if _, merr := readQueryChanges(args, map[string]any{"filter": &filter, "sort": &sort}); merr != nil {
+		return nil, merr
+	}
+
+	return nil, &methodError{Type: errCannotCalculate}
+}
+
+type busyPeriod struct {
+	Start     string  `json:"utcStart"`
+	End       string  `json:"utcEnd"`
+	Status    string  `json:"busyStatus"`
+	Event     any     `json:"event"`
+	AccountID *string `json:"accountId"`
+}
+
+type availabilityResponse struct {
+	AccountID string        `json:"accountId"`
+	List      []*busyPeriod `json:"list"`
+}
+
+func availabilityGet(ctx context.Context, t *turn, args object) (any, *methodError) {
+	var (
+		id, start, end *string
+		details        bool
+		properties     *[]string
+	)
+
+	if merr := args.take(map[string]any{"id": &id, "utcStart": &start, "utcEnd": &end, "showDetails": &details, "eventProperties": &properties}); merr != nil {
+		return nil, merr
+	}
+
+	if id == nil || start == nil || end == nil {
+		return nil, invalidArguments("id, utcStart and utcEnd are needed")
+	}
+
+	from, to, merr := t.period(start, end)
+	if merr != nil {
+		return nil, merr
+	}
+
+	account, merr := t.busyAccount(ctx, *id)
+	if merr != nil {
+		return nil, merr
+	}
+
+	out := &availabilityResponse{AccountID: t.account, List: []*busyPeriod{}}
+	pick := &getRequest{properties: orAll(properties)}
+	t.user = account
+
+	return out, t.read(ctx, func(r *groupware.Reader) error {
+		all, err := r.Available(ctx, from, to, details)
+		if err != nil {
+			return err
+		}
+
+		for _, s := range all {
+			p := &busyPeriod{Start: utc(s.Start), End: utc(s.End), Status: s.Status}
+
+			if s.Item != nil {
+				o, err := t.occurrence(r, s.Item, s.Occurrence)
+				if err != nil {
+					return err
+				}
+
+				if o != nil {
+					p.Event, p.AccountID = pick.pick(o), new(r.Subject)
+				}
+			}
+
+			out.List = append(out.List, p)
+		}
+
+		return nil
+	})
+}
+
+func (t *turn) period(start, end *string) (from, to time.Time, _ *methodError) {
+	from, err1 := utcTime(start)
+	to, err2 := utcTime(end)
+
+	switch length := to.Sub(from); {
+	case err1 != nil:
+		return from, to, err1
+	case err2 != nil:
+		return from, to, err2
+	case length <= 0:
+		return from, to, invalidArguments("utcEnd has to come after utcStart")
+	case length > t.login.Tenant.Limits.SearchedDuration:
+		return from, to, &methodError{Type: errTooLarge}
+	}
+
+	return from, to, nil
+}
+
+func orAll(properties *[]string) []string {
+	if properties == nil {
+		return nil
+	}
+
+	return append([]string{}, *properties...)
+}
+
+// busyAccount finds the account whose owner is a principal.
+func (t *turn) busyAccount(ctx context.Context, id string) (*groupware.User, *methodError) {
+	name := groupware.PrincipalOf(id)
+	if name == store.PersonPrefix+t.login.Subject {
+		return t.login, nil
+	}
+
+	h, err := t.host(ctx, &store.Principal{ID: name})
+	if err != nil {
+		return nil, t.explain(err)
+	}
+
+	if h != nil && h.FreeBusy {
+		return t.login.In(h.Account), nil
+	}
+
+	found, err := t.srv.service.Principals(ctx, t.login, []string{name})
+
+	switch {
+	case err != nil:
+		return nil, t.limited(err)
+	case len(found) == 0:
+		return nil, &methodError{Type: errNotFound}
+	}
+
+	return nil, &methodError{Type: errForbidden}
+}

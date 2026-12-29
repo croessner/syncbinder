@@ -124,6 +124,10 @@ func DataURI(s string) (mediaType string, data []byte, ok bool) {
 // Upload stores a file. Unless something refers to it, it goes away after some
 // time.
 func (w *Writer) Upload(ctx context.Context, mediaType string, data []byte) (*store.File, error) {
+	if !w.IsOwner() && !slices.ContainsFunc(jsobj.SortedKeys(w.rights), func(id string) bool { return w.rights[id]&(MayWriteAll|MayWriteOwn) != 0 }) {
+		return nil, errRights
+	}
+
 	limits := w.User.Tenant.Limits
 	if len(data) > limits.FileBytes {
 		return nil, &Refusal{Kind: ErrTooLarge}
@@ -140,7 +144,18 @@ func (w *Writer) Upload(ctx context.Context, mediaType string, data []byte) (*st
 
 	f := &store.File{Type: mediaType, Data: data}
 
-	return f, w.c.AddFile(ctx, f)
+	return f, w.c.AddFile(ctx, f, w.User.Subject)
+}
+
+// MayFetch reports whether the user may read a file: because they uploaded it,
+// or because it belongs to something that they see.
+func (r *Reader) MayFetch(ctx context.Context, f *store.File) (bool, error) {
+	kinds, err := r.FileKinds(ctx, f.ID)
+	if err != nil || len(kinds) > 0 {
+		return slices.ContainsFunc(kinds, r.User.May), err
+	}
+
+	return r.IsOwner() || slices.Contains(f.By, r.User.Subject), nil
 }
 
 // absorb takes the files out of an object that lie in it, and checks those that
@@ -207,6 +222,12 @@ func (w *Writer) checkFile(ctx context.Context, p place) error {
 			return invalid(p.pointer+"/blobId", "no such file")
 		} else if err != nil {
 			return err
+		}
+
+		if ok, err := w.MayFetch(ctx, f); err != nil {
+			return err
+		} else if !ok {
+			return invalid(p.pointer+"/blobId", "no such file")
 		}
 	}
 

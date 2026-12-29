@@ -109,7 +109,7 @@ func (f *fixture) call(calls ...string) *result {
 		all = append(all, fmt.Sprintf(`[%q,%s,"%d"]`, calls[i], strings.ReplaceAll(args, ",}", "}"), i/2))
 	}
 
-	body := f.fill(`{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:calendars","urn:ietf:params:jmap:calendars:parse","urn:ietf:params:jmap:contacts"],"methodCalls":[` + strings.Join(all, ",") + `]}`)
+	body := f.fill(`{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:calendars","urn:ietf:params:jmap:calendars:parse","urn:ietf:params:jmap:contacts","urn:ietf:params:jmap:principals","urn:ietf:params:jmap:principals:availability"],"methodCalls":[` + strings.Join(all, ",") + `]}`)
 
 	w := f.do("POST", "/jmap/api", body)
 	if w.Code != http.StatusOK {
@@ -227,7 +227,7 @@ func TestSession(t *testing.T) {
 		t.Fatal(w.Code, err)
 	}
 
-	(&result{f, s}).want(`primaryAccounts = {"urn:ietf:params:jmap:calendars":"max-1","urn:ietf:params:jmap:calendars:parse":"max-1","urn:ietf:params:jmap:contacts":"max-1"}`,
+	(&result{f, s}).want(`primaryAccounts = {"urn:ietf:params:jmap:calendars":"max-1","urn:ietf:params:jmap:calendars:parse":"max-1","urn:ietf:params:jmap:contacts":"max-1","urn:ietf:params:jmap:principals":"max-1","urn:ietf:params:jmap:principals:availability":"max-1"}`,
 		`apiUrl = "https://dav.example.org/jmap/api"`, `capabilities/urn:ietf:params:jmap:calendars = {}`,
 		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:calendars/minDateTime = "1900-01-01T00:00:00Z"`,
 		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:contacts/mayCreateAddressBook = true`, `accounts/max-1/name = "max@example.org"`)
@@ -269,7 +269,7 @@ func TestSession(t *testing.T) {
 func TestCollections(t *testing.T) {
 	f := newFixture(t)
 
-	f.call("Calendar/get", `{}`).keep("old = state", "first = list/0/id").want(`list/0/name = "Calendar"`, `list/0/isDefault = true`, `list/0/myRights/mayDelete = true`, `list/0/myRights/mayShare = false`)
+	f.call("Calendar/get", `{}`).keep("old = state", "first = list/0/id").want(`list/0/name = "Calendar"`, `list/0/isDefault = true`, `list/0/myRights/mayDelete = true`, `list/0/myRights/mayShare = true`)
 	f.call("Calendar/set", `{"ifInState":"$old","create":{"a":{"name":"Work","color":"red"}},"update":{"$first":{"name":"Home"}},"onSuccessSetIsDefault":"#a"}`).
 		keep("new = newState", "a = created/a/id").
 		want("notCreated = {}", "created/a/isDefault = true", "created/a/color = -", "created/a/sortOrder = 0", "updated/$first/isDefault = false")
@@ -277,8 +277,8 @@ func TestCollections(t *testing.T) {
 	f.call("Calendar/changes", `{"sinceState":"$old"}`).want(`created = ["$a"]`, `updated = ["$first"]`, `newState = "$new"`, "hasMoreChanges = false")
 	f.call("Calendar/changes", `{"sinceState":"zzzzz"}`).want(`type = "cannotCalculateChanges"`)
 	f.call("Calendar/set", `{"ifInState":"$old","destroy":["$a"]}`).want(`type = "stateMismatch"`)
-	f.call("Calendar/set", `{"create":{"b":{"color":"red"},"c":{"name":"C","isDefault":true},"d":{"name":"D","shareWith":{"x":{}}},"e":{"name":"E","strange":1}},"update":{"$a":{"myRights/mayDelete":false},"q":{}}}`).
-		want(`notCreated/b/type = "invalidProperties"`, `notCreated/c/properties = ["isDefault"]`, `notCreated/d/type = "forbidden"`, `notCreated/e/properties = ["strange"]`,
+	f.call("Calendar/set", `{"create":{"b":{"color":"red"},"c":{"name":"C","isDefault":true},"d":{"name":"D","shareWith":{"x":{"mayReadItems":true}}},"e":{"name":"E","strange":1}},"update":{"$a":{"myRights/mayDelete":false},"q":{}}}`).
+		want(`notCreated/b/type = "invalidProperties"`, `notCreated/c/properties = ["isDefault"]`, `notCreated/d/properties = ["shareWith"]`, `notCreated/e/properties = ["strange"]`,
 			`notUpdated/$a/properties = ["myRights"]`, `notUpdated/q/type = "notFound"`)
 	f.call("Calendar/get", `{"properties":["nothing"]}`).want(`type = "invalidArguments"`)
 
@@ -296,7 +296,7 @@ func TestCollections(t *testing.T) {
 	f.call("ParticipantIdentity/changes", `{"sinceState":"$s"}`).want("created = []")
 	f.call("ParticipantIdentity/set", `{"destroy":["$i"],"create":{"a":{}}}`).want(`notDestroyed/$i/type = "forbidden"`, `notCreated/a/type = "forbidden"`)
 	f.call("CalendarEventNotification/get", `{}`).want("list = []")
-	f.call("CalendarEventNotification/query", `{}`).want("ids = []", `queryState = "0"`)
+	f.call("CalendarEventNotification/query", `{}`).want("ids = []", `queryState = ?`)
 }
 
 // One calendar is always the default one, whatever goes away at once.

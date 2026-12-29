@@ -20,6 +20,7 @@ import (
 	"github.com/croessner/syncbinder/internal/collate"
 	"github.com/croessner/syncbinder/internal/gate"
 	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/store"
 )
 
 // The resources of the server.
@@ -71,7 +72,7 @@ type userHandler func(http.ResponseWriter, *http.Request, *groupware.User)
 // New returns the server.
 func New(service *groupware.Service, o Options) *Server {
 	s := &Server{Options: o, service: service, log: o.Log, mail: o.Mail, uploads: gate.New(1024, maxUploads, uploadWait)}
-	s.events = &events{srv: s, streams: map[int64]map[chan struct{}]struct{}{}}
+	s.events = &events{srv: s, each: map[int64]int{}, streams: map[int64]map[chan struct{}]struct{}{}}
 
 	return s
 }
@@ -196,19 +197,82 @@ type sessionAccount struct {
 	Capabilities map[string]any `json:"accountCapabilities"`
 }
 
-func (s *Server) describe(u *groupware.User) session {
+func (s *Server) describe(u *groupware.User, hosts []*groupware.Host) session {
 	l := u.Tenant.Limits
 	base := s.PublicURL
 
-	capabilities := map[string]any{capCore: map[string]any{
+	out := session{Capabilities: map[string]any{capCore: map[string]any{
 		"maxSizeUpload": l.FileBytes, "maxConcurrentUpload": maxUploads, "maxSizeRequest": maxRequestBytes, "maxConcurrentRequests": s.Requests,
 		"maxCallsInRequest": maxCalls, "maxObjectsInGet": maxObjectsInGet, "maxObjectsInSet": maxObjectsInSet, "collationAlgorithms": collate.Names(),
-	}}
-	account, primary := map[string]any{}, map[string]string{}
+	}}}
+	own := s.ownAccount(u)
+	out.Accounts, out.PrimaryAccounts = map[string]sessionAccount{u.Subject: own}, map[string]string{}
 
-	add := func(name string, details map[string]any) {
-		capabilities[name], account[name], primary[name] = map[string]any{}, details, u.Subject
+	for name := range own.Capabilities {
+		if name != capOwner {
+			out.Capabilities[name], out.PrimaryAccounts[name] = map[string]any{}, u.Subject
+		}
 	}
+
+	for _, h := range hosts {
+		// Without a subscription a client finds it by its principal only.
+		if h.Subscribed {
+			out.Accounts[h.Subject] = s.hostAccount(u, h)
+		}
+	}
+
+	out.Username, out.APIURL = u.Name, base+pathAPI
+	out.UploadURL, out.DownloadURL = base+pathUpload+"{accountId}/", base+pathDownload+"{accountId}/{blobId}/{name}?accept={type}"
+	out.EventSourceURL = base + pathEvents + "?types={types}&closeafter={closeafter}&ping={ping}"
+	out.State = short(string(asDeterministic(out)))
+
+	return out
+}
+
+// ownAccount describes the account of a user to them.
+func (s *Server) ownAccount(u *groupware.User) sessionAccount {
+	all := capabilitiesFor(u, true)
+	all[capPrincipals] = map[string]any{"currentUserPrincipalId": orNull(groupware.PublicID(store.PersonPrefix + u.Subject))}
+
+	if u.Calendars {
+		all[capAvailability] = map[string]any{"maxAvailabilityDuration": longest(u)}
+	}
+
+	owned(all, u, u.Subject)
+
+	return sessionAccount{Name: u.Name, IsPersonal: true, Capabilities: all}
+}
+
+// hostAccount describes the account of somebody else.
+func (s *Server) hostAccount(u *groupware.User, h *groupware.Host) sessionAccount {
+	there := *u
+	there.Calendars, there.Contacts = h.Calendars, h.Contacts
+	all := capabilitiesFor(&there, h.Delegate)
+	owned(all, u, h.Subject)
+
+	return sessionAccount{Name: h.Name, Capabilities: all}
+}
+
+func owned(all map[string]any, u *groupware.User, subject string) {
+	if id := groupware.PublicID(store.PersonPrefix + subject); id != "" {
+		all[capOwner] = map[string]any{"accountIdForPrincipal": u.Subject, "principalId": id}
+	}
+}
+
+func orNull(s string) any {
+	if s == "" {
+		return nil
+	}
+
+	return s
+}
+
+func longest(u *groupware.User) string {
+	return caltime.Duration{Days: int(u.Tenant.Limits.SearchedDuration / (24 * time.Hour))}.String()
+}
+
+func capabilitiesFor(u *groupware.User, mayCreate bool) map[string]any {
+	l, all := u.Tenant.Limits, map[string]any{}
 
 	if u.Calendars {
 		var most any
@@ -216,31 +280,30 @@ func (s *Server) describe(u *groupware.User) session {
 			most = l.Participants
 		}
 
-		add(capCalendars, map[string]any{
+		all[capCalendars] = map[string]any{
 			"maxCalendarsPerEvent": l.CollectionsEach, "minDateTime": utc(caltime.Min.In(time.UTC)), "maxDateTime": utc(caltime.Max.In(time.UTC)),
-			"maxExpandedQueryDuration": caltime.Duration{Days: int(l.SearchedDuration / (24 * time.Hour))}.String(),
-			"maxParticipantsPerEvent":  most, "mayCreateCalendar": true,
-		})
-		add(capParse, map[string]any{})
+			"maxExpandedQueryDuration": longest(u),
+			"maxParticipantsPerEvent":  most, "mayCreateCalendar": mayCreate,
+		}
+		all[capParse] = map[string]any{}
 	}
 
 	if u.Contacts {
-		add(capContacts, map[string]any{"maxAddressBooksPerCard": l.CollectionsEach, "mayCreateAddressBook": true})
+		all[capContacts] = map[string]any{"maxAddressBooksPerCard": l.CollectionsEach, "mayCreateAddressBook": mayCreate}
 	}
 
-	out := session{
-		Capabilities: capabilities, Accounts: map[string]sessionAccount{u.Subject: {Name: u.Name, IsPersonal: true, Capabilities: account}},
-		PrimaryAccounts: primary, Username: u.Name,
-		APIURL: base + pathAPI, UploadURL: base + pathUpload + "{accountId}/", DownloadURL: base + pathDownload + "{accountId}/{blobId}/{name}?accept={type}",
-		EventSourceURL: base + pathEvents + "?types={types}&closeafter={closeafter}&ping={ping}",
-	}
-	out.State = short(string(asDeterministic(out)))
-
-	return out
+	return all
 }
 
-func (s *Server) session(w http.ResponseWriter, _ *http.Request, u *groupware.User) {
-	s.answer(w, http.StatusOK, s.describe(u))
+func (s *Server) session(w http.ResponseWriter, r *http.Request, u *groupware.User) {
+	hosts, err := s.service.Hosts(r.Context(), u)
+	if err != nil {
+		s.failed(w, u, err)
+
+		return
+	}
+
+	s.answer(w, http.StatusOK, s.describe(u, hosts))
 }
 
 // api answers a Request object.
@@ -273,7 +336,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, u *groupware.User) 
 		return
 	}
 
-	t := &turn{user: u, srv: s, r: r, using: req.Using, created: map[string]string{}}
+	t := &turn{login: u, user: u, srv: s, r: r, using: req.Using, created: map[string]string{}}
 	for k, v := range req.CreatedIDs {
 		t.created[k] = v
 	}
@@ -283,7 +346,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, u *groupware.User) 
 
 	t.run(ctx, req.MethodCalls)
 
-	out := response{MethodResponses: t.done, SessionState: s.describe(u).State}
+	hosts, err := s.service.Hosts(ctx, u)
+	if err != nil {
+		s.log.Warn("shared accounts not read", "account", u.Name, "error", err)
+
+		hosts = t.hosts // the answer has to say what was done
+	}
+
+	out := response{MethodResponses: t.done, SessionState: s.describe(u, hosts).State}
 	if out.MethodResponses == nil {
 		out.MethodResponses = []invocation{}
 	}

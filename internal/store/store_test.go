@@ -21,7 +21,7 @@ import (
 func account(t *testing.T, s *store.Store, tenant, subject string) *store.Account {
 	t.Helper()
 
-	a, fresh, err := s.Login(t.Context(), tenant, subject, "uid", "name of "+subject, nil)
+	a, fresh, err := s.Login(t.Context(), tenant, store.Person{Subject: subject, Attribute: "uid", Name: "name of " + subject}, nil)
 	if err != nil || !fresh {
 		t.Fatalf("%v, new %v", err, fresh)
 	}
@@ -74,7 +74,7 @@ func TestMigrate(t *testing.T) {
 		t.Error(err)
 	}
 
-	if _, _, err := s.Login(t.Context(), "a", "b", "uid", "c", nil); err == nil {
+	if _, _, err := s.Login(t.Context(), "a", store.Person{Subject: "b", Attribute: "uid", Name: "c"}, nil); err == nil {
 		t.Error("an account without zone rules")
 	}
 }
@@ -87,12 +87,12 @@ func TestLogin(t *testing.T) {
 		t.Error("two tenants share an account")
 	}
 
-	if _, _, err := s.Login(t.Context(), "one", "x", "mail", "new name", nil); !errors.Is(err, store.ErrAttribute) {
+	if _, _, err := s.Login(t.Context(), "one", store.Person{Subject: "x", Attribute: "mail", Name: "new name"}, nil); !errors.Is(err, store.ErrAttribute) {
 		t.Errorf("another attribute: %v", err)
 	}
 
 	no := errors.New("no")
-	if _, _, err := s.Login(t.Context(), "one", "x", "uid", "new name", func(before string) error {
+	if _, _, err := s.Login(t.Context(), "one", store.Person{Subject: "x", Attribute: "uid", Name: "new name"}, func(before string) error {
 		if before != "name of x" {
 			t.Errorf("before: %s", before)
 		}
@@ -102,7 +102,7 @@ func TestLogin(t *testing.T) {
 		t.Errorf("a new name that is not in order: %v", err)
 	}
 
-	b, fresh, err := s.Login(t.Context(), "one", "x", "uid", "new name", func(string) error { return nil })
+	b, fresh, err := s.Login(t.Context(), "one", store.Person{Subject: "x", Attribute: "uid", Name: "new name"}, func(string) error { return nil })
 	if err != nil || b.ID != a.ID || b.Name != "new name" || !fresh {
 		t.Errorf("%+v, %v, %v", b, fresh, err)
 	}
@@ -170,7 +170,7 @@ func TestChanges(t *testing.T) {
 
 		for i := range 5 {
 			n := &store.Item{Kind: store.Contact, UID: fmt.Sprint(i), Data: store.Object{"uid": fmt.Sprint(i)}, In: []string{book.ID}}
-			if err := errors.Join(c.PutItem(ctx, n), c.PutEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: n.UID + ".vcf", UID: n.UID})); err != nil {
+			if err := errors.Join(c.PutItem(ctx, n, nil), c.PutEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: n.UID + ".vcf", UID: n.UID}, false)); err != nil {
 				return err
 			}
 
@@ -206,12 +206,13 @@ func TestChanges(t *testing.T) {
 	})
 
 	change(t, s, a, func(ctx context.Context, c *store.Change) error {
-		items[1].Data["x"] = 1.0
+		old1, old2 := *items[1], *items[2]
+		items[1].Data = store.Object{"x": 1.0}
 		items[2].In = []string{second.ID}
 
 		return errors.Join(
-			c.PutItem(ctx, items[1]), c.PutEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: "1.vcf", UID: "1"}),
-			c.PutItem(ctx, items[2]), c.DeleteEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: "2.vcf"}),
+			c.PutItem(ctx, items[1], &old1), c.PutEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: "1.vcf", UID: "1"}, false),
+			c.PutItem(ctx, items[2], &old2), c.DeleteEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: "2.vcf"}),
 			c.DeleteItem(ctx, items[3]), c.DeleteEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: "3.vcf"}),
 		)
 	})
@@ -304,7 +305,7 @@ func TestOrder(t *testing.T) {
 		wg.Go(func() {
 			for i := range each {
 				if err := s.Change(t.Context(), a.Tenant, a.ID, func(c *store.Change) error {
-					return c.PutItem(t.Context(), &store.Item{Kind: store.Event, UID: fmt.Sprintf("%d-%d", w, i), Data: store.Object{}, In: nil})
+					return c.PutItem(t.Context(), &store.Item{Kind: store.Event, UID: fmt.Sprintf("%d-%d", w, i), Data: store.Object{}, In: nil}, nil)
 				}); err != nil {
 					t.Error(err)
 				}
@@ -346,14 +347,14 @@ func TestFiles(t *testing.T) {
 	a, b := account(t, s, "t", "x"), account(t, s, "t", "y")
 	f := &store.File{Type: "image/png", Data: []byte("png")}
 
-	if err := errors.Join(s.AddFile(t.Context(), a, f), s.AddFile(t.Context(), a, f), s.AddFile(t.Context(), a, &store.File{Data: []byte{}})); err != nil {
-		t.Fatal(err)
-	}
+	change(t, s, a, func(ctx context.Context, c *store.Change) error {
+		return errors.Join(c.AddFile(ctx, f, "x"), c.AddFile(ctx, f, "z"), c.AddFile(ctx, f, "x"), c.AddFile(ctx, &store.File{Data: []byte{}}, "x"))
+	})
 
 	change(t, s, a, func(ctx context.Context, c *store.Change) error {
 		n := &store.Item{Kind: store.Contact, UID: "u", Data: store.Object{}}
 
-		return errors.Join(c.PutItem(ctx, n), c.UseFiles(ctx, n.ID, []string{f.ID, f.ID}))
+		return errors.Join(c.PutItem(ctx, n, nil), c.UseFiles(ctx, n.ID, []string{f.ID, f.ID}))
 	})
 
 	view(t, s, b, func(ctx context.Context, v *store.View) error {
@@ -369,7 +370,7 @@ func TestFiles(t *testing.T) {
 	}
 
 	view(t, s, a, func(ctx context.Context, v *store.View) error {
-		if got, err := v.File(ctx, f.ID); err != nil || string(got.Data) != "png" || !got.Used {
+		if got, err := v.File(ctx, f.ID); err != nil || string(got.Data) != "png" || !got.Used || !slices.Equal(got.By, []string{"z", "x"}) {
 			t.Errorf("%v, %v", got, err)
 		}
 
@@ -428,7 +429,7 @@ func TestErrors(t *testing.T) {
 
 	err := s.Change(t.Context(), a.Tenant, a.ID, func(c *store.Change) error {
 		for range 2 {
-			if err := c.PutItem(t.Context(), &store.Item{Kind: store.Event, UID: "secret", Data: store.Object{}}); err != nil {
+			if err := c.PutItem(t.Context(), &store.Item{Kind: store.Event, UID: "secret", Data: store.Object{}}, nil); err != nil {
 				return err
 			}
 		}
@@ -448,7 +449,7 @@ func TestEach(t *testing.T) {
 
 	change(t, s, a, func(ctx context.Context, c *store.Change) error {
 		for i := range n {
-			if err := c.PutItem(ctx, &store.Item{Kind: store.Contact, UID: strconv.Itoa(i), Data: store.Object{}}); err != nil {
+			if err := c.PutItem(ctx, &store.Item{Kind: store.Contact, UID: strconv.Itoa(i), Data: store.Object{}}, nil); err != nil {
 				return err
 			}
 		}
@@ -458,12 +459,14 @@ func TestEach(t *testing.T) {
 
 	view(t, s, a, func(ctx context.Context, v *store.View) error {
 		next := 0
-		if err := v.Each(ctx, store.Contact, store.Range{}, func(i *store.Item) error {
-			if i.UID != strconv.Itoa(next) {
-				t.Fatalf("%s instead of %d", i.UID, next)
-			}
+		if err := v.Each(ctx, store.Contact, store.Range{}, func(some []*store.Item) error {
+			for _, i := range some {
+				if i.UID != strconv.Itoa(next) {
+					t.Fatalf("%s instead of %d", i.UID, next)
+				}
 
-			next++
+				next++
+			}
 
 			return nil
 		}); err != nil || next != n {
@@ -471,7 +474,7 @@ func TestEach(t *testing.T) {
 		}
 
 		stop := errors.New("stop")
-		if err := v.Each(ctx, store.Contact, store.Range{}, func(*store.Item) error { return stop }); !errors.Is(err, stop) {
+		if err := v.Each(ctx, store.Contact, store.Range{}, func([]*store.Item) error { return stop }); !errors.Is(err, stop) {
 			t.Error(err)
 		}
 

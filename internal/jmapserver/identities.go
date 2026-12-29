@@ -22,16 +22,26 @@ func short(s string) string {
 	return hex.EncodeToString(sum[:10])
 }
 
-func identities(u *groupware.User) (all []groupware.Object, state string) {
-	for i, a := range u.Addresses() {
-		all = append(all, groupware.Object{"id": short(a), "name": u.DisplayName, "calendarAddress": a, "isDefault": i == 0})
+// identities returns those by which the user acts in the account: a delegate as
+// its owner, and everybody else whom it is shared with has none there.
+func (t *turn) identities() (all []groupware.Object, state string) {
+	name, addresses := t.user.DisplayName, t.user.OwnerAddresses()
+
+	if t.guest != nil {
+		if name = t.guest.Display; !t.guest.Delegate {
+			addresses = nil
+		}
+	}
+
+	for i, a := range addresses {
+		all = append(all, groupware.Object{"id": short(a), "name": name, "calendarAddress": a, "isDefault": i == 0})
 	}
 
 	return all, short(string(asDeterministic(all)))
 }
 
 func identityGet(_ context.Context, t *turn, args object) (any, *methodError) {
-	all, state := identities(t.user)
+	all, state := t.identities()
 
 	return t.fixedGet(args, []string{"id", "name", "calendarAddress", "isDefault"}, all, state)
 }
@@ -65,7 +75,7 @@ func (t *turn) fixedGet(args object, known []string, all []groupware.Object, sta
 }
 
 func identityChanges(_ context.Context, t *turn, args object) (any, *methodError) {
-	_, state := identities(t.user)
+	_, state := t.identities()
 
 	return t.fixedChanges(args, state)
 }
@@ -80,11 +90,11 @@ func (t *turn) fixedChanges(args object, state string) (any, *methodError) {
 		return nil, &methodError{Type: errCannotCalculate}
 	}
 
-	return &changesResponse{AccountID: t.user.Subject, OldState: state, NewState: state, Created: []string{}, Updated: []string{}, Destroyed: []string{}}, nil
+	return &changesResponse{AccountID: t.account, OldState: state, NewState: state, Created: []string{}, Updated: []string{}, Destroyed: []string{}}, nil
 }
 
 func identitySet(_ context.Context, t *turn, args object) (any, *methodError) {
-	all, state := identities(t.user)
+	all, state := t.identities()
 
 	var standard *string // ignored, as is allowed where the policy says so
 
@@ -128,47 +138,4 @@ func (t *turn) fixedSet(args object, more map[string]any, all []groupware.Object
 	}
 
 	return out, nil
-}
-
-// Notifications tell of changes by others. As long as nobody else can change
-// an event, there are none.
-
-const noState = "0"
-
-func notificationGet(_ context.Context, t *turn, args object) (any, *methodError) {
-	return t.fixedGet(args, nil, nil, noState)
-}
-
-func notificationChanges(_ context.Context, t *turn, args object) (any, *methodError) {
-	return t.fixedChanges(args, noState)
-}
-
-func notificationSet(_ context.Context, t *turn, args object) (any, *methodError) {
-	return t.fixedSet(args, nil, nil, noState)
-}
-
-func notificationQuery(_ context.Context, t *turn, args object) (any, *methodError) {
-	var filter, sort any
-
-	q, merr := readQuery(args, map[string]any{"filter": &filter, "sort": &sort})
-	if merr != nil {
-		return nil, merr
-	}
-
-	return q.answer(t, nil, noState)
-}
-
-func notificationQueryChanges(_ context.Context, t *turn, args object) (any, *methodError) {
-	var filter, sort any
-
-	q, merr := readQueryChanges(args, map[string]any{"filter": &filter, "sort": &sort})
-	if merr != nil {
-		return nil, merr
-	}
-
-	if q.since != noState {
-		return nil, &methodError{Type: errCannotCalculate}
-	}
-
-	return q.answer(t, nil, nil, noState)
 }
