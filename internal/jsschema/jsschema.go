@@ -254,6 +254,53 @@ func Set(key Check) Check {
 	}
 }
 
+var languageForm = regexp.MustCompile(`(?i)^(([a-z]{2,3}(-[a-z]{3}){0,3}|[a-z]{4}|[a-z]{5,8})(-[a-z]{4})?(-([a-z]{2}|\d{3}))?(-([a-z0-9]{5,8}|\d[a-z0-9]{3}))*` +
+	`(-[0-9a-wy-z](-[a-z0-9]{2,8})+)*(-x(-[a-z0-9]{1,8})+)?|x(-[a-z0-9]{1,8})+|` +
+	`en-GB-oed|i-(ami|bnn|default|enochian|hak|klingon|lux|mingo|navajo|pwn|tao|tay|tsu)|sgn-(BE-FR|BE-NL|CH-DE))$`)
+
+// IsLanguage reports whether s has the form of a language tag (RFC 5646,
+// section 2.1).
+func IsLanguage(s string) bool { return languageForm.MatchString(s) }
+
+// Language is a language tag.
+func Language(v any, at string, _ *caltime.Zones) error {
+	if s, ok := v.(string); !ok || !IsLanguage(s) {
+		return Wrong(at, "not a language tag")
+	}
+
+	return nil
+}
+
+var geoForm = regexp.MustCompile(`(?i)^geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:,-?\d+(?:\.\d+)?)?(?:;crs=([a-z0-9-]+))?(?:;u=\d+(?:\.\d+)?)?` +
+	`(?:;[a-z0-9-]+(?:=(?:[a-z0-9\[\]:&+$_.!~*'()-]|%[0-9a-f]{2})+)?)*$`)
+
+// IsGeo reports whether s is a geo: URI (RFC 5870, section 3.3).
+func IsGeo(s string) bool {
+	m := geoForm.FindStringSubmatch(s)
+	if m == nil {
+		return false
+	}
+
+	latitude, _ := strconv.ParseFloat(m[1], 64)
+	longitude, _ := strconv.ParseFloat(m[2], 64)
+
+	return m[3] != "" && !strings.EqualFold(m[3], "wgs84") || math.Abs(latitude) <= 90 && math.Abs(longitude) <= 180
+}
+
+// Geo is a geo: URI.
+func Geo(v any, at string, _ *caltime.Zones) error {
+	if s, ok := v.(string); !ok || !IsGeo(s) {
+		return Wrong(at, "not a geo: URI")
+	}
+
+	return nil
+}
+
+var uuidForm = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// IsUUID reports whether s has the form of a UUID.
+func IsUUID(s string) bool { return uuidForm.MatchString(s) }
+
 var idForm = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
 
 // IsID reports whether s has the form of an Id (section 1.5.1).

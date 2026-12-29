@@ -177,7 +177,7 @@ func TestContents(t *testing.T) {
 		t.Error(text)
 	}
 
-	if text := f.run("UID:c2", "collections", "export", "one", "anna", book); strings.Count(text, "BEGIN:VCARD") != 2 {
+	if text := f.run("UID;VALUE=text:c2", "collections", "export", "one", "anna", book); strings.Count(text, "BEGIN:VCARD") != 2 {
 		t.Error(text)
 	}
 
@@ -197,7 +197,7 @@ func TestContents(t *testing.T) {
 		t.Errorf("before:\n%s\nafter:\n%s", text, again)
 	}
 
-	f.run("UID:c1", "collections", "export", "two", "anna", book2)
+	f.run("UID;VALUE=text:c1", "collections", "export", "two", "anna", book2)
 	f.run("Work 2", "accounts", "show", "two", "anna")
 
 	f.run("", "collections", "delete", "one", "anna", cal, "--contents", "--yes")

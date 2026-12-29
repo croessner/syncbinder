@@ -15,6 +15,7 @@ import (
 	"github.com/croessner/syncbinder/internal/jcal"
 	"github.com/croessner/syncbinder/internal/jscard"
 	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/jsschema"
 )
 
 type writer struct {
@@ -103,7 +104,13 @@ func (w *writer) text(name, v string) {
 func (w *writer) head() {
 	w.out.Add("VERSION", string(w.v))
 	w.text("PRODID", cmp.Or(jsobj.Text(w.card, "prodId"), w.ProdID))
-	w.text("UID", jsobj.Text(w.card, "uid"))
+
+	uid := contentline.Property{Name: "UID", Value: contentline.Escape(jsobj.Text(w.card, "uid"))}
+	if w.v == V4 && !jsschema.IsURI(jsobj.Text(w.card, "uid")) {
+		uid = uid.With("VALUE", "text")
+	}
+
+	w.out.Append(uid)
 
 	if s, ok := jcal.FormatStamp(w.card["updated"]); ok {
 		w.out.Add("REV", s)
@@ -198,9 +205,11 @@ func (w *writer) names() {
 	full := jsobj.Text(o, "full")
 	fn := contentline.Property{Name: "FN", Value: contentline.Escape(full)}
 
+	// Without a name version 4.0 has an empty one (RFC 9555, section 3.1), but
+	// programs for version 3.0 show nothing then.
 	if full == "" {
 		fn.Value = contentline.Escape(w.derived(o))
-		if w.v == V4 {
+		if w.v == V4 && fn.Value != "" {
 			fn = fn.With("DERIVED", "TRUE")
 		}
 	}
@@ -275,7 +284,7 @@ func (w *writer) sound(name string, o Object, kinds []string) (contentline.Prope
 // derived is a full name for a card that has none.
 func (w *writer) derived(o Object) string {
 	all, _ := o["components"].([]any)
-	if len(all) == 0 {
+	if len(all) == 0 && w.v == V3 {
 		return w.otherName()
 	}
 
@@ -787,11 +796,14 @@ func (w *writer) sets() {
 	}
 
 	for _, uid := range jsobj.Keys(w.card["members"]) {
-		if w.v == V4 {
-			w.out.Add("MEMBER", uid)
-		} else {
+		switch {
+		case w.v == V3:
 			w.out.Add("X-ADDRESSBOOKSERVER-MEMBER", "urn:uuid:"+strings.TrimPrefix(uid, "urn:uuid:"))
-		}
+		case jsschema.IsURI(uid):
+			w.out.Add("MEMBER", uid)
+		case jsschema.IsUUID(uid):
+			w.out.Add("MEMBER", "urn:uuid:"+uid)
+		} // JSPROP carries others
 	}
 
 	for _, key := range jsobj.Keys(w.card["relatedTo"]) {

@@ -43,11 +43,6 @@ var (
 	}
 )
 
-var tagForm = regexp.MustCompile(`^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$`)
-
-// IsLanguage reports whether s has the form of a language tag.
-func IsLanguage(s string) bool { return tagForm.MatchString(s) }
-
 func matching(form *regexp.Regexp, what string) jsschema.Check {
 	return func(v any, at string, _ *caltime.Zones) error {
 		if s, ok := v.(string); !ok || !form.MatchString(s) {
@@ -73,7 +68,6 @@ var (
 	pref     = property{Check: jsschema.Number(1, 100)}
 	position = property{Check: jsschema.Number(1, 1<<53-1)}
 	contexts = property{Check: enum([]string{"private", "work"})}
-	language = matching(tagForm, "a language tag")
 	script   = property{Check: matching(regexp.MustCompile(`^[A-Za-z]{4}$`), "a script")}
 	phonetic = property{Check: oneOf([]string{"ipa", "jyut", "piny"})}
 	params   = property{Check: jsschema.MapOf(jsschema.AnyKey, func(any, string, *caltime.Zones) error { return nil })}
@@ -147,7 +141,7 @@ var (
 	address = with(object("Address", fields{
 		"components": component("AddressComponent", AddressKinds).List(), "isOrdered": {Check: jsschema.Boolean, Standard: false},
 		"countryCode": {Check: matching(regexp.MustCompile(`^[A-Za-z]{2}$`), "a country code")},
-		"coordinates": {Check: matching(regexp.MustCompile(`^geo:\S+$`), "a geo: URI")}, "timeZone": {Check: jsschema.Zone},
+		"coordinates": {Check: jsschema.Geo}, "timeZone": {Check: jsschema.Zone},
 		"contexts": {Check: enum([]string{"private", "work", "billing", "delivery"})}, "full": text,
 		"defaultSeparator": {Check: jsschema.Text, Needs: "components"}, "pref": pref, "phoneticScript": script, "phoneticSystem": phonetic,
 	}), func(o Object, at string) error {
@@ -178,7 +172,7 @@ var (
 		Name: "Card", NeedsType: true, Reserved: map[string]string{"extra": "reserved by the standard"}, Together: whole,
 		Properties: fields{
 			"version": {Check: jsschema.Only("1.0", Version), Required: true},
-			"created": utc, "updated": utc, "kind": {Check: oneOf(Kinds), Standard: "individual"}, "language": {Check: language},
+			"created": utc, "updated": utc, "kind": {Check: oneOf(Kinds), Standard: "individual"}, "language": {Check: jsschema.Language},
 			"members": {Check: jsschema.Set(jsschema.Filled)}, "prodId": {Check: jsschema.Filled}, "uid": {Check: jsschema.Filled},
 			"relatedTo": {
 				Check: jsschema.MapOf(jsschema.AnyKey, relation.Check), Each: relation,
@@ -202,7 +196,7 @@ var (
 				"number": needed, "features": {Check: enum(Features)}, "contexts": contexts, "pref": pref, "label": text,
 			}).Map(),
 			"preferredLanguages": object("LanguagePref", fields{
-				"language": {Check: language, Required: true}, "contexts": contexts, "pref": pref,
+				"language": {Check: jsschema.Language, Required: true}, "contexts": contexts, "pref": pref,
 			}).Map(),
 			"calendars": resource("Calendar", []string{"calendar", "freeBusy"}, true, nil).Map(),
 			"schedulingAddresses": object("SchedulingAddress", fields{
@@ -214,7 +208,7 @@ var (
 			"links":       resource("Link", []string{"contact"}, false, nil).Map(),
 			"media": with(resource("Media", []string{"photo", "sound", "logo"}, true, fields{"uri": {Check: jsschema.URI}, "blobId": {Check: id}}),
 				anyOf("uri", "blobId")).Map(),
-			"localizations": {Check: jsschema.MapOf(IsLanguage, patch)},
+			"localizations": {Check: jsschema.MapOf(jsschema.IsLanguage, patch)},
 			"anniversaries": anniversary.Map(),
 			"keywords":      {Check: jsschema.Set(jsschema.Filled)},
 			"notes": object("Note", fields{

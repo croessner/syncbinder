@@ -180,7 +180,7 @@ func (e *event) organizer(p contentline.Property, owners bool, found map[string]
 
 func (e *event) participant(c *contentline.Component, organized bool, found map[string]string) {
 	t := newPart(c)
-	id, other := identity(c)
+	id, other := identity(e.o["uid"], c)
 	address := c.Value("CALENDAR-ADDRESS")
 
 	key := found[strings.ToLower(address)]
@@ -218,6 +218,10 @@ func (t *part) personal(c *contentline.Component, uid bool) {
 		case "SUMMARY":
 			if t.o["name"] == nil {
 				jsobj.Put(t.o, "name", contentline.Unescape(p.Value))
+			}
+		case "PARTICIPANT-TYPE":
+			if !strings.EqualFold(p.Value, typeOf(t.o)) {
+				t.keep(p)
 			}
 		case "UID":
 			if uid {
@@ -337,7 +341,7 @@ func (w *out) participant(key string, o Object) {
 	address := jsobj.Text(o, "calendarAddress")
 	if address == "" {
 		t.text("name", "SUMMARY", jsobj.Text(o, "name"))
-		t.identify(key)
+		t.identify(w.within, key)
 	} else {
 		t.c.Add("CALENDAR-ADDRESS", address)
 
@@ -346,19 +350,44 @@ func (w *out) participant(key string, o Object) {
 		}
 	}
 
+	if t.keptValue("PARTICIPANT-TYPE") == "" {
+		t.c.Add("PARTICIPANT-TYPE", typeOf(o))
+	}
+
 	t.describe(o)
 	t.links(o)
 	w.c.Components = append(w.c.Components, t.finish())
 }
 
-// identify writes the key of an object as its UID, or, if it has another one,
-// beside that.
-func (w *out) identify(key string) {
-	switch uid := w.keptValue("UID"); uid {
-	case "":
-		w.c.Add("UID", key)
-	case key:
-	default:
+// uidOf is the UID of an object in an event. A key only has to be unique in the
+// event, a UID in the whole world (RFC 9074, section 4).
+func uidOf(within, key string) string {
+	if jsschema.IsUUID(key) {
+		return key
+	}
+
+	return jcal.Key(within + "/" + key)
+}
+
+// identify writes the UID of an object, and its key if that is another one.
+func (w *out) identify(within, key string) {
+	uid := w.keptValue("UID")
+	if uid == "" {
+		uid = uidOf(within, key)
+		w.c.Add("UID", uid)
+	}
+
+	if uid != key {
 		w.c.Add("JSID", key)
 	}
+}
+
+// typeOf is the type of a participant (RFC 9073, section 6.2). JSCalendar only
+// tells whether somebody takes part or is informed.
+func typeOf(o Object) string {
+	if o["role"] == "informational" {
+		return "INACTIVE"
+	}
+
+	return "ACTIVE"
 }

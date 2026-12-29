@@ -39,9 +39,8 @@ func (b *batch) organize(d *Draft) error {
 		return refused(err)
 	}
 
-	before, _ := d.Old.Data["sequence"].(float64)
-	if after, _ := d.New.Data["sequence"].(float64); moved && after <= before {
-		d.New.Data["sequence"] = before + 1
+	if moved {
+		d.New.Data["sequence"] = itip.Number(d.Old.Data, d.New.Data)
 	}
 
 	return nil

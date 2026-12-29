@@ -337,7 +337,8 @@ These are technical choices too, not confirmed one by one.
 - **One way for everybody.** People of the same organization get their messages by mail too, and ShardPost hands them back. So there is one way with one set of rules, and everybody has the mail as proof. SyncBinder recognizes what it sent itself by the ID of the message.
 - **SwitchPost decides about the sender.** The sender is the calendar address of the person whose calendar it is, and SwitchPost checks that the account may use it. If a delegate acts, `SENT-BY` names them. Somebody without an address of their own sends nothing.
 - **When.** Over JMAP a message goes out only if the program asks for it, over CalDAV always, as both standards want. Nobody is told about an event that is over. What a program may tell by itself (`SCHEDULE-AGENT=CLIENT`) is left to it.
-- **The version number.** SyncBinder raises `SEQUENCE` if the program did not. Over CalDAV it does so when the time or the rule of a series changes, and then asks for new answers.
+- **The version number.** SyncBinder raises `SEQUENCE` if the program did not. Over CalDAV it does so when the time or the rule of a series changes, and then asks for new answers, and when somebody is taken out.
+- **Addresses.** A mail names participants by mail addresses only (RFC 6047). Who has another calendar address is named by the mail address in the event, or left out of the mail if there is none.
 - **Limits.** 1000 messages for one account in a day, and files up to 1 MiB in one mail. Larger ones stay out of the mail.
 
 **Messages that come in**
@@ -366,7 +367,7 @@ These are technical choices too, not confirmed one by one.
 
 **Task lists**
 
-- **A kind of their own.** A task list holds tasks only and a calendar holds events only. CalDAV programs keep them apart the same way (`supported-calendar-component-set`), and a list that a program creates for both becomes a calendar. Every person gets a first task list.
+- **A kind of their own.** A task list holds tasks only and a calendar holds events only. CalDAV programs keep them apart the same way (`supported-calendar-component-set`), and a program that wants to create a list for both is refused. Every person gets a first task list.
 - **Over CalDAV only.** The draft for tasks in JMAP is not finished, so JMAP does not show them yet. They are stored as JSCalendar tasks, so nothing has to be converted when it is.
 - **Strictness.** A task with both a length and a due time, with a length and no start, or due before it starts is refused, as RFC 5545 demands. One that is due at its start is accepted, against the letter of the standard, because common programs write that.
 - **Time.** A task without a start can repeat by the time it is due. A task without any time belongs to every period that a program asks for.
@@ -393,6 +394,24 @@ These are technical choices too, not confirmed one by one.
 
 - **OpenTelemetry** over OTLP with HTTP, as in SwitchPost: metrics, traces and, if wanted, a copy of the log. It is off without an address of a collector. What waits is bounded, and what does not fit is dropped and counted, so a collector never holds up a request.
 - **Traces** follow a request through the login, each JMAP method, the questions to PostgreSQL and the calls to Nauthilus and SwitchPost, which learn the trace. They name operations, tenants and results, never people or contents. Only a Director in front may continue a trace of its own; what a client sends is ignored.
+
+### Where SyncBinder deviates from the standards
+
+SyncBinder was compared with the standards that it uses line by line, and what differed was corrected. The following stays, on purpose.
+
+| Standard | What it says | What SyncBinder does |
+|---|---|---|
+| WebDAV, RFC 4918, section 20.1 | Digest authentication must be supported | Basic over TLS and access tokens. Digest needs passwords that can be read, which Nauthilus does not keep. |
+| WebDAV, RFC 4918 | `COPY` and `MOVE` of collections | Refused with 403. Objects can be copied and moved. |
+| WebDAV, RFC 4918 | Unknown properties can be stored | On calendars and address books only, not on single objects. |
+| iMIP, RFC 6047, section 3 | An implementation must support signing and encrypting with S/MIME | Not supported. What comes in is judged by DMARC. |
+| iTIP, RFC 5546 | An organizer tells the others who answered | They are not told by mail, so that one answer does not cause many mails. Whoever gets a later change learns the state. |
+| JMAP, RFC 8620, section 7.2 | A push subscription ends with the login that made it | At the latest after seven days, see milestone 2 |
+| Sharing over CalDAV | The extension offers a share first and tells of it with notices | A share is there at once, and there are no notices over CalDAV |
+| vCard 4.0, RFC 6350, section 6.4.1 | Telephone numbers should be URIs | They stay as the person wrote them, because contacts would change on their way otherwise |
+| iCalendar, RFC 5545 | A task is due after its start | It may be due at its start, because common programs write that |
+
+iCalendar cannot say everything that JSCalendar can. An event whose rule combines parts that RFC 5545 forbids, such as days of the month in a weekly rule, is therefore refused over JMAP too. An object with a key (`JSID`, `PROP-ID`) that is no valid one is refused as well, instead of getting another one in silence.
 
 ### Later
 

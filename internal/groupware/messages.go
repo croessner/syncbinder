@@ -70,6 +70,16 @@ func (b *batch) prepare(ctx context.Context, d *Draft) error {
 		return refused(err)
 	}
 
+	// Who loses an event learns the number of this version, so it has to be one.
+	if d.Old != nil && d.New != nil && slices.ContainsFunc(all, func(m itip.Message) bool { return m.Method == itip.Cancel }) {
+		d.New.Data = jsobj.Clone(d.New.Data)
+		d.New.Data["sequence"] = itip.Number(d.Old.Data, d.New.Data)
+
+		if all, err = b.w.side().Messages(d.Old.Data, d.New.Data, wish); err != nil {
+			return refused(err)
+		}
+	}
+
 	// That somebody else answered is no reason for a mail to everybody.
 	all = slices.DeleteFunc(all, func(m itip.Message) bool { return m.Quiet })
 	if len(all) == 0 {

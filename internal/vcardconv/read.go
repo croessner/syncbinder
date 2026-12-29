@@ -105,7 +105,7 @@ func (c *Converter) read(comp *contentline.Component, v Version) Object {
 	}
 
 	// LANGUAGE says which of several texts is the main one.
-	if s := comp.Value("LANGUAGE"); jscard.IsLanguage(s) {
+	if s := comp.Value("LANGUAGE"); jsschema.IsLanguage(s) {
 		r.card["language"] = s
 	}
 
@@ -173,7 +173,7 @@ func (r *reader) alternatives(group []line) {
 	first := group[0]
 	if len(group) > 1 || first.Name == "FN" || first.Name == "N" {
 		tag := first.Param("LANGUAGE")
-		if r.card["language"] == nil && jscard.IsLanguage(tag) {
+		if r.card["language"] == nil && jsschema.IsLanguage(tag) {
 			r.card["language"] = tag
 		}
 
@@ -199,7 +199,7 @@ func (r *reader) alternative(path []string, l line) {
 		if path == nil || !r.phonetic(path, l, tag, same) {
 			r.keep(l)
 		}
-	case path != nil && !same && jscard.IsLanguage(tag):
+	case path != nil && !same && jsschema.IsLanguage(tag):
 		r.translate(path, l, tag)
 	case l.Name == "N" || l.Name == "FN":
 		r.keep(l)
@@ -262,7 +262,7 @@ func (r *reader) phonetic(path []string, l line, tag string, same bool) bool {
 	parts := map[string][]string{"N": nameParts, "ADR": addressParts}[l.Name]
 
 	if parts == nil || !slices.Contains(phoneticSystems, strings.ToLower(system)) || script != "" && len(script) != 4 ||
-		!jscard.IsLanguage(cmp.Or(tag, "und")) {
+		!jsschema.IsLanguage(cmp.Or(tag, "und")) {
 		return false
 	}
 
@@ -441,7 +441,7 @@ func (r *reader) value(name string, i item, l *line, o Object) bool {
 			return false
 		}
 	case "LANG":
-		if !jscard.IsLanguage(v) {
+		if !jsschema.IsLanguage(v) {
 			return false
 		}
 	case "IMPP", "SOCIALPROFILE":
@@ -675,7 +675,13 @@ func init() {
 			return nil
 		},
 		"MEMBER": func(r *reader, l line) []string {
-			child(r.card, "members")[l.Value] = true
+			// Only a UID that is there without "urn:uuid:" is meant without it.
+			v := l.Value
+			if bare, ok := strings.CutPrefix(v, "urn:uuid:"); ok && r.Known != nil && !r.Known(v) && r.Known(bare) {
+				v = bare
+			}
+
+			child(r.card, "members")[v] = true
 
 			return nil
 		},
@@ -956,7 +962,7 @@ func (r *reader) address(l line) []string {
 	components(o, &l, addressParts)
 	jsobj.Put(o, "full", l.use("LABEL"))
 
-	if g := l.Param("GEO"); strings.HasPrefix(g, "geo:") && !strings.Contains(g, " ") && len(g) > 4 {
+	if g := l.Param("GEO"); jsschema.IsGeo(g) {
 		o["coordinates"] = l.use("GEO")
 	}
 
@@ -990,7 +996,7 @@ func (r *reader) position(l line) (name, v string) {
 			return "coordinates", plainGeo.ReplaceAllString(text, "geo:$1,$2")
 		}
 
-		if strings.HasPrefix(l.Value, "geo:") && !strings.ContainsAny(l.Value, " \t") && len(l.Value) > 4 {
+		if jsschema.IsGeo(l.Value) {
 			return "coordinates", l.Value
 		}
 	case "TZ":
@@ -1160,7 +1166,7 @@ func (r *reader) placeOf(l line, o Object) {
 	place := Object{}
 
 	switch uri := strings.EqualFold(l.Param("VALUE"), "URI"); {
-	case uri && strings.HasPrefix(l.Value, "geo:") && !strings.ContainsAny(l.Value, " \t") && len(l.Value) > 4:
+	case uri && jsschema.IsGeo(l.Value):
 		place["coordinates"] = l.Value
 	case !uri && l.text() != "":
 		place["full"] = l.text()

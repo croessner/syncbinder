@@ -161,7 +161,7 @@ COORDINATES;VALUE=URI:geo:40.7,-74.0
 END:VLOCATION`,
 			`"start":"2026-01-02T10:00:00","timeZone":"Etc/UTC","mainLocationId":"loc1","locations":{
 			"loc1":{"name":"Fred's Bar","locationTypes":{"bar":true},"iCalendar":{"name":"vlocation","properties":[["uid",{},"text","u1"]]}},
-			"u2":{"name":"Parking","coordinates":"geo:40.7,-74.0"}}`,
+			"u2":{"name":"Parking","coordinates":"geo:40.7,-74.0","iCalendar":{"name":"vlocation","properties":[["uid",{},"text","u2"]]}}}`,
 		},
 		"people": {
 			`DTSTART:20260102T100000Z
@@ -176,7 +176,7 @@ END:PARTICIPANT`,
 			`"start":"2026-01-02T10:00:00","timeZone":"Etc/UTC","organizerCalendarAddress":"mailto:jane@example.org","sentBy":"sekretär@example.org",
 			"participants":{"j":{"calendarAddress":"MAILTO:jane@example.org","name":"Jane","participationStatus":"accepted","isOwner":true,"sentBy":"sekretär@example.org"},
 			"r":{"calendarAddress":"mailto:room@example.org","kind":"location","role":"informational","expectReply":true,"memberOf":{"mailto:g@example.org":true}},
-			"p":{"name":"Star","description":"Sings"}},
+			"p":{"name":"Star","description":"Sings","iCalendar":{"name":"participant","properties":[["uid",{},"text","p"]]}}},
 			"iCalendar":{"name":"vevent","convertedProperties":{"participants/r/calendarAddress":{"name":"attendee","parameters":{"partstat":"X-ODD"}}}}`,
 		},
 		"organizer alone": {
@@ -209,10 +209,25 @@ ATTACH;VALUE=URI:Basso
 END:VALARM`,
 			`"start":"2026-01-02T10:00:00","timeZone":"Etc/UTC","title":"x","alerts":{
 			"a1":{"trigger":{"@type":"OffsetTrigger","offset":"-PT15M","relativeTo":"end"},"action":"display","acknowledged":"2026-01-01T00:00:00Z",
-			"iCalendar":{"name":"valarm","properties":[["description",{},"text","Hey"]]}},
+			"iCalendar":{"name":"valarm","properties":[["uid",{},"text","a1"],["description",{},"text","Hey"]]}},
 			"a2":{"trigger":{"@type":"AbsoluteTrigger","when":"2026-01-02T09:45:00Z"},"relatedTo":{"a1":{"relation":{"snooze":true}}},
 			"iCalendar":{"name":"valarm","properties":[["uid",{},"text","8297C37D-BA2D-4476-91AE-C1EAA364F8E1"],["action",{},"text","AUDIO"],
 			["attach",{},"uri","Basso"]]}}}`,
+		},
+		"styled in another charset": {
+			"DTSTART:20260102T100000Z\nSTYLED-DESCRIPTION;FMTTYPE=\"text/html;charset=latin1\":<p>\nDESCRIPTION:a",
+			`"start":"2026-01-02T10:00:00","timeZone":"Etc/UTC","description":"a",
+			"iCalendar":{"name":"vevent","properties":[["styled-description",{"fmttype":"text/html;charset=latin1"},"unknown","<p>"]]}`,
+		},
+		"image that is none, place that is none": {
+			"DTSTART:20260102T100000Z\nIMAGE;VALUE=URI;FMTTYPE=text/plain:https://example.org/y\nGEO:91;0\nSUMMARY;LANGUAGE=x:a\nBEGIN:VLOCATION\nUID:u\nEND:VLOCATION",
+			`"start":"2026-01-02T10:00:00","timeZone":"Etc/UTC","title":"a","locations":{"u":{"iCalendar":{"name":"vlocation","properties":[["uid",{},"text","u"]]}}},
+			"iCalendar":{"name":"vevent","properties":[["geo",{},"unknown","91;0"],["image",{"fmttype":"text/plain"},"uri","https://example.org/y"]],
+			"convertedProperties":{"title":{"name":"summary","parameters":{"language":"x"}}}}`,
+		},
+		"times of a day": {
+			"DTSTART;VALUE=DATE:20260102\nRRULE:FREQ=DAILY;BYHOUR=0;COUNT=2",
+			`"start":"2026-01-02T00:00:00","duration":"P1D","showWithoutTime":true,"recurrenceRule":{"frequency":"daily","count":2}`,
 		},
 		"styled": {
 			"DTSTART:20260102T100000Z\nSTYLED-DESCRIPTION;FMTTYPE=text/html:<p>a\\, <b>b</b></p>\nDESCRIPTION;DERIVED=TRUE:a\\, b",

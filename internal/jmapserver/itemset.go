@@ -363,7 +363,7 @@ func (s *itemRun) finishCard(k *work, n *store.Item) error {
 	now := utc(s.w.Now)
 
 	if k.old == nil {
-		setDefaults(n.Data, groupware.Object{"@type": "Card", "version": jscard.Version, "uid": newUID(), "created": now, "updated": now})
+		setDefaults(n.Data, groupware.Object{"@type": "Card", "version": jscard.Version, "uid": "urn:uuid:" + newUID(), "created": now, "updated": now})
 	} else if !jsobj.Equal(n.Data, k.old.Data) && jsobj.Equal(n.Data["updated"], k.old.Data["updated"]) {
 		n.Data["updated"] = now
 	}

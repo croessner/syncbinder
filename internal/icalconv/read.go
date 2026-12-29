@@ -7,6 +7,7 @@ package icalconv
 import (
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -45,7 +46,33 @@ func (c *Converter) Read(text string) ([]Object, error) {
 		return nil, fmt.Errorf("%w: METHOD is not allowed", ErrResource)
 	}
 
+	if err := keys(all[0]); err != nil {
+		return nil, err
+	}
+
 	return c.read(all[0])
+}
+
+// keys refuses keys that are none, instead of choosing others in silence.
+func keys(c *contentline.Component) error {
+	for _, p := range c.Properties {
+		id := p.Param("JSID")
+		if p.Name == "JSID" {
+			id = contentline.Unescape(p.Value)
+		}
+
+		if id != "" && !jsschema.IsID(id) {
+			return invalid("JSID", "not a valid key")
+		}
+	}
+
+	for _, inner := range c.Components {
+		if err := keys(inner); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // Parse converts all events of an iCalendar file. They may have several UIDs
@@ -462,8 +489,13 @@ var simple = map[string]func(*event, contentline.Property){
 	"SUMMARY": func(e *event, p contentline.Property) {
 		if e.o["title"] == nil {
 			e.o["title"] = contentline.Unescape(p.Value)
-			jsobj.Put(e.o, "locale", p.Param("LANGUAGE"))
-			e.rest("title", p, "LANGUAGE")
+
+			if l := p.Param("LANGUAGE"); jsschema.IsLanguage(l) {
+				e.o["locale"] = l
+				e.rest("title", p, "LANGUAGE")
+			} else {
+				e.rest("title", p)
+			}
 		}
 	},
 	"CATEGORIES": func(e *event, p contentline.Property) {
@@ -497,7 +529,7 @@ var simple = map[string]func(*event, contentline.Property){
 			e.keep(p)
 		}
 	},
-	"SEQUENCE": func(e *event, p contentline.Property) { e.integer("sequence", p, 1<<53-1) },
+	"SEQUENCE": func(e *event, p contentline.Property) { e.integer("sequence", p, math.MaxInt32) },
 	"PRIORITY": func(e *event, p contentline.Property) { e.integer("priority", p, 9) },
 	"STATUS": func(e *event, p contentline.Property) {
 		if s := strings.ToLower(p.Value); s == "confirmed" || s == "cancelled" || s == "tentative" {
@@ -815,7 +847,11 @@ func geo(p *contentline.Property) string {
 		return ""
 	}
 
-	return "geo:" + m[1] + "," + m[2]
+	if s := "geo:" + m[1] + "," + m[2]; jsschema.IsGeo(s) {
+		return s
+	}
+
+	return ""
 }
 
 func (e *event) places() {
@@ -823,16 +859,21 @@ func (e *event) places() {
 
 	for _, c := range e.comp.Components {
 		if c.Name == "VLOCATION" {
-			key, name := e.room(c)
-			rooms[name] = key
+			if key, name := e.room(c); name != "" {
+				rooms[name] = key
+			}
 		}
 	}
 
 	location, point := e.comp.Get("LOCATION"), e.comp.Get("GEO")
 
-	if len(rooms) > 0 {
+	apart := slices.ContainsFunc(e.comp.Components, func(c *contentline.Component) bool { return c.Name == "VLOCATION" })
+	if apart {
 		if derived(location) {
-			jsobj.Put(e.o, "mainLocationId", rooms[contentline.Unescape(location.Value)])
+			// That the only place is the main one goes without saying.
+			if len(jsobj.Keys(e.o["locations"])) > 1 {
+				jsobj.Put(e.o, "mainLocationId", rooms[contentline.Unescape(location.Value)])
+			}
 
 			location = nil
 		}
@@ -840,6 +881,12 @@ func (e *event) places() {
 		if derived(point) {
 			point = nil
 		}
+	}
+
+	if point != nil && geo(point) == "" {
+		e.keep(*point)
+
+		point = nil
 	}
 
 	o := Object{}
@@ -859,21 +906,23 @@ func (e *event) places() {
 	key := e.add("locations", p.Param("JSID"), p.Value, o)
 	e.rest(jsobj.Pointer("locations", key), *p)
 
-	if len(rooms) > 0 {
+	if apart && o["name"] != nil {
 		e.o["mainLocationId"] = key
 	}
 }
 
-// identity is the key that a component names itself, and whether its UID says
-// something else.
-func identity(c *contentline.Component) (key string, other bool) {
+// identity is the key that a component in the event with a UID names itself, and
+// whether its own UID is another one than it would get.
+func identity(within any, c *contentline.Component) (key string, other bool) {
+	event, _ := within.(string)
 	uid := contentline.Unescape(c.Value("UID"))
+
 	if id := contentline.Unescape(c.Value("JSID")); jsschema.IsID(id) {
-		return id, uid != "" && uid != id
+		return id, uid != "" && uid != uidOf(event, id)
 	}
 
 	if jsschema.IsID(uid) {
-		return uid, false
+		return uid, uid != uidOf(event, uid)
 	}
 
 	return "", uid != ""
@@ -881,7 +930,7 @@ func identity(c *contentline.Component) (key string, other bool) {
 
 func (e *event) room(c *contentline.Component) (key, name string) {
 	t := newPart(c)
-	id, other := identity(c)
+	id, other := identity(e.o["uid"], c)
 
 	for _, p := range c.Properties {
 		switch p.Name {
@@ -895,8 +944,10 @@ func (e *event) room(c *contentline.Component) (key, name string) {
 				}
 			}
 		case "COORDINATES":
-			if strings.HasPrefix(p.Value, "geo:") {
+			if jsschema.IsGeo(p.Value) {
 				t.o["coordinates"] = p.Value
+			} else {
+				t.keep(p)
 			}
 		case "GEO":
 			if t.o["coordinates"] == nil {
@@ -916,7 +967,13 @@ func (e *event) room(c *contentline.Component) (key, name string) {
 
 	e.inner(t, c)
 
-	return e.add("locations", id, c.String(), t.finish()), jsobj.Text(t.o, "name")
+	if len(t.finish()) == 0 {
+		e.component = append(e.component, jcal.Component(c))
+
+		return "", ""
+	}
+
+	return e.add("locations", id, c.String(), t.o), jsobj.Text(t.o, "name")
 }
 
 // inner preserves the components in a component and adds its extensions.
@@ -978,7 +1035,7 @@ func (e *event) alarm(c *contentline.Component) (key string, relations []content
 	t.o["trigger"] = trigger
 	t.rest("trigger", *c.Get("TRIGGER"), "RELATED")
 
-	id, other := identity(c)
+	id, other := identity(e.o["uid"], c)
 
 	for _, p := range c.Properties {
 		action := strings.ToLower(p.Value)
@@ -1039,6 +1096,12 @@ func (e *event) series() error {
 		o, until, err := parseRule(p.Value)
 		if err != nil {
 			return err
+		}
+
+		if e.start.Date {
+			for _, name := range []string{"byHour", "byMinute", "bySecond"} {
+				delete(o, name) // RFC 5545, section 3.3.10
+			}
 		}
 
 		if until != nil {

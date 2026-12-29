@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"mime"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,10 +27,14 @@ type Object = jsobj.Object
 // Version is the version of JSCalendar that events follow.
 const Version = "2.0"
 
+// gap finds hours and seconds without minutes between them, which programs
+// write but the standard does not have (section 1.5.6).
+var gap = regexp.MustCompile(`H\d+S$`)
+
 func duration(signed bool) jsschema.Check {
 	return func(v any, at string, _ *caltime.Zones) error {
 		s, _ := v.(string)
-		if _, err := caltime.ParseDuration(s, signed); err != nil {
+		if _, err := caltime.ParseDuration(s, signed); err != nil || gap.MatchString(s) {
 			return jsschema.Wrong(at, "not a duration")
 		}
 
@@ -38,8 +43,60 @@ func duration(signed bool) jsschema.Check {
 }
 
 func contentType(v any, at string, _ *caltime.Zones) error {
-	if s, ok := v.(string); !ok || !strings.HasPrefix(strings.ToLower(s), "text/") {
-		return jsschema.Wrong(at, "not a media type for text")
+	if s, _ := v.(string); !IsText(s) {
+		return jsschema.Wrong(at, "not a media type for text in UTF-8")
+	}
+
+	return nil
+}
+
+// IsText reports whether a description can have a media type (section 3.2.3).
+func IsText(kind string) bool {
+	kind, params, err := mime.ParseMediaType(kind)
+
+	return err == nil && strings.HasPrefix(kind, "text/") && (params["charset"] == "" || strings.EqualFold(params["charset"], "utf-8"))
+}
+
+// IsImage reports whether nothing speaks against a Link being one to an image.
+func IsImage(l Object) bool {
+	if kind := jsobj.Text(l, "contentType"); kind != "" && !isImage(kind) {
+		return false
+	}
+
+	scheme, data, _ := strings.Cut(jsobj.Text(l, "href"), ":")
+	kind, _, _ := strings.Cut(data, ",")
+
+	return !strings.EqualFold(scheme, "data") || isImage(kind)
+}
+
+func isImage(kind string) bool { return strings.HasPrefix(strings.ToLower(kind), "image/") }
+
+// ruled checks which parts of a rule go together. JSCalendar allows more, but
+// iCalendar cannot say it (RFC 5545, section 3.3.10).
+func ruled(o Object, at string) error {
+	often := jsobj.Text(o, "frequency")
+
+	for _, r := range []struct {
+		name string
+		not  []string
+	}{
+		{"byMonthDay", []string{"weekly"}}, {"byYearDay", []string{"daily", "weekly", "monthly"}},
+		{"byWeekNo", []string{"monthly", "weekly", "daily", "hourly", "minutely", "secondly"}},
+	} {
+		if o[r.name] != nil && slices.Contains(r.not, often) {
+			return jsschema.Wrong(jsschema.Under(at, r.name), "not allowed with this frequency")
+		}
+	}
+
+	numbered := often == "monthly" || often == "yearly" && o["byWeekNo"] == nil
+
+	days, _ := o["byDay"].([]any)
+	if !numbered && slices.ContainsFunc(days, func(d any) bool { return jsobj.Get(Object{"d": d}, "d", "nthOfPeriod") != nil }) {
+		return jsschema.Wrong(jsschema.Under(at, "byDay"), "no numbers allowed with this frequency")
+	}
+
+	if o["bySetPosition"] != nil && !slices.ContainsFunc(jsobj.Keys(o), func(name string) bool { return strings.HasPrefix(name, "by") && name != "bySetPosition" }) {
+		return jsschema.Wrong(jsschema.Under(at, "bySetPosition"), "not allowed alone")
 	}
 
 	return nil
@@ -88,9 +145,9 @@ var (
 		"byMinute":      {Check: jsschema.Numbers(0, 59, false)},
 		"bySecond":      {Check: jsschema.Numbers(0, 60, false)},
 		"bySetPosition": {Check: jsschema.Numbers(1, 366*86400, true)},
-		"count":         {Check: jsschema.Number(1, 1<<31)},
+		"count":         {Check: jsschema.Number(1, math.MaxInt32)},
 		"until":         {Check: jsschema.Local},
-	}}
+	}, Together: ruled}
 
 	relation = &jsschema.Schema{Name: "Relation", Properties: map[string]jsschema.Property{
 		"relation": {Check: jsschema.Set(jsschema.Filled)},
@@ -109,6 +166,13 @@ var (
 			return jsschema.Wrong(jsschema.Under(at, "href"), "missing")
 		}
 
+		switch icon := o["rel"] == "icon"; {
+		case o["display"] != nil && !icon:
+			return jsschema.Wrong(jsschema.Under(at, "display"), "only allowed for an icon")
+		case icon && !IsImage(o):
+			return jsschema.Wrong(jsschema.Under(at, "rel"), "an icon is an image")
+		}
+
 		return nil
 	}}
 
@@ -117,14 +181,14 @@ var (
 	place = &jsschema.Schema{Name: "Location", Properties: map[string]jsschema.Property{
 		"name":          {Check: jsschema.Text, Standard: ""},
 		"locationTypes": {Check: jsschema.Set(jsschema.Filled)},
-		"coordinates": {Check: func(v any, at string, _ *caltime.Zones) error {
-			if s, ok := v.(string); !ok || !strings.HasPrefix(s, "geo:") {
-				return jsschema.Wrong(at, "not a geo: URI")
-			}
+		"coordinates":   {Check: jsschema.Geo},
+		"links":         links,
+	}, Together: func(o Object, at string) error {
+		if len(o) == 0 || len(o) == 1 && o["@type"] != nil {
+			return jsschema.Wrong(at, "says nothing")
+		}
 
-			return nil
-		}},
-		"links": links,
+		return nil
 	}}
 
 	virtual = &jsschema.Schema{Name: "VirtualLocation", Properties: map[string]jsschema.Property{
@@ -188,7 +252,7 @@ var (
 		"prodId":                   {Check: jsschema.Text},
 		"created":                  {Check: jsschema.UTCSeconds},
 		"updated":                  {Check: jsschema.UTCSeconds, Required: true},
-		"sequence":                 {Check: jsschema.Unsigned, Standard: 0.0},
+		"sequence":                 {Check: jsschema.Number(0, math.MaxInt32), Standard: 0.0},
 		"method":                   {Check: jsschema.Filled},
 		"title":                    {Check: jsschema.Text, Standard: ""},
 		"description":              {Check: jsschema.Text, Standard: ""},
@@ -198,7 +262,7 @@ var (
 		"mainLocationId":           {Check: jsschema.Filled, Needs: "locations"},
 		"virtualLocations":         {Check: jsschema.MapOf(jsschema.IsID, virtual.Check)},
 		"links":                    links,
-		"locale":                   {Check: jsschema.Filled},
+		"locale":                   {Check: jsschema.Language},
 		"keywords":                 {Check: jsschema.Set(jsschema.Filled)},
 		"categories":               {Check: jsschema.Set(jsschema.URI)},
 		"color":                    {Check: jsschema.LongColor},
@@ -389,8 +453,8 @@ func together(e Object) error {
 		return jsschema.Wrong("organizerCalendarAddress", "must be set if and only if a participant has a calendar address")
 	}
 
-	if id, ok := e["mainLocationId"].(string); ok && jsobj.Get(e, "locations", id) == nil {
-		return jsschema.Wrong("mainLocationId", "names no location")
+	if id, ok := e["mainLocationId"].(string); ok && jsobj.Text(jsobj.Inner(e["locations"], id), "name") == "" {
+		return jsschema.Wrong("mainLocationId", "names no location, or one without a name")
 	}
 
 	return nil

@@ -7,6 +7,7 @@ package jmapserver
 import (
 	"crypto/rand"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -157,7 +158,7 @@ func (s *itemRun) count(o, old groupware.Object, now string) {
 
 	for name := range news(old, o) {
 		if !slices.Contains(unnoticed, name) {
-			o["sequence"] = before + 1
+			o["sequence"] = min(before+1, math.MaxInt32)
 
 			return
 		}

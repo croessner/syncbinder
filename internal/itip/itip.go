@@ -8,6 +8,8 @@
 package itip
 
 import (
+	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/croessner/syncbinder/internal/caltime"
 	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/jsschema"
 )
 
 // Object is a JSON object.
@@ -291,7 +294,32 @@ type hiding struct {
 func (h *hiding) shown(p Object) bool {
 	at := jsobj.Text(p, address)
 
-	return !h.hide || p == nil || p["isOwner"] == true || Same(at, h.to) || Same(at, h.organizer)
+	switch {
+	case p == nil || at != "" && (Same(at, h.to) || Same(at, h.organizer)):
+		return true
+	case at != "" && !byMail(p):
+		return false
+	default:
+		return !h.hide || p["isOwner"] == true
+	}
+}
+
+// byMail gives a participant the calendar address of their mail address if they
+// have another one. A mail names participants only like that (RFC 6047,
+// section 2.3). It is false if there is no mail address.
+func byMail(p Object) bool {
+	if scheme, to, _ := strings.Cut(jsobj.Text(p, address), ":"); strings.EqualFold(scheme, "mailto") {
+		plain, err := url.PathUnescape(to)
+
+		return err == nil && jsschema.IsEmail(plain)
+	}
+
+	at := jsobj.Text(p, "email")
+	if at != "" {
+		p[address] = "mailto:" + strings.ReplaceAll(url.PathEscape(at), "%40", "@")
+	}
+
+	return at != ""
 }
 
 func (h *hiding) all(v any) {
@@ -383,16 +411,11 @@ func (s *Side) tell(before, after Object, to string, force bool) ([]Message, err
 		return nil, err
 	}
 
-	number := max(numberOf(before), numberOf(after))
-	if after == nil || after["status"] == cancelled && number == numberOf(before) {
-		number++
-	}
-
 	var news, gone []Object
 
 	for _, id := range jsobj.SortedKeys(had) {
 		if has[id] == nil {
-			gone = append(gone, s.cancel(had[id], to, number))
+			gone = append(gone, s.cancel(had[id], to, s.ends(after, id)))
 		}
 	}
 
@@ -407,7 +430,7 @@ func (s *Side) tell(before, after Object, to string, force bool) ([]Message, err
 				return nil, err
 			}
 
-			gone = append(gone, s.cancel(one, to, number))
+			gone = append(gone, s.cancel(one, to, s.ends(after, r)))
 		}
 
 		d := differs(had[id], has[id], lost)
@@ -418,7 +441,37 @@ func (s *Side) tell(before, after Object, to string, force bool) ([]Message, err
 		quiet = quiet && d != everything
 	}
 
+	number := Number(before, after)
+	for _, o := range gone {
+		o[sequence] = number
+	}
+
 	return s.pack(to, gone, news, quiet), nil
+}
+
+// Number is the number of the version of an event in which somebody loses it. It
+// is higher than the last one (RFC 5546, section 2.1.4), as long as iCalendar
+// can express that.
+func Number(before, after Object) float64 {
+	return min(max(numberOf(before)+1, numberOf(after)), math.MaxInt32)
+}
+
+// ends reports whether an event or an occurrence of it takes place no more, for
+// anybody.
+func (s *Side) ends(after Object, id string) bool {
+	if after == nil || after["status"] == cancelled {
+		return true
+	}
+
+	if id == "" {
+		return false
+	}
+
+	if after[overrides] == nil && after["recurrenceRule"] == nil {
+		return jsobj.Text(after, recurrenceID) != id
+	}
+
+	return !(&regular{rules: s.Rules, e: after}).has(id) || jsobj.Inner(after[overrides], id)["status"] == cancelled
 }
 
 // pack makes messages of the events that a participant loses and gets.
@@ -480,19 +533,19 @@ func (s *Side) lost(had, has Object) (ids []string) {
 	return ids
 }
 
-// cancel is an event as a cancellation names it.
-func (s *Side) cancel(o Object, to string, number float64) Object {
-	c := Object{"status": cancelled, updated: s.stamp()}
+// cancel is an event as a cancellation names it. The status says whether it ends
+// for all, or only for the one who gets this (RFC 5546, section 3.2.5).
+func (s *Side) cancel(o Object, to string, ends bool) Object {
+	c := Object{updated: s.stamp()}
+	if ends {
+		c["status"] = cancelled
+	}
 
 	for _, name := range []string{"@type", "version", "uid", "title", "start", "timeZone", "endTimeZone", "duration", "showWithoutTime", organizer,
 		recurrenceID, "recurrenceIdTimeZone", "locations", "mainLocationId"} {
 		if v, ok := o[name]; ok {
 			c[name] = v
 		}
-	}
-
-	if number > 0 {
-		c[sequence] = number
 	}
 
 	if s.SentBy != "" {

@@ -199,6 +199,25 @@ func TestScheduling(t *testing.T) {
 	f.sent("cancel eva@example.org")
 }
 
+// Who is taken out of an event learns it with a new number, which the event has
+// then as well.
+func TestTakenOut(t *testing.T) {
+	f := newScheduling(t)
+	text := vevent("a", "DTSTART:21000105T110000Z\nDTEND:21000105T120000Z\nORGANIZER:mailto:max@example.org\nATTENDEE;PARTSTAT=ACCEPTED:mailto:max@example.org\n"+
+		"ATTENDEE:mailto:eva@example.org\nATTENDEE:mailto:kim@example.net\n")
+
+	f.want(201, "PUT", cal+"a.ics", text, nil)
+	f.sent("request eva@example.org", "request kim@example.net")
+
+	f.want(204, "PUT", cal+"a.ics", strings.Replace(text, "ATTENDEE:mailto:eva@example.org\r\n", "", 1), nil)
+
+	if mail := f.sent("cancel eva@example.org")[0]; strings.Contains(mail.Calendar, "STATUS:CANCELLED") {
+		t.Error(mail)
+	}
+
+	f.want(200, "GET", cal+"a.ics", "", nil, "SEQUENCE:1", "!eva@")
+}
+
 func TestFreeTimeOfOthers(t *testing.T) {
 	f := newScheduling(t)
 	eva := f.as("eva")

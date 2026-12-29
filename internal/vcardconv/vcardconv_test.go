@@ -270,7 +270,7 @@ func TestWrite(t *testing.T) {
 		"phones":{"a":{"number":"tel:+49-123","label":"Boot"}},"media":{"p":{"kind":"photo","uri":"data:image/png;base64,cG5n"}},
 		"links":{"l":{"uri":"https://example.org/","label":"HomePage"}},"anniversaries":{"w":{"kind":"wedding","date":{"year":2001,"month":2,"day":3}}},
 		"addresses":{"a":{"full":"Weg 1\nOrt"},"b":{"countryCode":"DE","components":[{"kind":"number","value":"5"},{"kind":"name","value":"Weg"},{"kind":"floor","value":"2"}]}},
-		"members":{"urn:uuid:X":true,"Y":true},"kind":"group"`)
+		"members":{"urn:uuid:X":true,"Y":true,"0F51C2C8-3D1E-4F3B-9C5B-7A3A3F0F5D11":true},"kind":"group"`)
 
 	for v, want := range map[Version][]string{
 		V3: {
@@ -281,7 +281,8 @@ func TestWrite(t *testing.T) {
 		},
 		V4: {
 			"FN;DERIVED=TRUE:Dr. Max Muster", "N:Muster;Max;;Dr.;;;", "item1.TEL;VALUE=URI;PROP-ID=a:tel:+49-123", "PHOTO;PROP-ID=p:data:image/png;base64,cG5n",
-			"ADR;LABEL=\"Weg 1^nOrt\";PROP-ID=a:;;;;;;;;;;;;;;;;;", "ADR;CC=DE;PROP-ID=b:;2;5 Weg;;;;;;;2;5;Weg;;;;;;", "ANNIVERSARY;PROP-ID=w:20010203", "MEMBER:Y",
+			"ADR;LABEL=\"Weg 1^nOrt\";PROP-ID=a:;;;;;;;;;;;;;;;;;", "ADR;CC=DE;PROP-ID=b:;2;5 Weg;;;;;;;2;5;Weg;;;;;;", "ANNIVERSARY;PROP-ID=w:20010203", "UID;VALUE=text:1", "MEMBER:urn:uuid:X",
+			"MEMBER:urn:uuid:0F51C2C8-3D1E-4F3B-9C5B-7A3A3F0F5D11", `JSPROP;JSPTR="members/Y":true`,
 		},
 	} {
 		text := c.Write(card, v)

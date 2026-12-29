@@ -60,6 +60,13 @@ func (c *Converter) WriteMessage(method string, events ...Object) (string, error
 		comps = append(comps, all...)
 	}
 
+	// It may be empty, but not missing (RFC 5546, section 3.2.2).
+	for _, comp := range comps {
+		if strings.EqualFold(method, "REQUEST") && comp.Get("SUMMARY") == nil {
+			comp.Add("SUMMARY", "")
+		}
+	}
+
 	cal.Components = append(c.writeZones(zones), comps...)
 
 	if method != "" {
@@ -126,7 +133,9 @@ func onlyDates(e Object) bool {
 		return false
 	}
 
-	if v, ok := jsobj.Inner(e, "recurrenceRule")["until"]; ok && !midnight(v) {
+	// A rule for days has no times (RFC 5545, section 3.3.10).
+	r := jsobj.Inner(e, "recurrenceRule")
+	if v, ok := r["until"]; ok && !midnight(v) || r["byHour"] != nil || r["byMinute"] != nil || r["bySecond"] != nil {
 		return false
 	}
 
@@ -281,7 +290,8 @@ func (c *Converter) writeEvent(e Object, f form) (*contentline.Component, error)
 	}
 
 	w := newOut(name, e, decided...)
-	w.c.Add("UID", contentline.Escape(jsobj.Text(e, "uid")))
+	w.within = jsobj.Text(e, "uid")
+	w.c.Add("UID", contentline.Escape(w.within))
 
 	if s, ok := jcal.FormatStamp(e["updated"]); ok {
 		w.c.Add("DTSTAMP", s)
@@ -336,8 +346,8 @@ func (w *out) progress(e Object) {
 		w.c.Add("PERCENT-COMPLETE", jcal.Number(n))
 	}
 
-	if s := jsobj.Text(e, "estimatedDuration"); s != "" {
-		w.c.Add("ESTIMATED-DURATION", s)
+	if d, err := caltime.ParseDuration(jsobj.Text(e, "estimatedDuration"), false); err == nil {
+		w.c.Add("ESTIMATED-DURATION", d.String())
 	}
 }
 
@@ -497,17 +507,14 @@ func related(p contentline.Property, o Object) contentline.Property {
 
 var plainGeo = regexp.MustCompile(`^geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$`)
 
-// plain reports whether LOCATION and GEO say everything about a place.
+// plain reports whether LOCATION says everything about a place. Coordinates
+// belong into a VLOCATION.
 func plain(o Object) bool {
 	for name, v := range o {
 		switch name {
 		case "@type":
 		case "name":
 			if v == "" {
-				return false
-			}
-		case "coordinates":
-			if s, _ := v.(string); !plainGeo.MatchString(s) {
 				return false
 			}
 		default:
@@ -528,6 +535,10 @@ func (w *out) places(e Object) {
 		}
 	}
 
+	if keys := jsobj.Keys(all); main == "" && len(keys) == 1 {
+		main = keys[0]
+	}
+
 	for _, key := range jsobj.Keys(all) {
 		o := jsobj.Inner(all, key)
 		if key == main && plain(o) {
@@ -538,7 +549,7 @@ func (w *out) places(e Object) {
 
 		t := newOut("VLOCATION", o)
 		t.text("name", "NAME", jsobj.Text(o, "name"))
-		t.identify(key)
+		t.identify(w.within, key)
 
 		if s := jsobj.Text(o, "coordinates"); s != "" {
 			t.c.Append(contentline.Property{Name: "COORDINATES", Value: s}.With("VALUE", "URI"))
@@ -568,13 +579,8 @@ func (w *out) main(key string, o Object, derived bool) {
 		w.property(jsobj.Pointer("locations", key), mark(contentline.Property{Name: "LOCATION", Value: contentline.Escape(name)}))
 	}
 
-	if m != nil {
-		p := contentline.Property{Name: "GEO", Value: m[1] + ";" + m[2]}
-		if derived || name == "" {
-			p = mark(p)
-		}
-
-		w.c.Append(p)
+	if m != nil && w.keptValue("GEO") == "" {
+		w.c.Append(mark(contentline.Property{Name: "GEO", Value: m[1] + ";" + m[2]}))
 	}
 }
 
@@ -583,7 +589,7 @@ func (w *out) alarms(e Object) {
 	uids := map[string]string{}
 
 	for _, key := range jsobj.Keys(all) {
-		uids[key] = key
+		uids[key] = uidOf(w.within, key)
 
 		if t := newOut("VALARM", jsobj.Inner(all, key)); t.keptValue("UID") != "" {
 			uids[key] = t.keptValue("UID")
@@ -600,7 +606,7 @@ func (w *out) alarms(e Object) {
 		}
 
 		t.property("trigger", trigger)
-		t.identify(key)
+		t.identify(w.within, key)
 
 		action := strings.ToUpper(jsobj.Text(o, "action"))
 		if action != "" || t.keptValue("ACTION") == "" {
@@ -647,7 +653,12 @@ func writeTrigger(o Object) (contentline.Property, bool) {
 
 	switch jsobj.Text(o, "@type") {
 	case "", "OffsetTrigger":
-		p.Value = jsobj.Text(o, "offset")
+		// The days of iCalendar stand apart from its weeks.
+		d, err := caltime.ParseDuration(jsobj.Text(o, "offset"), true)
+		if p.Value = d.String(); err != nil {
+			return p, false
+		}
+
 		if o["relativeTo"] == "end" {
 			p = p.With("RELATED", "END")
 		}

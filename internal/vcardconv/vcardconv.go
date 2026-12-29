@@ -19,6 +19,7 @@ import (
 	"github.com/croessner/syncbinder/internal/jcal"
 	"github.com/croessner/syncbinder/internal/jscard"
 	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/jsschema"
 )
 
 // Object is a JSContact object.
@@ -182,6 +183,12 @@ func (c *Converter) Read(text string) (Object, Version, error) {
 
 	if all[0].Value("UID") == "" {
 		return nil, v, fmt.Errorf("%w: no UID", ErrResource)
+	}
+
+	for _, p := range all[0].Properties {
+		if id := p.Param("PROP-ID"); id != "" && !jsschema.IsID(id) {
+			return nil, v, fmt.Errorf("%w: PROP-ID: not a valid key", ErrInvalid)
+		}
 	}
 
 	card := c.read(all[0], v)

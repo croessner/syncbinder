@@ -15,6 +15,7 @@ import (
 
 	"github.com/croessner/syncbinder/internal/contentline"
 	"github.com/croessner/syncbinder/internal/jcal"
+	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/jsschema"
 )
@@ -167,7 +168,10 @@ func (t *part) link(p contentline.Property) bool {
 
 	jsobj.Put(o, "contentType", p.Param("FMTTYPE"))
 
-	o["href"] = href
+	if o["href"] = href; o["rel"] == "icon" && !jscal.IsImage(o) {
+		return false
+	}
+
 	key := t.add("links", p.Param("JSID"), p.Value, o)
 	t.rest(jsobj.Pointer("links", key), p, used...)
 
@@ -185,7 +189,7 @@ func (t *part) describe(c *contentline.Component) {
 
 	if styled != nil {
 		kind := strings.ToLower(styled.Param("FMTTYPE"))
-		if v := styled.Param("VALUE"); v != "" && !strings.EqualFold(v, "TEXT") || kind != "" && !strings.HasPrefix(kind, "text/") {
+		if v := styled.Param("VALUE"); v != "" && !strings.EqualFold(v, "TEXT") || kind != "" && !jscal.IsText(kind) {
 			t.keep(*styled)
 			styled = nil
 		} else if plain != nil && derived(styled) && !derived(plain) {
@@ -220,6 +224,7 @@ func plainText(s string) string {
 // out writes a component from an object.
 type out struct {
 	c         *contentline.Component
+	within    string // the UID of the event
 	converted Object
 	kept      []contentline.Property
 }
@@ -312,7 +317,7 @@ func (w *out) linkForm(l Object) (name, title string) {
 	switch rel := jsobj.Text(l, "rel"); {
 	case rel == "" || rel == "enclosure":
 		return "ATTACH", "FILENAME"
-	case rel == "icon":
+	case rel == "icon" && jscal.IsImage(l):
 		return "IMAGE", "FILENAME"
 	case rel == "describedby" && w.c.Get("URL") == nil && l["title"] == nil:
 		return "URL", "LABEL"
@@ -375,7 +380,7 @@ func (w *out) describe(o Object) {
 		return
 	}
 
-	w.property("description", contentline.Property{Name: "STYLED-DESCRIPTION", Value: contentline.Escape(text)}.With("FMTTYPE", kind))
+	w.property("description", contentline.Property{Name: "STYLED-DESCRIPTION", Value: contentline.Escape(text)}.With("VALUE", "TEXT").With("FMTTYPE", kind))
 	w.c.Append(contentline.Property{Name: "DESCRIPTION", Value: contentline.Escape(plainText(text))}.With("DERIVED", "TRUE"))
 }
 
