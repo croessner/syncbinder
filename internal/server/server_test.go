@@ -236,6 +236,7 @@ func TestEntrance(t *testing.T) {
 	i := p.start()
 
 	p.want(204, nil, "GET", i.front+"/healthz", "", "")
+	p.want(204, nil, "GET", i.front+"/jmap/healthz", "", "")
 	p.want(404, nil, "GET", i.front+"/", "", "")
 
 	if l := p.want(301, nil, "PROPFIND", i.front+"/.well-known/caldav", "", "").Header.Get("Location"); l != "/caldav/" {

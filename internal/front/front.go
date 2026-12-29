@@ -202,7 +202,7 @@ func (f *Front) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 
 	switch {
-	case path == "/healthz":
+	case path == "/healthz" || path == "/jmap/healthz": // the second one is where a Director asks
 		f.health(rw, r)
 
 		return
