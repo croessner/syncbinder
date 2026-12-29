@@ -8,7 +8,12 @@ package groupware_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/mail"
 	"slices"
 	"strings"
 	"testing"
@@ -193,4 +198,167 @@ func TestMessagesOfDelegate(t *testing.T) {
 	}
 
 	owner.sent("request eva@example.net", "request tom@example.net")
+}
+
+// letter returns the mail that waits for somebody as its mail server gets it.
+func (f *fixture) letter(to *fixture) groupware.Letter {
+	f.Helper()
+
+	found, err := f.s.Store.TakeMails(f.Context(), f.u.Tenant.Name, time.Hour, 1000)
+	if err != nil || len(found) != 1 || found[0].Recipient != to.u.Name {
+		f.Fatal(len(found), err)
+	}
+
+	m, err := mail.ReadMessage(bytes.NewReader(found[0].Content))
+	if err != nil {
+		f.Fatal(err)
+	}
+
+	_, params, _ := mime.ParseMediaType(m.Header.Get("Content-Type"))
+	parts := multipart.NewReader(m.Body, params["boundary"])
+	_, _ = parts.NextRawPart()
+
+	p, err := parts.NextRawPart()
+	if err != nil {
+		f.Fatal(err)
+	}
+
+	text, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, p))
+	if err != nil {
+		f.Fatal(err)
+	}
+
+	from, _ := mail.ParseAddress(m.Header.Get("From"))
+
+	return groupware.Letter{Account: to.u.Name, MessageID: m.Header.Get("Message-ID"), From: from.Address, Calendar: string(text)}
+}
+
+func (f *fixture) receive(m groupware.Letter, want string) {
+	f.Helper()
+
+	o, err := f.s.Receive(f.Context(), f.u.Tenant, m)
+	if err != nil {
+		f.Fatal(err)
+	}
+
+	if got := strings.TrimSpace(o.Result + " " + o.Reason); got != want {
+		f.Errorf("%q instead of %q", got, want)
+	}
+}
+
+func statusOf(i *store.Item, address string) string {
+	for _, p := range i.Data["participants"].(object) {
+		if p.(object)["calendarAddress"] == "mailto:"+address {
+			s, _ := p.(object)["participationStatus"].(string)
+
+			return s
+		}
+	}
+
+	return "nobody"
+}
+
+func TestReceive(t *testing.T) {
+	max := newFixture(t)
+	max.u.Name = "max@example.org"
+	max.u.Tenant.Mail, max.u.Tenant.Enter = &groupware.Mailing{Language: "en", ProdID: "-//Test//EN", PerDay: 100}, true
+
+	if err := max.s.Open(t.Context(), max.u, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	max.s.Now = func() time.Time { return time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC) }
+	eva := max.person("eva")
+
+	const both = `,"title":"Plan","organizerCalendarAddress":"mailto:max@example.org","participants":{
+		"m":{"@type":"Participant","name":"Max","calendarAddress":"mailto:max@example.org","isOwner":true,"participationStatus":"accepted"},
+		"e":{"@type":"Participant","calendarAddress":"mailto:eva@example.org","expectReply":true}}`
+
+	if err := max.send(&groupware.Draft{New: event(t, "a", both, max.collections(store.Calendar)[0].ID)}); err != nil {
+		t.Fatal(err)
+	}
+
+	invitation := max.letter(eva)
+
+	forged := invitation
+	forged.Calendar = strings.Replace(forged.Calendar, "SUMMARY:Plan", "SUMMARY:Pay", 1)
+	eva.receive(forged, "ignored sender")
+
+	forged.MessageID, forged.From, forged.Authenticated = "<x@example.net>", "mallory@example.net", true
+	eva.receive(forged, "ignored sender")
+
+	other := invitation
+	other.Account = "nobody@example.org"
+	eva.receive(other, "ignored no_calendar")
+
+	other.Account = "max@example.org"
+	eva.receive(other, "ignored own_event")
+
+	broken := invitation
+	broken.Authenticated, broken.Calendar = true, "BEGIN:VCALENDAR"
+	eva.receive(broken, "ignored invalid")
+
+	eva.u.Tenant.Enter = false
+	eva.receive(invitation, "ignored not_entered")
+
+	eva.u.Tenant.Enter = true
+	eva.receive(invitation, "entered")
+
+	i := eva.one("a")
+	if i == nil || i.Data["title"] != "Plan" || i.Data["useDefaultAlerts"] != true || statusOf(i, "eva@example.org") != "needs-action" && statusOf(i, "eva@example.org") != "" {
+		t.Fatalf("%+v", i)
+	}
+
+	if n := eva.news(store.EventNotice); len(n) != 1 || n[0].Data["changedBy"].(object)["name"] != "Max" {
+		t.Errorf("%+v", n)
+	}
+
+	eva.receive(invitation, "updated") // again, without a change
+
+	if n := eva.news(store.EventNotice); len(n) != 1 {
+		t.Errorf("%d", len(n))
+	}
+
+	accept := *i
+	accept.Data = jsobj.Clone(i.Data)
+
+	for _, p := range accept.Data["participants"].(object) {
+		if p := p.(object); p["calendarAddress"] == "mailto:eva@example.org" {
+			p["participationStatus"] = "accepted"
+			delete(p, "expectReply")
+		}
+	}
+
+	if err := eva.send(&groupware.Draft{Old: i, New: &accept}); err != nil {
+		t.Fatal(err)
+	}
+
+	answer := eva.letter(max)
+
+	// The mail program of a stranger proves itself by its domain only.
+	outside := answer
+	outside.MessageID, outside.From = "<y@example.org>", "eva@example.org"
+	max.receive(outside, "ignored sender")
+
+	outside.Authenticated = true
+	max.receive(outside, "updated")
+
+	if got := statusOf(max.one("a"), "eva@example.org"); got != "accepted" {
+		t.Error(got)
+	}
+
+	max.receive(answer, "updated")
+	max.sent()
+
+	if err := max.send(&groupware.Draft{Old: max.one("a")}); err != nil {
+		t.Fatal(err)
+	}
+
+	eva.receive(max.letter(eva), "updated")
+
+	if got := eva.one("a").Data["status"]; got != "cancelled" {
+		t.Error(got)
+	}
+
+	eva.receive(invitation, "ignored stale")
 }

@@ -34,14 +34,29 @@ const (
 	maxFile = 256 << 20
 	maxZone = 64 << 20
 
-	pathMCP = "/mcp"
+	maxMail = 32 << 20
+
+	pathMCP  = "/mcp"
+	incoming = "POST /v1/tenants/{tenant}/messages"
 )
 
 // Key is a token that opens the administration.
 type Key struct {
-	name  string
-	sum   [sha256.Size]byte
-	write bool
+	name string
+	sum  [sha256.Size]byte
+	role string
+}
+
+// may reports whether a token is good for an operation.
+func (k *Key) may(pattern string) bool {
+	switch k.role {
+	case config.RoleWrite:
+		return true
+	case config.RoleMail:
+		return pattern == incoming
+	default:
+		return strings.HasPrefix(pattern, http.MethodGet+" ")
+	}
 }
 
 // Keys reads the tokens of the configuration.
@@ -58,7 +73,7 @@ func Keys(tokens []config.Token) ([]Key, error) {
 			return nil, fmt.Errorf("management token %s: shorter than 24 characters", t.Name)
 		}
 
-		all = append(all, Key{t.Name, sha256.Sum256([]byte(s)), t.Role == config.RoleWrite})
+		all = append(all, Key{t.Name, sha256.Sum256([]byte(s)), t.Role})
 	}
 
 	return all, nil
@@ -112,8 +127,10 @@ func (c *call) read(limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func (c *call) json(v any) error {
-	data, err := c.read(maxJSON)
+func (c *call) json(v any) error { return c.jsonUpTo(maxJSON, v) }
+
+func (c *call) jsonUpTo(limit int64, v any) error {
+	data, err := c.read(limit)
 	if err != nil {
 		return err
 	}
@@ -169,6 +186,14 @@ func (a *Admin) operations() map[string]operation {
 			}
 
 			return a.ListAccounts(ctx, c.tenant, c.URL.Query().Get("after"), limit)
+		},
+		incoming: func(ctx context.Context, c *call) (any, error) {
+			var m Message
+			if err := c.jsonUpTo(maxMail, &m); err != nil {
+				return nil, err
+			}
+
+			return a.Receive(ctx, c.tenant, m)
 		},
 		"GET " + one: func(ctx context.Context, c *call) (any, error) { return a.Account(ctx, c.tenant, c.subject) },
 		"PUT " + one: func(ctx context.Context, c *call) (any, error) {
@@ -296,12 +321,11 @@ func (a *Admin) Handler(keys []Key, mcp bool) http.Handler {
 	mux := http.NewServeMux()
 
 	for pattern, run := range a.operations() {
-		method, _, _ := strings.Cut(pattern, " ")
-		mux.Handle(pattern, a.guard(keys, method != http.MethodGet, a.answer(pattern, run)))
+		mux.Handle(pattern, a.guard(keys, pattern, a.answer(pattern, run)))
 	}
 
 	if mcp {
-		mux.Handle(pathMCP, a.guard(keys, false, a.mcp()))
+		mux.Handle(pathMCP, a.guard(keys, "GET "+pathMCP, a.mcp()))
 	}
 
 	return mux
@@ -310,7 +334,7 @@ func (a *Admin) Handler(keys []Key, mcp bool) http.Handler {
 type callerKey struct{}
 
 // guard lets only those in who have a token.
-func (a *Admin) guard(keys []Key, write bool, next http.Handler) http.Handler {
+func (a *Admin) guard(keys []Key, pattern string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -333,8 +357,8 @@ func (a *Admin) guard(keys []Key, write bool, next http.Handler) http.Handler {
 			a.Log.Warn("administration refused", "client", peer.Addr().String())
 			w.Header().Set("WWW-Authenticate", `Bearer realm="SyncBinder administration"`)
 			tell(w, &problem{http.StatusUnauthorized, "unauthorized", "a valid token is needed"})
-		case write && !who.write:
-			tell(w, &problem{http.StatusForbidden, "forbidden", "the token can only read"})
+		case !who.may(pattern):
+			tell(w, &problem{http.StatusForbidden, "forbidden", "the token is not good for this"})
 		default:
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, who.name)))
 		}

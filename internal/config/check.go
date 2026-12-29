@@ -39,6 +39,7 @@ const (
 const (
 	RoleRead  = "read"
 	RoleWrite = "write"
+	RoleMail  = "mail" // only for the mail server, to hand in messages about events
 )
 
 // tenantName is what Nauthilus allows.
@@ -183,7 +184,7 @@ func (m *Management) check(k *checker) {
 	for i, t := range m.Tokens {
 		at := "management.tokens[" + strconv.Itoa(i) + "]."
 		k.needed(at, "name", t.Name, "file", t.File)
-		k.oneOf(at+"role", t.Role, RoleRead, RoleWrite)
+		k.oneOf(at+"role", t.Role, RoleRead, RoleWrite, RoleMail)
 	}
 }
 

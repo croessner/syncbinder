@@ -103,6 +103,8 @@ type Tenant struct {
 	ByName bool
 	// Mail is how messages about events are sent, nil if they are not.
 	Mail *Mailing
+	// Enter puts invitations that arrive by mail into the calendar.
+	Enter bool
 }
 
 // Service is the entrance of the package.
@@ -287,9 +289,10 @@ type Writer struct {
 	stored int64 // bytes of files that came with items
 	// files came with items that are not stored yet.
 	files  map[string]*store.File
-	sent   bool // news for other accounts
-	mailed bool // mails to be sent
-	quiet  bool // no news about events
+	sent   bool    // news for other accounts
+	mailed bool    // mails to be sent
+	quiet  bool    // no news about events
+	from   *sender // whose mail makes the change, nil for the user
 }
 
 // Write calls f with the account of the user and keeps the changes unless f

@@ -47,6 +47,10 @@ management:
     - name: monitoring
       file: /etc/syncbinder/secrets/admin-read
       role: read
+    # The mail server of the recipients hands in invitations and answers.
+    - name: mail-server
+      file: /etc/syncbinder/secrets/admin-mail
+      role: mail
   # Offer the reading part to AI assistants at /mcp, with the same tokens.
   mcp: true
 

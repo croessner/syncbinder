@@ -4,7 +4,8 @@ info:
   version: "1"
   description: |
     Served on `management.listen`. Every request carries one of the configured tokens. A
-    token of the role `read` may only use GET, one of the role `write` everything. Every
+    token of the role `read` may only use GET, one of the role `write` everything, and one
+    of the role `mail` may only hand in messages about events, as a mail server does. Every
     change is written to the log with the name of the token, the operation and its result.
     An account is addressed by its tenant and its stable identifier from the login server,
     the `subject`, with percent encoding where a path needs it.
@@ -59,6 +60,21 @@ paths:
       summary: The tenants of the configuration.
       responses:
         "200": {description: The tenants., content: {application/json: {schema: {$ref: "#/components/schemas/TenantList"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/messages:
+    post:
+      operationId: receiveMessage
+      summary: Enter an invitation, a change, a cancellation or an answer that arrived by mail.
+      description: |
+        For the mail server of the recipient. The same message can be handed in again. If the
+        answer is 503 or none, try again later; any other answer is final.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/Message"}}}
+      responses:
+        "200": {description: What became of it., content: {application/json: {schema: {$ref: "#/components/schemas/Outcome"}}}}
         default: {$ref: "#/components/responses/Error"}
   /v1/tenants/{tenant}/accounts:
     get:
@@ -267,7 +283,7 @@ components:
     Error:
       description: |
         The request failed. 400 `invalid`, 401 `unauthorized`, 403 `forbidden` for a token that
-        can only read, 404 `not_found`, 409 `exists`, `not_empty` or `attribute`,
+        is not good for this, 404 `not_found`, 409 `exists`, `not_empty` or `attribute`,
         413 `too_large`, 503 `unavailable`.
       content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
   schemas:
@@ -292,6 +308,21 @@ components:
             in_use: {type: integer}
             most: {type: integer}
         time_zones: {$ref: "#/components/schemas/TimeZones"}
+    Message:
+      type: object
+      required: [account, calendar]
+      properties:
+        account: {type: string, description: The account name of the person whose mail it is.}
+        message_id: {type: string}
+        from: {type: string, description: The mail address in the header field From.}
+        authenticated: {type: boolean, description: "Whether the mail is proved to come from the domain of that address, for example by DMARC. Without this only messages that SyncBinder sent itself are entered."}
+        calendar: {type: string, description: "The decoded part of the kind text/calendar, in UTF-8."}
+    Outcome:
+      type: object
+      required: [result]
+      properties:
+        result: {type: string, enum: [entered, updated, ignored]}
+        reason: {type: string, description: "Why it was ignored: no_calendar, sender, invalid, method, stale, not_addressed, unknown_event, own_event, not_entered or refused."}
     TimeZones:
       type: object
       required: [active, known, accounts_behind]

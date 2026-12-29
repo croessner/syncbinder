@@ -44,7 +44,7 @@ func (b *batch) notify(ctx context.Context, drafts []*Draft) error {
 	}
 
 	for _, n := range news {
-		if b.w.IsOwner() && !slices.ContainsFunc(n.Collections, heard) {
+		if b.w.IsOwner() && b.w.from == nil && !slices.ContainsFunc(n.Collections, heard) {
 			continue
 		}
 
@@ -83,6 +83,10 @@ func (w *Writer) news(d *Draft) *store.Notice {
 
 	data := Object{"changedBy": w.User.entity(), "calendarEventId": i.ID}
 	n := &store.Notice{Kind: store.EventNotice, About: i.ID, By: store.PersonPrefix + w.User.Subject, Collections: i.In, Data: data}
+
+	if w.from != nil {
+		data["changedBy"], n.By = w.from.entity(), "" // the user hears of it too
+	}
 
 	switch {
 	case d.Old == nil:

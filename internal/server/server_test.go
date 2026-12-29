@@ -38,7 +38,7 @@ database: {host: /unused}
 management:
   listen: 127.0.0.1:0
   mcp: true
-  tokens: [{name: test, file: DIR/admin, role: write}]
+  tokens: [{name: test, file: DIR/admin, role: write}, {name: mail, file: DIR/mail, role: mail}]
 metrics: {listen: "127.0.0.1:0"}
 tenants:
   - name: example
@@ -109,6 +109,7 @@ func newPeers(t *testing.T) *peers {
 	write("introspection.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tokens.Certificate().Raw}))
 	write("service", []byte("synthetic-service\n"))
 	write("admin", []byte("synthetic-token-of-the-admin\n"))
+	write("mail", []byte("synthetic-token-of-the-mail-server\n"))
 
 	c, err := config.Parse([]byte(strings.NewReplacer("DIR", dir, "NAUTHILUS", p.login.Addr, "INTROSPECTION", tokens.URL).Replace(settings)))
 	if err != nil {
@@ -427,6 +428,24 @@ func TestAssistants(t *testing.T) {
 			t.Errorf("%s %s: %d %s", c[0], c[1], a.StatusCode, a.text)
 		}
 	}
+}
+
+// The mail server may hand in messages and nothing else.
+func TestMessageOfMailServer(t *testing.T) {
+	p := newPeers(t)
+	i := p.start()
+
+	const (
+		key  = "Bearer synthetic-token-of-the-mail-server"
+		path = "/v1/tenants/example/messages"
+	)
+
+	p.want(200, []string{`"ignored"`, `"no_calendar"`}, "POST", i.admin+path, key, `{"account":"anna@example.com","calendar":"BEGIN:VCALENDAR"}`)
+	p.want(400, []string{`"invalid"`}, "POST", i.admin+path, key, `{"account":"anna@example.com"}`)
+	p.want(404, nil, "POST", i.admin+"/v1/tenants/other/messages", key, `{"account":"anna@example.com","calendar":"x"}`)
+	p.want(403, nil, "GET", i.admin+"/v1/tenants", key, "")
+	p.want(403, nil, "POST", i.admin+"/mcp", key, `{}`)
+	p.want(401, nil, "POST", i.admin+path, "", `{}`)
 }
 
 // An empty database is prepared, and one of a newer program is left alone.

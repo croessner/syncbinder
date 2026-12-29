@@ -244,6 +244,12 @@ func (s *Store) Find(ctx context.Context, tenant, subject string) (*Account, err
 	return one(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND subject = $2`, tenant, subject)
 }
 
+// AccountNamed returns the account of the person who has an account name. If a
+// name passed on to somebody else, it is the one who logged in last.
+func (s *Store) AccountNamed(ctx context.Context, tenant, name string) (*Account, error) {
+	return one(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM (SELECT * FROM accounts WHERE tenant = $1 AND lower(name) = lower($2) ORDER BY seen DESC LIMIT 1) a`, tenant, name)
+}
+
 // DeleteAccount deletes an account with everything in it.
 func (s *Store) DeleteAccount(ctx context.Context, a *Account) error {
 	return wrap(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
