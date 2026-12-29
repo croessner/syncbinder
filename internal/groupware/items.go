@@ -433,6 +433,11 @@ func (b *batch) entries(ctx context.Context, uid string, names map[string]string
 
 var plainName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._@-]{0,199}$`)
 
+// FreeName finds a name for a new resource in a collection.
+func (w *Writer) FreeName(ctx context.Context, c *store.Collection, uid string) (string, error) {
+	return w.freeName(ctx, c.Kind.Of(), c.ID, uid)
+}
+
 // freeName finds a name for the resource of a UID.
 func (w *Writer) freeName(ctx context.Context, k store.Kind, collection, uid string) (string, error) {
 	end := map[store.Kind]string{store.Event: ".ics", store.Contact: ".vcf"}[k]

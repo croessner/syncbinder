@@ -1,0 +1,166 @@
+# All settings of SyncBinder. Those that are commented out show their default,
+# or an alternative where it says so. Secrets stand in files of their own.
+
+database:
+  host: db.example.com # or the directory of a socket, such as /run/postgresql
+  # port: 5432
+  # name: syncbinder
+  # user: syncbinder
+  password_file: /etc/syncbinder/secrets/database
+  # Needed unless the database is on this computer. {} trusts the certificate
+  # authorities of the system.
+  tls:
+    ca_file: /etc/syncbinder/tls/ca.pem
+    # server_name: db.example.com
+    # cert_file: /etc/syncbinder/tls/database-client.pem
+    # key_file: /etc/syncbinder/tls/database-client.key
+  # pool_size: 20
+  # connect_timeout: 5s
+  # statement_timeout: 30s
+
+# time_zones:
+#   # Use newer rules that come with the program by themselves. Otherwise
+#   # "syncbinderctl zones activate" does it.
+#   activate: true
+
+# logging:
+#   level: info # debug, info, warn, error
+#   format: json # or text
+
+metrics:
+  # Prometheus reads /metrics here. There is no login, so keep it internal.
+  listen: 127.0.0.1:9464
+
+management:
+  # The administration, also for syncbinderctl.
+  listen: 127.0.0.1:8444
+  # Needed unless the address is a loopback one.
+  tls:
+    cert_file: /etc/syncbinder/tls/server.pem
+    key_file: /etc/syncbinder/tls/server.key
+    # Admit only clients with a certificate of this authority.
+    # client_ca_file: /etc/syncbinder/tls/ca.pem
+  tokens:
+    - name: operator
+      file: /etc/syncbinder/secrets/admin-write
+      role: write
+    - name: monitoring
+      file: /etc/syncbinder/secrets/admin-read
+      role: read
+  # Offer the reading part to AI assistants at /mcp, with the same tokens.
+  mcp: true
+
+# retention:
+#   # A program that was away for longer reads everything again.
+#   changes: 2160h
+#   # Uploaded files that nothing uses.
+#   uploads: 24h
+
+tenants:
+  - name: example
+    # For times without a zone, unless the calendar or the user has one.
+    time_zone: Europe/Berlin
+    # The names of the first calendar and address book of a new user.
+    # calendar_name: Calendar
+    # address_book_name: Contacts
+
+    # The address that programs use, that is the one of the Director.
+    public_url: https://mail.example.com
+
+    listen:
+      - address: 0.0.0.0:8443
+        tls:
+          cert_file: /etc/syncbinder/tls/server.pem
+          key_file: /etc/syncbinder/tls/server.key
+          # client_ca_file: /etc/syncbinder/tls/ca.pem
+        # The PROXY header, v1 or v2, and who may send it. Leave both out if
+        # nobody does.
+        proxy_protocol: v2
+        trusted_proxies:
+          - 192.0.2.10
+          - 2001:db8:10::/64
+
+    login:
+      nauthilus:
+        endpoint: nauthilus.example.com:9444
+        tls:
+          ca_file: /etc/syncbinder/tls/ca.pem
+          # server_name: nauthilus.example.com
+          # cert_file: /etc/syncbinder/tls/nauthilus-client.pem
+          # key_file: /etc/syncbinder/tls/nauthilus-client.key
+        # The name of the tenant at Nauthilus, if it knows several.
+        # tenant: example
+        # Exactly one of three ways to prove who asks. An access token that
+        # SyncBinder gets for itself:
+        client:
+          token_url: https://login.example.com/oidc/token
+          id: syncbinder
+          secret_file: /etc/syncbinder/secrets/nauthilus-client
+          scopes:
+            - nauthilus:authenticate
+            - nauthilus:lookup_identity
+          # tls:
+          #   ca_file: /etc/syncbinder/tls/ca.pem
+        # A name with a password:
+        # user: syncbinder
+        # password_file: /etc/syncbinder/secrets/nauthilus
+        # A token in a file that something else renews:
+        # token_file: /run/syncbinder/nauthilus-token
+
+      # Where passwords and app passwords are accepted. Nauthilus decides which
+      # of the two it takes for a protocol.
+      passwords:
+        - caldav
+        - carddav
+        - jmap
+
+      # Access tokens of OpenID Connect.
+      tokens:
+        protocols:
+          - caldav
+          - carddav
+          - jmap
+        issuer: https://login.example.com
+        introspection_url: https://login.example.com/oidc/introspect
+        client_id: syncbinder-introspection
+        client_secret_file: /etc/syncbinder/secrets/introspection
+        # tls:
+        #   ca_file: /etc/syncbinder/tls/ca.pem
+        # The claim with the name for the lookup at Nauthilus.
+        # account_claim: username
+        # A token must be meant for this resource, or for the one of its
+        # protocol.
+        resource: https://mail.example.com
+        # resources:
+        #   jmap: https://mail.example.com/jmap/
+        #   caldav: https://mail.example.com/caldav/
+        #   carddav: https://mail.example.com/carddav/
+        calendar_scopes:
+          - calendars
+        contact_scopes:
+          - contacts
+        # How long a checked token counts without asking again.
+        # cache: 30s
+      # timeout: 10s
+
+    # The JMAP server that keeps the mail. With it, users can put a file of a
+    # mail into an event.
+    mail_store:
+      session_url: https://mailstore.example.com/.well-known/jmap
+      tls:
+        ca_file: /etc/syncbinder/tls/ca.pem
+      # timeout: 20s
+
+    # limits:
+    #   item_size: 1MiB # one event or contact, at most 64MiB
+    #   file_size: 25MiB # one attachment or picture, at most 512MiB
+    #   items: 100000 # events and contacts of a user
+    #   storage: 1GiB # of a user
+    #   collections: 250 # calendars, and address books, of a user
+    #   participants: 1000
+    #   occurrences: 10000 # that one search calculates
+    #   search_period: 26352h # that one search spans
+    #   concurrent: 64 # requests at the same time
+    #   concurrent_per_user: 8
+    #   event_streams: 10000
+    #   event_streams_per_user: 16

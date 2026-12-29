@@ -8,6 +8,20 @@ SyncBinder is one server for calendars and contacts. It speaks JMAP, CalDAV and 
 - [Developer guide](docs/developers/README.md) and [toolchain](docs/developers/toolchain.md)
 - [Changes](CHANGELOG.md)
 
+## What it does today
+
+- A person's own calendars and address books over CalDAV, CardDAV and JMAP on the same data, with free and busy times.
+- Several organizations in one installation, each with its own address, login server and limits.
+- Login with passwords, app passwords and access tokens, all checked by Nauthilus.
+- Several instances on one PostgreSQL database.
+- Administration over an [HTTP interface](docs/api/admin-v1.yaml) and `syncbinderctl`, with export and import of whole accounts, and a read-only MCP endpoint.
+
+## Start
+
+1. Create an empty PostgreSQL database and a user that owns it.
+2. Write a configuration, starting from the [full example](docs/syncbinder.full.yaml), and check it with `syncbinder check --config FILE`.
+3. Run `syncbinder serve --config FILE`. It creates the tables itself.
+
 ## Build from source
 
 With Git and Go installed, `make build` puts the programs into `bin/`. `make guardrails` runs every check.

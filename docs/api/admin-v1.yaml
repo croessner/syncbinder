@@ -1,0 +1,358 @@
+openapi: 3.1.0
+info:
+  title: SyncBinder administration
+  version: "1"
+  description: |
+    Served on `management.listen`. Every request carries one of the configured tokens. A
+    token of the role `read` may only use GET, one of the role `write` everything. Every
+    change is written to the log with the name of the token, the operation and its result.
+    An account is addressed by its tenant and its stable identifier from the login server,
+    the `subject`, with percent encoding where a path needs it.
+    The same listener offers the reading part to AI assistants at `/mcp` if the
+    configuration says so.
+servers:
+  - url: https://{listen}
+    variables:
+      listen: {default: "127.0.0.1:8444"}
+security:
+  - token: []
+paths:
+  /v1/status:
+    get:
+      operationId: status
+      summary: Version, database and time zone rules of the instance that answers.
+      responses:
+        "200": {description: The state., content: {application/json: {schema: {$ref: "#/components/schemas/Status"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/time-zones:
+    get:
+      operationId: listTimeZones
+      summary: The versions of the time zone rules that the database has.
+      responses:
+        "200": {description: The versions., content: {application/json: {schema: {$ref: "#/components/schemas/TimeZones"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/time-zones/{version}:
+    put:
+      operationId: addTimeZones
+      summary: Store a version of the rules without using it yet.
+      description: The body is a ZIP archive of the compiled zone files, named as the zones, as `syncbinderctl zones add` writes it.
+      parameters:
+        - {name: version, in: path, required: true, description: "Such as 2026c.", schema: {type: string}}
+      requestBody:
+        required: true
+        content: {application/zip: {schema: {type: string, format: binary}}}
+      responses:
+        "204": {description: Stored.}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/time-zones/{version}/activate:
+    post:
+      operationId: activateTimeZones
+      summary: Use a stored version. The accounts follow one after another within seconds or minutes.
+      parameters:
+        - {name: version, in: path, required: true, schema: {type: string}}
+      responses:
+        "204": {description: In use.}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants:
+    get:
+      operationId: listTenants
+      summary: The tenants of the configuration.
+      responses:
+        "200": {description: The tenants., content: {application/json: {schema: {$ref: "#/components/schemas/TenantList"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts:
+    get:
+      operationId: listAccounts
+      summary: The accounts of a tenant in the order of their subjects.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {name: after, in: query, description: "The value of next of the page before.", schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 100}}
+      responses:
+        "200": {description: A page., content: {application/json: {schema: {$ref: "#/components/schemas/AccountList"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}:
+    get:
+      operationId: getAccount
+      summary: An account with its usage, calendars and address books.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+      responses:
+        "200": {description: The account., content: {application/json: {schema: {$ref: "#/components/schemas/AccountDetails"}}}}
+        default: {$ref: "#/components/responses/Error"}
+    put:
+      operationId: putAccount
+      summary: Create an account before its first login, or change its time zone.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NewAccount"}}}
+      responses:
+        "200": {description: The account., content: {application/json: {schema: {$ref: "#/components/schemas/AccountDetails"}}}}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: deleteAccount
+      summary: Delete an account with everything in it. This cannot be undone.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+      responses:
+        "204": {description: Deleted.}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}/archive:
+    get:
+      operationId: exportAccount
+      summary: The whole account as a ZIP archive.
+      description: It has account.json, and for each collection a directory with collection.json and calendar.ics or contacts.vcf.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+      responses:
+        "200": {description: The archive., content: {application/zip: {schema: {type: string, format: binary}}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: importAccount
+      summary: Read an archive into an account that exists.
+      description: A collection with the same path is used as it is, others are created.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/replace"}
+      requestBody:
+        required: true
+        content: {application/zip: {schema: {type: string, format: binary}}}
+      responses:
+        "200": {description: What became of it., content: {application/json: {schema: {$ref: "#/components/schemas/Restored"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}/collections:
+    post:
+      operationId: addCollection
+      summary: Create a calendar or an address book.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NewCollection"}}}
+      responses:
+        "201": {description: The collection., content: {application/json: {schema: {$ref: "#/components/schemas/Collection"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}/collections/{id}:
+    patch:
+      operationId: changeCollection
+      summary: Change settings of a collection. A setting of null goes back to its default.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/collection"}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CollectionChange"}}}
+      responses:
+        "200": {description: The collection., content: {application/json: {schema: {$ref: "#/components/schemas/Collection"}}}}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: deleteCollection
+      summary: Delete a collection. This cannot be undone.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/collection"}
+        - {name: contents, in: query, description: "Also delete what is in it. Without this a collection that is not empty stays.", schema: {type: boolean, default: false}}
+      responses:
+        "204": {description: Deleted.}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}/collections/{id}/contents:
+    get:
+      operationId: exportCollection
+      summary: Everything in a collection as one file.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/collection"}
+      responses:
+        "200":
+          description: iCalendar for a calendar, vCard 4.0 for an address book.
+          content:
+            text/calendar: {schema: {type: string}}
+            text/vcard: {schema: {type: string}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: importCollection
+      summary: Add the events or contacts of a file to a collection.
+      description: An object that cannot be taken is named in the answer, and the others are taken.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/collection"}
+        - {$ref: "#/components/parameters/replace"}
+      requestBody:
+        required: true
+        content:
+          text/calendar: {schema: {type: string}}
+          text/vcard: {schema: {type: string}}
+      responses:
+        "200": {description: What became of it., content: {application/json: {schema: {$ref: "#/components/schemas/Report"}}}}
+        default: {$ref: "#/components/responses/Error"}
+components:
+  securitySchemes:
+    token: {type: http, scheme: bearer}
+  parameters:
+    tenant: {name: tenant, in: path, required: true, schema: {type: string}}
+    subject: {name: subject, in: path, required: true, description: The stable identifier., schema: {type: string}}
+    collection: {name: id, in: path, required: true, description: The ID of the collection., schema: {type: string}}
+    replace: {name: replace, in: query, description: "Replace events and contacts that are there already, instead of leaving them as they are.", schema: {type: boolean, default: false}}
+  responses:
+    Error:
+      description: |
+        The request failed. 400 `invalid`, 401 `unauthorized`, 403 `forbidden` for a token that
+        can only read, 404 `not_found`, 409 `exists`, `not_empty` or `attribute`,
+        413 `too_large`, 503 `unavailable`.
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string, enum: [invalid, unauthorized, forbidden, not_found, exists, not_empty, attribute, too_large, unavailable, internal]}
+        message: {type: string}
+    Status:
+      type: object
+      required: [version, started, schema, database, time_zones]
+      properties:
+        version: {type: string}
+        started: {type: string, format: date-time}
+        schema: {type: integer, description: The version of the database schema.}
+        database:
+          type: object
+          required: [connections, in_use, most]
+          properties:
+            connections: {type: integer}
+            in_use: {type: integer}
+            most: {type: integer}
+        time_zones: {$ref: "#/components/schemas/TimeZones"}
+    TimeZones:
+      type: object
+      required: [active, known, accounts_behind]
+      properties:
+        active: {type: string}
+        known: {type: array, items: {type: string}}
+        accounts_behind: {type: integer, description: Accounts that do not use the active version yet.}
+    TenantList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/Tenant"}}
+    Tenant:
+      type: object
+      required: [name, time_zone, limits]
+      properties:
+        name: {type: string}
+        time_zone: {type: string}
+        limits:
+          type: object
+          description: What one account can hold.
+          required: [item_bytes, file_bytes, items, bytes, collections]
+          properties:
+            item_bytes: {type: integer}
+            file_bytes: {type: integer}
+            items: {type: integer}
+            bytes: {type: integer}
+            collections: {type: integer}
+    AccountList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/Account"}}
+        next: {type: string, description: "There if more accounts follow, and then the value of after for them."}
+    Account:
+      type: object
+      required: [subject, attribute, name, created, seen]
+      properties:
+        subject: {type: string}
+        attribute: {type: string, description: The attribute at the login server that the subject comes from.}
+        name: {type: string, description: The account name of the last login.}
+        time_zone: {type: string}
+        created: {type: string, format: date-time}
+        seen: {type: string, format: date-time}
+    AccountDetails:
+      type: object
+      required: [subject, attribute, name, created, seen, usage, collections]
+      properties:
+        subject: {type: string}
+        attribute: {type: string}
+        name: {type: string}
+        time_zone: {type: string}
+        created: {type: string, format: date-time}
+        seen: {type: string, format: date-time}
+        usage:
+          type: object
+          required: [items, item_bytes, files, file_bytes]
+          properties:
+            items: {type: integer}
+            item_bytes: {type: integer}
+            files: {type: integer}
+            file_bytes: {type: integer}
+        collections: {type: array, items: {$ref: "#/components/schemas/Collection"}}
+    NewAccount:
+      type: object
+      additionalProperties: false
+      properties:
+        attribute: {type: string, description: Needed for a new account. It must be the attribute that the login server names.}
+        name: {type: string, description: Needed for a new account.}
+        time_zone: {type: string, description: Empty takes it away.}
+    Collection:
+      type: object
+      required: [id, kind, path, default, resources, settings]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [calendar, addressbook]}
+        path: {type: string, description: The last part of its address for CalDAV or CardDAV.}
+        default: {type: boolean}
+        resources: {type: integer, description: The number of events or contacts.}
+        settings: {type: object, description: The properties of a Calendar or AddressBook in JMAP that differ from their default.}
+    NewCollection:
+      type: object
+      additionalProperties: false
+      required: [kind, settings]
+      properties:
+        kind: {type: string, enum: [calendar, addressbook]}
+        path: {type: string, description: "Without it, the ID is used."}
+        default: {type: boolean}
+        settings: {type: object, required: [name], properties: {name: {type: string}}}
+    CollectionChange:
+      type: object
+      additionalProperties: false
+      properties:
+        default: {type: boolean, description: true makes it the default of its kind.}
+        settings: {type: object}
+    Report:
+      type: object
+      required: [added, replaced, unchanged, refused]
+      properties:
+        added: {type: integer}
+        replaced: {type: integer}
+        unchanged: {type: integer, description: There already and not to be replaced.}
+        refused:
+          type: array
+          items:
+            type: object
+            required: [uid, reason]
+            properties:
+              uid: {type: string}
+              reason: {type: string}
+    Restored:
+      type: object
+      required: [collections]
+      properties:
+        collections:
+          type: array
+          items:
+            type: object
+            required: [collection, report]
+            properties:
+              collection: {$ref: "#/components/schemas/Collection"}
+              report: {$ref: "#/components/schemas/Report"}

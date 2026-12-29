@@ -24,12 +24,10 @@ const (
 	// checked again.
 	streamTime = time.Hour
 	// lookAgain finds a change whose message got lost.
-	lookAgain = time.Minute
-	// maxAccountStreams bounds what one account takes of all streams.
-	maxAccountStreams = 16
-	minPing           = 5 * time.Second
-	maxPing           = 5 * time.Minute
-	eventWrite        = 10 * time.Second
+	lookAgain  = time.Minute
+	minPing    = 5 * time.Second
+	maxPing    = 5 * time.Minute
+	eventWrite = 10 * time.Second
 )
 
 // events tells the open event streams (RFC 8620, section 7.3) of changes.
@@ -78,7 +76,7 @@ func (e *events) join(account int64) (<-chan struct{}, func(), bool) {
 	defer e.mu.Unlock()
 
 	all := e.streams[account]
-	if e.count >= e.srv.Streams || len(all) >= maxAccountStreams {
+	if e.count >= e.srv.Streams || len(all) >= e.srv.StreamsEach {
 		return nil, nil, false
 	}
 

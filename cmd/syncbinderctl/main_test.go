@@ -1,0 +1,219 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+//go:build pgtest
+
+package main
+
+import (
+	"bytes"
+	"log/slog"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/croessner/syncbinder/internal/admin"
+	"github.com/croessner/syncbinder/internal/config"
+	"github.com/croessner/syncbinder/internal/davserver"
+	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/storetest"
+)
+
+type fixture struct {
+	*testing.T
+
+	dir, url string
+	log      bytes.Buffer
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+
+	f := &fixture{T: t, dir: t.TempDir()}
+	s := groupware.New(storetest.Open(t))
+	a := &admin.Admin{Service: s, Files: davserver.Files{Service: s, ProdID: "-//Test//EN"}, Log: slog.New(slog.NewTextHandler(&f.log, nil))}
+
+	for _, name := range []string{"one", "two"} {
+		a.Tenants = append(a.Tenants, &groupware.Tenant{Name: name, TimeZone: "Europe/Berlin", CalendarName: "Calendar", AddressBookName: "Contacts", Limits: groupware.DefaultLimits})
+	}
+
+	f.file("read", "synthetic-token-that-reads")
+	f.file("write", "synthetic-token-that-writes")
+
+	keys, err := admin.Keys([]config.Token{{Name: "reader", File: f.at("read"), Role: config.RoleRead}, {Name: "writer", File: f.at("write"), Role: config.RoleWrite}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(a.Handler(keys, false))
+	t.Cleanup(server.Close)
+
+	f.url = server.URL
+
+	return f
+}
+
+func (f *fixture) at(name string) string { return filepath.Join(f.dir, name) }
+
+func (f *fixture) file(name, text string) {
+	f.Helper()
+
+	if err := os.WriteFile(f.at(name), []byte(text), 0o600); err != nil {
+		f.Fatal(err)
+	}
+}
+
+// run calls the program; want is a text of the output, or of the error after "!".
+func (f *fixture) run(want string, args ...string) string {
+	f.Helper()
+
+	var out bytes.Buffer
+
+	p := program()
+	p.SetOut(&out)
+	p.SetArgs(append([]string{"--url", f.url, "--token-file", f.at("write")}, args...))
+
+	err := p.ExecuteContext(f.Context())
+	got := out.String()
+
+	text, fails := strings.CutPrefix(want, "!")
+
+	if err != nil {
+		got = err.Error()
+	}
+
+	if !strings.Contains(got, text) || (err != nil) != fails {
+		f.Errorf("%v: %q, not %q", args, got, want)
+	}
+
+	return got
+}
+
+const events = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:PUBLISH\r\n" +
+	"BEGIN:VEVENT\r\nUID:a\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Europe/Berlin:20260105T090000\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n" +
+	"BEGIN:VEVENT\r\nUID:a\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID;TZID=Europe/Berlin:20260112T090000\r\nDTSTART;TZID=Europe/Berlin:20260112T110000\r\nSUMMARY:Later\r\nEND:VEVENT\r\n" +
+	"BEGIN:VEVENT\r\nUID:bad\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:nonsense\r\nEND:VEVENT\r\n" +
+	"BEGIN:VEVENT\r\nUID:b\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20260105\r\nSUMMARY:Whole day\r\nEND:VEVENT\r\n" +
+	"END:VCALENDAR\r\n"
+
+const cards = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Jane Doe\r\nN:Doe;Jane;;;\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nUID:c2\r\nFN:Max\r\nEND:VCARD\r\n"
+
+var defaults = regexp.MustCompile(`(?m)^(\S+)\s+(calendar|addressbook)\s+default `)
+
+func (f *fixture) ids(tenant, subject string) (calendar, book string) {
+	f.Helper()
+
+	for _, m := range defaults.FindAllStringSubmatch(f.run("Subject", "accounts", "show", tenant, subject), -1) {
+		if m[2] == "calendar" {
+			calendar = m[1]
+		} else {
+			book = m[1]
+		}
+	}
+
+	if calendar == "" || book == "" {
+		f.Fatal("no default collections")
+	}
+
+	return calendar, book
+}
+
+func TestAccounts(t *testing.T) {
+	f := newFixture(t)
+
+	f.run("0 accounts behind", "status")
+	f.run("Europe/Berlin", "tenants")
+	f.run("!no such tenant (not_found)", "accounts", "list", "three")
+	f.run("!no such account (not_found)", "accounts", "show", "one", "a/b")
+	f.run("!needs attribute and name", "accounts", "create", "one", "a/b")
+	f.run("a/b (uid)", "accounts", "create", "one", "a/b", "--attribute", "uid", "--name", "anna@example.com")
+	f.run("Asia/Tokyo", "accounts", "set", "one", "a/b", "--time-zone", "Asia/Tokyo")
+	f.run("!time zone is not known", "accounts", "set", "one", "a/b", "--time-zone", "Mars/Base")
+	f.run("a/b", "accounts", "list", "one")
+
+	if got := f.run("SUBJECT", "accounts", "list", "two"); strings.Contains(got, "a/b") {
+		t.Errorf("the other tenant has it: %s", got)
+	}
+
+	f.run("!--yes", "accounts", "delete", "one", "a/b")
+	f.run("!can only read", "--token-file", f.at("read"), "accounts", "delete", "one", "a/b", "--yes")
+	f.run("", "accounts", "delete", "one", "a/b", "--yes")
+	f.run("!not_found", "accounts", "show", "one", "a/b")
+
+	f.file("other", "synthetic-token-of-somebody")
+	f.run("!unauthorized", "--token-file", f.at("other"), "status")
+
+	if log := f.log.String(); !strings.Contains(log, `caller=writer operation="DELETE `) || strings.Contains(log, "synthetic") {
+		t.Errorf("log: %s", log)
+	}
+}
+
+func TestContents(t *testing.T) {
+	f := newFixture(t)
+	f.run("", "accounts", "create", "one", "anna", "--attribute", "uid", "--name", "anna@example.com")
+
+	cal, book := f.ids("one", "anna")
+
+	f.file("events.ics", events)
+	f.file("cards.vcf", cards)
+
+	if got := f.run("refused bad", "collections", "import", "one", "anna", cal, f.at("events.ics")); !regexp.MustCompile(`\n +2 +0 +0 +1\n`).MatchString(got) {
+		t.Error(got)
+	}
+
+	f.run(`"unchanged": 2`, "--json", "collections", "import", "one", "anna", cal, f.at("events.ics"))
+	f.run(`"replaced": 2`, "--json", "collections", "import", "one", "anna", cal, f.at("events.ics"), "--replace")
+	f.run(`"added": 2`, "--json", "collections", "import", "one", "anna", book, f.at("cards.vcf"))
+	f.run("!cannot be read", "collections", "import", "one", "anna", cal, f.at("cards.vcf"))
+	f.run("!not_found", "collections", "import", "one", "anna", "nothing", f.at("cards.vcf"))
+
+	text := f.run("RECURRENCE-ID", "collections", "export", "one", "anna", cal)
+	if strings.Count(text, "BEGIN:VEVENT") != 3 || strings.Count(text, "BEGIN:VCALENDAR") != 1 || strings.Count(text, "BEGIN:VTIMEZONE") != 1 {
+		t.Error(text)
+	}
+
+	if text := f.run("UID:c2", "collections", "export", "one", "anna", book); strings.Count(text, "BEGIN:VCARD") != 2 {
+		t.Error(text)
+	}
+
+	id := regexp.MustCompile(`"id": "([^"]+)"`).FindStringSubmatch(f.run(`"path": "work"`, "collections", "create", "one", "anna", "calendar", "--name", "Work", "--path", "work", "--settings", `{"color":"#0a84ff"}`))[1]
+	f.run("!exists", "collections", "create", "one", "anna", "calendar", "--name", "Work", "--path", "work")
+	f.run("!invalid", "collections", "create", "one", "anna", "calendar", "--name", "Work", "--settings", `{"nonsense":1}`)
+	f.run(`"default": true`, "collections", "set", "one", "anna", id, "--default", "--name", "Work 2")
+	f.run("!not_empty", "collections", "delete", "one", "anna", cal)
+	f.run("!--yes", "collections", "delete", "one", "anna", cal, "--contents")
+
+	// Everything goes through a backup into the other tenant.
+	f.run("1 accounts written", "backup", "one", f.at("backup"))
+	f.run("1 accounts read", "restore", "two", f.at("backup"))
+
+	cal2, book2 := f.ids("two", "anna")
+	if again := f.run("", "collections", "export", "two", "anna", cal2); again != text {
+		t.Errorf("before:\n%s\nafter:\n%s", text, again)
+	}
+
+	f.run("UID:c1", "collections", "export", "two", "anna", book2)
+	f.run("Work 2", "accounts", "show", "two", "anna")
+
+	f.run("", "collections", "delete", "one", "anna", cal, "--contents", "--yes")
+	f.run("!not_found", "collections", "export", "one", "anna", cal)
+}
+
+func TestZones(t *testing.T) {
+	f := newFixture(t)
+
+	f.run("yes", "zones", "list")
+	f.run("!not_found", "zones", "activate", "2099a")
+	f.run("!", "zones", "add", f.dir)
+}
+
+func TestConnection(t *testing.T) {
+	f := newFixture(t)
+
+	f.run("!--url is no https address", "--url", "http://sync.example.com", "status")
+	f.run("!token file: ", "--token-file", f.at("missing"), "status")
+}

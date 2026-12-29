@@ -44,8 +44,9 @@ type Options struct {
 	// Requests is how many requests one person may have in work. The caller
 	// makes sure of it.
 	Requests int
-	// Streams is how many event streams may be open.
-	Streams int
+	// Streams is how many event streams may be open, StreamsEach how many of
+	// one account.
+	Streams, StreamsEach int
 	// Mail is where files of messages come from, nil without.
 	Mail *MailStore
 	Log  *slog.Logger

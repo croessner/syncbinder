@@ -59,7 +59,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) serve(mail *jmapserver.MailStore) {
-	f.srv = jmapserver.New(f.s, jmapserver.Options{PublicURL: "https://dav.example.org", Requests: 8, Streams: 10, Mail: mail, Log: slog.New(slog.NewTextHandler(f.Output(), nil))})
+	f.srv = jmapserver.New(f.s, jmapserver.Options{PublicURL: "https://dav.example.org", Requests: 8, Streams: 10, StreamsEach: 2, Mail: mail, Log: slog.New(slog.NewTextHandler(f.Output(), nil))})
 }
 
 func (f *fixture) do(method, path, body string, headers ...string) *httptest.ResponseRecorder {

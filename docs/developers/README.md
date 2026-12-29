@@ -4,11 +4,49 @@
 
 | Package | Owns |
 |---|---|
-| `cmd/syncbinder` | The server program |
+| `cmd/syncbinder` | The server program: `serve`, `check`, `migrate` |
+| `cmd/syncbinderctl` | The command line for the administration |
+| `docs/api` | The contract of the administration, with its reviewed baseline |
+
+**Running**
+
+| Package | Owns |
+|---|---|
+| `internal/server` | Puts everything together: schema, listeners, jobs in the background, end |
+| `internal/config` | The configuration, see the [full example](../syncbinder.full.yaml) |
+| `internal/yamlsrc` | Strict reading of YAML with positions |
+| `internal/credfile` | Files with secrets and certificates, and the change of a certificate while running |
+| `internal/httpserve`, `internal/proxyproto` | Listeners, and the PROXY header of a Director |
+| `internal/metrics` | Metrics for Prometheus |
+| `internal/admin` | The administration over HTTP, and its reading part for assistants (MCP) |
+
+**Login**
+
+| Package | Owns |
+|---|---|
+| `internal/front` | The entrance of a tenant: which protocol, who, how many at once, and where a program finds the login server |
+| `internal/login` | Who sends a request, by password or token |
 | `internal/nauthilus` | Checks of passwords, app passwords and access tokens with Nauthilus |
 | `internal/clientcreds` | SyncBinder's own access token for Nauthilus |
-| `internal/proxyproto` | The PROXY header of a Director |
 | `internal/gate` | Bounds on work done at once |
-| `internal/yamlsrc` | Strict reading of YAML with positions |
 
-The packages for the data model and the protocols follow with milestone 1.
+**Protocols**
+
+| Package | Owns |
+|---|---|
+| `internal/davserver`, `internal/davxml` | CalDAV and CardDAV, and whole collections as files |
+| `internal/jmapserver` | JMAP for calendars and contacts |
+| `internal/collate` | Order and comparison of texts in searches |
+
+**Data**
+
+| Package | Owns |
+|---|---|
+| `internal/groupware` | The rules for calendars, address books and what is in them. All protocols and the administration go through it. |
+| `internal/store`, `internal/pgpool` | PostgreSQL: schema, changes, quota, files, notices between instances |
+| `internal/jscal`, `internal/jscard` | What a valid event and contact is, and when a series takes place |
+| `internal/jsobj`, `internal/jsschema`, `internal/jcal` | Helpers for JSON objects, their properties and jCal |
+| `internal/icalconv`, `internal/vcardconv`, `internal/contentline` | iCalendar and vCard in both directions |
+| `internal/caltime`, `internal/recur` | Time zones and recurrence rules |
+
+Tests that need PostgreSQL have the build tag `pgtest` and get a database each from `internal/storetest`. `make pgtest` starts a server for them.
