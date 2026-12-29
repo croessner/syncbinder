@@ -95,6 +95,10 @@ func (v *View) Usage(ctx context.Context) (u Usage, err error) {
 	return u, wrap(err)
 }
 
+// mailsKept is how long a mail is known at least after it was written, so that
+// it is recognized when it comes back.
+const mailsKept = 30 * 24 * time.Hour
+
 // Clean deletes files that no object has referred to for the time unused, and
 // the traces of deletions that are older than history.
 func (s *Store) Clean(ctx context.Context, unused, history time.Duration) (files, traces int64, err error) {
@@ -103,6 +107,11 @@ func (s *Store) Clean(ctx context.Context, unused, history time.Duration) (files
 
 	// News for people who never came.
 	if _, err := s.pool.Exec(ctx, `DELETE FROM outgoing WHERE at < now() - $1::interval`, history); err != nil {
+		return 0, 0, wrap(err)
+	}
+
+	// Nobody answers a message that is older.
+	if _, err := s.pool.Exec(ctx, `DELETE FROM mails WHERE phase = 2 AND created < now() - $1::interval`, max(history, mailsKept)); err != nil {
 		return 0, 0, wrap(err)
 	}
 

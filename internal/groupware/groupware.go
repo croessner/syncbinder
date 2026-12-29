@@ -39,6 +39,8 @@ var (
 	ErrOtherContents = errors.New("another collection has other contents with the same UID")
 	// ErrPrecondition is a state that is not the expected one.
 	ErrPrecondition = errors.New("changed in the meantime")
+	// ErrNoMessage is somebody who gets no message, but should.
+	ErrNoMessage = errors.New("no message can be sent")
 )
 
 // Refusal says why something was not done.
@@ -99,6 +101,8 @@ type Tenant struct {
 	// ByName makes the account name the ID of a person in JMAP, as a mail store
 	// may do that shares the entrance.
 	ByName bool
+	// Mail is how messages about events are sent, nil if they are not.
+	Mail *Mailing
 }
 
 // Service is the entrance of the package.
@@ -107,6 +111,8 @@ type Service struct {
 	Now   func() time.Time
 	// Sent is called when news waits for Deliver; it may be nil.
 	Sent func()
+	// Mailed is called when mails wait to be sent; it may be nil.
+	Mailed func(tenant string)
 
 	mu     sync.Mutex
 	zones  map[string]*caltime.Zones
@@ -280,9 +286,10 @@ type Writer struct {
 	c      *store.Change
 	stored int64 // bytes of files that came with items
 	// files came with items that are not stored yet.
-	files map[string]*store.File
-	sent  bool // news for other accounts
-	quiet bool // no news about events
+	files  map[string]*store.File
+	sent   bool // news for other accounts
+	mailed bool // mails to be sent
+	quiet  bool // no news about events
 }
 
 // Write calls f with the account of the user and keeps the changes unless f
@@ -302,6 +309,10 @@ func (s *Service) Write(ctx context.Context, u *User, f func(*Writer) error) err
 	})
 	if err == nil && w.sent && s.Sent != nil {
 		s.Sent()
+	}
+
+	if err == nil && w.mailed && s.Mailed != nil {
+		s.Mailed(u.Tenant.Name)
 	}
 
 	return err

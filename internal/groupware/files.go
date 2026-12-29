@@ -24,15 +24,18 @@ type place struct {
 	uri, mediaType string // the names of the properties
 	pointer        string
 	photo          bool
+	in             Object // that holds it under key
+	key            string
 }
 
 // places finds all of them: the media of a contact and the links of an event,
 // also in what changes for single languages or occurrences.
 func places(o Object) (all []place) {
 	add := func(v any, pointer, uri, mediaType string) {
+		in, _ := v.(Object)
 		for _, key := range jsobj.Keys(v) {
 			if e := jsobj.Inner(v, key); e != nil {
-				all = append(all, place{e, uri, mediaType, pointer + "/" + key, e["kind"] == "photo"})
+				all = append(all, place{e, uri, mediaType, pointer + "/" + key, e["kind"] == "photo", in, key})
 			}
 		}
 	}
@@ -63,9 +66,9 @@ func places(o Object) (all []place) {
 				if e, _ := patch[pointer].(Object); e != nil && len(path) == 2 {
 					switch path[0] {
 					case "media":
-						all = append(all, place{e, "uri", "mediaType", name + "/" + key + "/" + pointer, e["kind"] == "photo"})
+						all = append(all, place{e, "uri", "mediaType", name + "/" + key + "/" + pointer, e["kind"] == "photo", patch, pointer})
 					case "links":
-						all = append(all, place{e, "href", "contentType", name + "/" + key + "/" + pointer, false})
+						all = append(all, place{e, "href", "contentType", name + "/" + key + "/" + pointer, false, patch, pointer})
 					}
 				}
 			}

@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/itip"
 	"github.com/croessner/syncbinder/internal/jscard"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
@@ -288,13 +289,12 @@ func (s *itemRun) refuse(k *work, why *setError) {
 // finish makes the draft of a work. A refusal is also in the draft.
 func (s *itemRun) finish(k *work) (*groupware.Draft, error) {
 	d := &groupware.Draft{Old: k.old}
+	if s.messages {
+		d.Send, d.SendAll = &itip.Wish{}, true
+	}
 
 	if k.destroy {
-		if s.messages && s.addresses(k.old.Data) {
-			d.Err = errNoMessages
-		}
-
-		return d, d.Err
+		return d, nil
 	}
 
 	if len(k.asked) == 0 { // everything it wanted was refused

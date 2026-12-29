@@ -116,6 +116,7 @@ type Tenant struct {
 	Login           Login     `yaml:"login"`
 	MailStore       MailStore `yaml:"mail_store"`
 	Push            Push      `yaml:"push"`
+	Mail            Mail      `yaml:"mail"`
 	// PrincipalIDs is what identifies persons to JMAP clients: subject or name.
 	PrincipalIDs string `yaml:"principal_ids"`
 	Limits       Limits `yaml:"limits"`
@@ -205,6 +206,29 @@ type Push struct {
 	TLS      *ClientTLS `yaml:"tls"`
 }
 
+// Mail is how people outside learn of events, and how their answers get here.
+type Mail struct {
+	SwitchPost SwitchPost `yaml:"switchpost"`
+	Language   string     `yaml:"language"`
+	PerDay     int        `yaml:"messages_per_day"`
+	// Invitations says what happens to one that arrives: enter or ignore.
+	Invitations string `yaml:"invitations"`
+}
+
+// What happens to invitations that arrive.
+const (
+	Enter  = "enter"
+	Ignore = "ignore"
+)
+
+// SwitchPost sends the mails. Without an endpoint there are none.
+type SwitchPost struct {
+	Endpoint string     `yaml:"endpoint"`
+	Instance string     `yaml:"instance"`
+	TLS      *ClientTLS `yaml:"tls"`
+	Timeout  Duration   `yaml:"timeout"`
+}
+
 // Prefixes returns the networks, which are checked.
 func (p Push) Prefixes() (all []netip.Prefix) {
 	for _, n := range p.Networks {
@@ -248,6 +272,7 @@ func (t *Tenant) defaults() {
 		CalendarName: "Calendar", AddressBookName: "Contacts",
 		Login:     Login{Timeout: Duration(10 * time.Second), Tokens: Tokens{AccountClaim: "username", Cache: Duration(30 * time.Second)}},
 		MailStore: MailStore{Timeout: Duration(20 * time.Second)},
+		Mail:      Mail{Language: "en", PerDay: 1000, Invitations: Enter, SwitchPost: SwitchPost{Timeout: Duration(30 * time.Second)}},
 		Limits: Limits{
 			ItemSize: 1 << 20, FileSize: 25 << 20, Items: 100_000, Storage: 1 << 30, Collections: 250, Participants: 1000, Occurrences: 10_000,
 			SearchPeriod: 1098 * day, Concurrent: 64, ConcurrentPerUser: 8, EventStreams: 10_000, EventStreamsPerUser: 16,

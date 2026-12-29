@@ -18,8 +18,6 @@ import (
 	"github.com/croessner/syncbinder/internal/store"
 )
 
-var errNoMessages = &setError{Type: "noSupportedScheduleMethods", Description: "the server sends no scheduling messages"}
-
 // newUID is a random UUID.
 func newUID() string {
 	b := make([]byte, 16)
@@ -27,15 +25,6 @@ func newUID() string {
 	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
 
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
-}
-
-// addresses reports whether a change of the event concerns anybody else.
-func (s *itemRun) addresses(o groupware.Object) bool {
-	return hasPeople(o, func(p groupware.Object) bool {
-		a := jsobj.Text(p, "calendarAddress")
-
-		return a != "" && !slices.ContainsFunc(s.w.Addresses(), func(own string) bool { return strings.EqualFold(own, a) })
-	})
 }
 
 // hasPeople looks for a participant, also among those of single occurrences.
@@ -131,10 +120,6 @@ func (s *itemRun) finishEvent(k *work, n *store.Item) error {
 	person := func(p groupware.Object) bool { return p["calendarAddress"] != nil }
 	if all := s.w.OwnerAddresses(); n.Data["organizerCalendarAddress"] == nil && len(all) > 0 && hasPeople(n.Data, person) && !hasPeople(old, person) {
 		n.Data["organizerCalendarAddress"] = all[0]
-	}
-
-	if s.messages && n.Data["isDraft"] != true && (s.addresses(n.Data) || s.addresses(old)) {
-		return errNoMessages
 	}
 
 	if s.isOrigin(n.Data) && !jsobj.Equal(n.Data, old) {

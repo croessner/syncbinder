@@ -30,6 +30,12 @@ func (c *Converter) calendar(product string) *contentline.Component {
 // Write converts the events of one UID, or occurrences of them, to an iCalendar
 // object.
 func (c *Converter) Write(events ...Object) (string, error) {
+	return c.WriteMessage("", events...)
+}
+
+// WriteMessage converts events of one UID to an iCalendar object with a method
+// of iTIP, none if it is empty.
+func (c *Converter) WriteMessage(method string, events ...Object) (string, error) {
 	product := ""
 	if len(events) > 0 {
 		product = jsobj.Text(events[0], "prodId")
@@ -40,6 +46,10 @@ func (c *Converter) Write(events ...Object) (string, error) {
 		zones = zoneSet{}
 		comps []*contentline.Component
 	)
+
+	if method != "" {
+		cal.Add("METHOD", strings.ToUpper(method))
+	}
 
 	for _, e := range events {
 		all, err := c.writeSeries(e, zones)

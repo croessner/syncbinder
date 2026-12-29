@@ -172,6 +172,32 @@ tenants:
       # tls:
       #   ca_file: /etc/syncbinder/tls/ca.pem
 
+    # Invitations, changes, cancellations and answers go to other people as
+    # mails. Without this nobody is told, and programs learn that.
+    mail:
+      # The native submission service of SwitchPost (jmap.submit). It knows
+      # this server by the DNS name in its client certificate, and decides
+      # which addresses an account may send from.
+      switchpost:
+        endpoint: mail.example.com:9446
+        # The submission instance that is meant.
+        instance: submission
+        tls:
+          cert_file: /etc/syncbinder/tls/client.pem
+          key_file: /etc/syncbinder/tls/client-key.pem
+          ca_file: /etc/syncbinder/tls/ca.pem
+        # timeout: 30s
+      # The language of the text for people whose mail program knows no
+      # calendar: en or de.
+      language: en
+      # How many of them one account may cause in 24 hours.
+      # messages_per_day: 1000
+      # What happens to an invitation that arrives by mail: enter puts it into
+      # the default calendar, without an answer yet; ignore leaves it to the
+      # person. Changes and cancellations of events that are there, and
+      # answers, are entered either way.
+      # invitations: enter
+
     # The ID of a person in the JMAP objects about sharing: subject, or name
     # for the account name. It has to be the one that the mail store uses if
     # the Director joins both. ShardPost uses the name.

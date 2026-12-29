@@ -129,3 +129,19 @@ func Open(t testing.TB) *store.Store {
 
 	return s
 }
+
+// Exec changes a database behind the back of the program.
+func Exec(t testing.TB, c *pgxpool.Config, sql string) {
+	t.Helper()
+
+	conn, err := pgx.ConnectConfig(t.Context(), c.ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = conn.Close(context.Background()) }()
+
+	if _, err := conn.Exec(t.Context(), sql); err != nil {
+		t.Fatal(err)
+	}
+}

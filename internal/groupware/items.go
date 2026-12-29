@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/croessner/syncbinder/internal/caltime"
+	"github.com/croessner/syncbinder/internal/itip"
 	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jscard"
 	"github.com/croessner/syncbinder/internal/jsobj"
@@ -30,8 +31,15 @@ type Draft struct {
 	Old, New *store.Item
 	// Names are the names that new resources of DAV get, by collection.
 	Names map[string]string
+	// Send says what the program wants of the messages that the change of an
+	// event needs. Without it there are none. With SendAll the change is refused
+	// if somebody cannot get one.
+	Send    *itip.Wish
+	SendAll bool
 	// Err says why the change was refused.
 	Err error
+
+	mails []message
 }
 
 // Leave is the draft that takes an item out of a collection.
@@ -102,9 +110,19 @@ func (b *batch) apply(ctx context.Context, drafts []*Draft) error {
 		return err
 	}
 
+	if slices.ContainsFunc(drafts, func(d *Draft) bool { return d.Send != nil }) {
+		if b.posted, err = w.whole.Posted(ctx, 24*time.Hour); err != nil {
+			return err
+		}
+	}
+
 	for _, d := range drafts {
 		if d.Err == nil {
 			d.Err = b.check(ctx, d)
+		}
+
+		if d.Err == nil {
+			d.Err = b.prepare(d)
 		}
 
 		if d.Err != nil && !isRefusal(d.Err) {
@@ -116,7 +134,11 @@ func (b *batch) apply(ctx context.Context, drafts []*Draft) error {
 		return err
 	}
 
-	return b.write(ctx, drafts)
+	if err := b.write(ctx, drafts); err != nil {
+		return err
+	}
+
+	return b.post(ctx, drafts)
 }
 
 func isRefusal(err error) bool {
@@ -133,6 +155,7 @@ type batch struct {
 	before map[string][]*store.Item // by UID
 	final  map[string][]*store.Item
 	own    map[string]Object // what the user set for themselves, by ID
+	posted int64             // mails of the account in one day
 }
 
 // check completes the new item and checks it by itself.

@@ -273,6 +273,38 @@ CREATE TABLE outgoing (
 	data   jsonb NOT NULL,
 	at     timestamptz NOT NULL DEFAULT now());
 
+-- Mails about events on their way to SwitchPost, and for a while what became of
+-- them. The same change writes the event and its mails. sender is the account
+-- name that sends, calendar the digest of the calendar data, by which a message
+-- that comes back is known. status is the one of iCalendar for the recipient.
+-- content goes when SwitchPost has it.
+CREATE TABLE mails (
+	tenant     text NOT NULL,
+	id         text NOT NULL,
+	account    bigint NOT NULL,
+	sender     text NOT NULL,
+	origin     text NOT NULL, -- the address in the envelope
+	recipient  text NOT NULL,
+	uid        text NOT NULL,
+	method     text NOT NULL,
+	calendar   bytea NOT NULL,
+	content    bytea,
+	created    timestamptz NOT NULL DEFAULT now(),
+	dispatched timestamptz,
+	phase      smallint NOT NULL DEFAULT 0, -- 0 waits, 1 is with SwitchPost, 2 has ended
+	attempts   integer NOT NULL DEFAULT 0,
+	seen       bigint NOT NULL DEFAULT 0, -- the last outcome that SwitchPost told
+	queue_id   text NOT NULL DEFAULT '',
+	status     text NOT NULL DEFAULT '1.0',
+	reply      text NOT NULL DEFAULT '',
+	due        timestamptz NOT NULL DEFAULT now(),
+	lease      timestamptz,
+	PRIMARY KEY (tenant, id),
+	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE);
+CREATE INDEX mails_due ON mails (tenant, due) WHERE phase < 2;
+CREATE INDEX mails_uid ON mails (tenant, account, uid, created);
+CREATE INDEX mails_created ON mails (created);
+
 -- Where programs want to be told of changes while they do not run. login says
 -- with which credentials the program came, vapid with which key it expects to
 -- be told. due is when somebody has to look, rest until when nobody may, and

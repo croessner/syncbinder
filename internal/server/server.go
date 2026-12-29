@@ -260,8 +260,17 @@ func run(ctx context.Context, st *store.Store, c *config.Config, log *slog.Logge
 		}
 	}
 
+	s.service.Mailed = func(tenant string) {
+		for _, f := range s.fronts {
+			if f.Tenant.Name == tenant {
+				f.Mailed()
+			}
+		}
+	}
+
 	for _, f := range s.fronts {
 		g.Go(func() error { return f.JMAP.RunPush(ctx) })
+		g.Go(func() error { return f.SendMails(ctx) })
 	}
 
 	g.Go(func() error { return s.deliver(ctx) })
@@ -324,6 +333,8 @@ func (s *server) gauges() func() {
 		behind  = s.registry.Gauge("syncbinder_time_zones_accounts_behind", "Accounts that do not use the active time zone rules yet.")
 		up      = s.registry.Gauge("syncbinder_database_up", "Whether the database answers.")
 		streams = s.registry.Gauge("syncbinder_event_streams", "Open event streams.", "tenant")
+		mails   = s.registry.Gauge("syncbinder_mails_waiting", "Mails about events that SwitchPost does not have yet.", "tenant")
+		oldest  = s.registry.Gauge("syncbinder_mails_waiting_seconds", "How long the oldest of them waits.", "tenant")
 	)
 
 	return func() {
@@ -347,6 +358,14 @@ func (s *server) gauges() func() {
 		}
 
 		up.Set(1)
+
+		for _, f := range s.fronts {
+			if n, since, err := s.service.Store.MailCounts(ctx, f.Tenant.Name); err == nil {
+				mails.Set(float64(n), f.Tenant.Name)
+				oldest.Set(since.Seconds(), f.Tenant.Name)
+			}
+		}
+
 		behind.Set(float64(n))
 		info.Only(1, strings.ReplaceAll(strings.ToLower(buildinfo.Effective()), "+", "-"), active)
 	}

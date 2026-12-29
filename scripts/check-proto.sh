@@ -4,8 +4,8 @@
 #
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# check-proto guards the copies of the Nauthilus API definitions and the Go
-# code generated from them.
+# check-proto guards the copies of the API definitions of Nauthilus and
+# SwitchPost and the Go code generated from them.
 #   1. Every *.proto and *.pb.go file in the repository is listed in
 #      internal/nauthilus/proto/SHA256SUMS; an unlisted file fails.
 #   2. Every listed file matches its recorded SHA-256, so neither the copy
@@ -25,6 +25,7 @@ cd "$(git rev-parse --show-toplevel)"
 dir=internal/nauthilus/proto
 sums=$dir/SHA256SUMS
 protos=(api/auth/v1/auth.proto api/common/v1/common.proto)
+submission=internal/submission/proto
 module=github.com/croessner/syncbinder/internal
 
 fail() {
@@ -42,6 +43,12 @@ generate() {
 		--go-grpc_opt=Mapi/auth/v1/auth.proto=$module/nauthilus/authv1 \
 		--go-grpc_opt=Mapi/common/v1/common.proto=$module/nauthilus/commonv1 \
 		"${protos[@]}")
+	(cd "$submission" && protoc -I . \
+		--go_out="$out" --go_opt=module=$module \
+		--go_opt=Mswitchpost/submission/v1/submission.proto=$module/submission/submissionv1 \
+		--go-grpc_out="$out" --go-grpc_opt=module=$module \
+		--go-grpc_opt=Mswitchpost/submission/v1/submission.proto=$module/submission/submissionv1 \
+		switchpost/submission/v1/submission.proto)
 }
 
 pinned_generators() {
@@ -84,7 +91,7 @@ if pinned_generators; then
 	tmp="$(mktemp -d)"
 	trap 'rm -rf "$tmp"' EXIT
 	generate "$tmp"
-	for f in "$tmp"/nauthilus/*/*.pb.go; do
+	for f in "$tmp"/nauthilus/*/*.pb.go "$tmp"/submission/*/*.pb.go; do
 		rel=internal/${f#"$tmp"/}
 		cmp -s "$f" "$rel" || fail "$rel differs from freshly generated code"
 	done

@@ -29,6 +29,9 @@ import (
 	"github.com/croessner/syncbinder/internal/jmapserver"
 	"github.com/croessner/syncbinder/internal/login"
 	"github.com/croessner/syncbinder/internal/metrics"
+	"github.com/croessner/syncbinder/internal/post"
+	"github.com/croessner/syncbinder/internal/store"
+	"github.com/croessner/syncbinder/internal/submission"
 	"github.com/croessner/syncbinder/internal/webpush"
 )
 
@@ -44,8 +47,8 @@ const (
 
 // Metrics are the counters of all tenants.
 type Metrics struct {
-	requests, logins, methods, pushes *metrics.Counter
-	seconds                           *metrics.Histogram
+	requests, logins, methods, pushes, mails *metrics.Counter
+	seconds                                  *metrics.Histogram
 }
 
 // NewMetrics registers the counters.
@@ -55,6 +58,7 @@ func NewMetrics(r *metrics.Registry) *Metrics {
 		logins:   r.Counter("syncbinder_logins_total", "Checked logins.", "tenant", "protocol", "way", "cause"),
 		methods:  r.Counter("syncbinder_jmap_methods_total", "Method calls of JMAP.", "tenant", "method", "result"),
 		pushes:   r.Counter("syncbinder_push_messages_total", "Messages to programs that do not run.", "tenant", "result"),
+		mails:    r.Counter("syncbinder_mails_total", "Attempts to hand mails about events to SwitchPost.", "tenant", "result"),
 		seconds: r.Histogram("syncbinder_request_seconds", "Time to answer a request, without event streams.",
 			[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}, "tenant", "protocol"),
 	}
@@ -78,6 +82,8 @@ type Front struct {
 	login    checker
 	mail     *jmapserver.MailStore
 	pushes   *webpush.Client
+	office   *post.Office
+	mailer   *submission.Client
 	dav      map[string]*davserver.Server
 	// asking bounds those whose login is not checked yet, and places the
 	// others.
@@ -92,7 +98,12 @@ func Tenant(c *config.Tenant) *groupware.Tenant {
 	l.ItemBytes, l.FileBytes, l.Items, l.Bytes = int(c.Limits.ItemSize), int(c.Limits.FileSize), int64(c.Limits.Items), int64(c.Limits.Storage)
 	l.Collections, l.Participants, l.Occurrences, l.SearchedDuration = c.Limits.Collections, c.Limits.Participants, c.Limits.Occurrences, c.Limits.SearchPeriod.Std()
 
-	return &groupware.Tenant{Name: c.Name, TimeZone: c.TimeZone, CalendarName: c.CalendarName, AddressBookName: c.AddressBookName, Limits: l, ByName: c.PrincipalIDs == config.PrincipalName}
+	t := &groupware.Tenant{Name: c.Name, TimeZone: c.TimeZone, CalendarName: c.CalendarName, AddressBookName: c.AddressBookName, Limits: l, ByName: c.PrincipalIDs == config.PrincipalName}
+	if c.Mail.SwitchPost.Endpoint != "" {
+		t.Mail = &groupware.Mailing{Language: c.Mail.Language, ProdID: ProdID(), PerDay: int64(c.Mail.PerDay)}
+	}
+
+	return t
 }
 
 // ProdID names the program in the files that it writes.
@@ -135,6 +146,10 @@ func New(s *groupware.Service, t *groupware.Tenant, c *config.Tenant, m *Metrics
 	}
 
 	push, err := f.push(k)
+	if err == nil {
+		err = f.openOffice()
+	}
+
 	if err != nil {
 		f.Close()
 
@@ -181,6 +196,48 @@ func (f *Front) push(k *login.Checker) (*jmapserver.Push, error) {
 	return &jmapserver.Push{Client: f.pushes, Still: k.Still, Count: func(result string) { f.metrics.pushes.Inc(f.Tenant.Name, result) }}, nil
 }
 
+// openOffice prepares the way of the mails, if there is one.
+func (f *Front) openOffice() error {
+	c := f.settings.Mail.SwitchPost
+	if c.Endpoint == "" {
+		return nil
+	}
+
+	t, err := credfile.Client(c.TLS, "")
+	if err != nil {
+		return fmt.Errorf("mail.switchpost.tls: %w", err)
+	}
+
+	f.mailer, err = submission.New(submission.Config{Endpoint: c.Endpoint, TLS: t, Instance: c.Instance, Timeout: c.Timeout.Std()})
+	if err != nil {
+		return fmt.Errorf("mail.switchpost: %w", err)
+	}
+
+	f.office = &post.Office{
+		Store: f.service.Store, Tenant: f.Tenant.Name, Mailer: f.mailer, Timeout: c.Timeout.Std(), Log: f.log,
+		Changed: func(ctx context.Context, m *store.Mail) error { return f.service.Noted(ctx, f.Tenant.Name, m) },
+		Count:   func(result string) { f.metrics.mails.Inc(f.Tenant.Name, result) },
+	}
+
+	return nil
+}
+
+// SendMails sends mails about events until ctx ends.
+func (f *Front) SendMails(ctx context.Context) error {
+	if f.office == nil {
+		return nil
+	}
+
+	return f.office.Run(ctx)
+}
+
+// Mailed says that mails wait.
+func (f *Front) Mailed() {
+	if f.office != nil {
+		f.office.Look()
+	}
+}
+
 // End ends the event streams, which would go on for ever.
 func (f *Front) End() { f.end() }
 
@@ -195,6 +252,10 @@ func (f *Front) Close() {
 
 	if f.pushes != nil {
 		f.pushes.Close()
+	}
+
+	if f.mailer != nil {
+		f.mailer.Close()
 	}
 }
 

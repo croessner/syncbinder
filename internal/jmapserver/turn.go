@@ -326,6 +326,7 @@ var refusals = []struct {
 }{
 	{groupware.ErrNotFound, "notFound"}, {store.ErrNotFound, "notFound"}, {groupware.ErrForbidden, "forbidden"}, {groupware.ErrTooLarge, "tooLarge"},
 	{groupware.ErrOverQuota, "overQuota"}, {groupware.ErrTooMany, "overQuota"}, {jsobj.ErrPatch, "invalidPatch"},
+	{groupware.ErrNoMessage, "noSupportedScheduleMethods"},
 }
 
 // refusal turns an error that concerns one object into a set error, nil if it

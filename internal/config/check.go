@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/croessner/syncbinder/internal/imip"
 )
 
 // The protocols that a login can be good for.
@@ -214,6 +216,7 @@ func (t *Tenant) check(k *checker, at string) {
 	}
 
 	t.Push.check(k, at+"push.")
+	t.Mail.check(k, at+"mail.")
 
 	l := t.Limits
 	k.needed(at+"limits.", "item_size", l.ItemSize, "file_size", l.FileSize, "items", l.Items, "storage", l.Storage, "collections", l.Collections,
@@ -320,6 +323,31 @@ func (t *Tokens) For(protocol string) []string {
 	own := map[string]string{JMAP: t.Resources.JMAP, CalDAV: t.Resources.CalDAV, CardDAV: t.Resources.CardDAV}[protocol]
 
 	return slices.DeleteFunc([]string{t.Resource, own}, func(s string) bool { return s == "" })
+}
+
+func (m Mail) check(k *checker, at string) {
+	k.oneOf(at+"language", m.Language, imip.Languages()...)
+	k.oneOf(at+"invitations", m.Invitations, Enter, Ignore)
+	k.needed(at, "messages_per_day", m.PerDay)
+
+	s := m.SwitchPost
+	if s.Endpoint == "" {
+		if s.Instance != "" || s.TLS != nil {
+			k.wrong(at+"switchpost.endpoint", "is needed")
+		}
+
+		return
+	}
+
+	k.address(at+"switchpost.endpoint", s.Endpoint)
+	k.needed(at+"switchpost.", "instance", s.Instance, "timeout", s.Timeout)
+
+	// SwitchPost knows the service by its certificate only.
+	if s.TLS == nil || s.TLS.CertFile == "" {
+		k.wrong(at+"switchpost.tls.cert_file", "is needed")
+	}
+
+	k.client(at+"switchpost.tls", s.TLS)
 }
 
 func (p Push) check(k *checker, at string) {
