@@ -43,15 +43,14 @@ const (
 	V4 Version = "4.0"
 )
 
-// Converter converts contacts.
+// Converter converts contacts. A file that a card names by its blobId has to be
+// put into the card before.
 type Converter struct {
 	Zones  *caltime.Zones
 	ProdID string
 	// Known reports whether a contact with this UID exists. Members of groups
 	// in version 3.0 leave open whether "urn:uuid:" belongs to the UID.
 	Known func(uid string) bool
-	// File returns a file that a card names by its blobId.
-	File func(id string) (mediaType string, data []byte, err error)
 }
 
 // An item is a property that becomes an object in a collection.

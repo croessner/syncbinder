@@ -1,0 +1,386 @@
+//go:build pgtest
+
+package store_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/croessner/syncbinder/internal/caltime"
+	"github.com/croessner/syncbinder/internal/store"
+	"github.com/croessner/syncbinder/internal/storetest"
+)
+
+func account(t *testing.T, s *store.Store, tenant, subject string) *store.Account {
+	t.Helper()
+
+	a, fresh, err := s.Login(t.Context(), tenant, subject, "name of "+subject)
+	if err != nil || !fresh {
+		t.Fatalf("%v, new %v", err, fresh)
+	}
+
+	return a
+}
+
+func change(t *testing.T, s *store.Store, a *store.Account, f func(context.Context, *store.Change) error) {
+	t.Helper()
+
+	if err := s.Change(t.Context(), a.Tenant, a.ID, func(c *store.Change) error { return f(t.Context(), c) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func view(t *testing.T, s *store.Store, a *store.Account, f func(context.Context, *store.View) error) {
+	t.Helper()
+
+	if err := s.View(t.Context(), a.Tenant, a.ID, func(v *store.View) error { return f(t.Context(), v) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigrate(t *testing.T) {
+	c := storetest.Config(t, true)
+
+	s, err := store.Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if err := s.Ping(t.Context()); !errors.Is(err, store.ErrSchema) {
+		t.Errorf("an empty database: %v", err)
+	}
+
+	// Several instances may start at once.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if _, err := s.Migrate(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if err := s.Ping(t.Context()); err != nil {
+		t.Error(err)
+	}
+
+	if _, _, err := s.Login(t.Context(), "a", "b", "c"); err == nil {
+		t.Error("an account without zone rules")
+	}
+}
+
+func TestLogin(t *testing.T) {
+	s := storetest.Open(t)
+	a := account(t, s, "one", "x")
+
+	if b := account(t, s, "two", "x"); b.ID == a.ID {
+		t.Error("two tenants share an account")
+	}
+
+	b, fresh, err := s.Login(t.Context(), "one", "x", "new name")
+	if err != nil || b.ID != a.ID || b.Name != "new name" || !fresh {
+		t.Errorf("%+v, %v, %v", b, fresh, err)
+	}
+
+	if err := s.View(t.Context(), "two", a.ID, func(*store.View) error { return nil }); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("another tenant's account: %v", err)
+	}
+}
+
+func TestChanges(t *testing.T) {
+	s := storetest.Open(t)
+	a := account(t, s, "t", "x")
+
+	var (
+		book, second *store.Collection
+		items        []*store.Item
+	)
+
+	change(t, s, a, func(ctx context.Context, c *store.Change) error {
+		book = &store.Collection{Kind: store.AddressBook, Name: "a", Data: store.Object{"name": "A"}}
+		second = &store.Collection{Kind: store.AddressBook, Name: "b", Data: store.Object{}}
+
+		if err := errors.Join(c.AddCollection(ctx, book), c.AddCollection(ctx, second)); err != nil {
+			return err
+		}
+
+		for i := range 5 {
+			n := &store.Item{Kind: store.Contact, UID: fmt.Sprint(i), Data: store.Object{"uid": fmt.Sprint(i)}, In: []string{book.ID}}
+			if err := errors.Join(c.PutItem(ctx, n), c.PutEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: n.UID + ".vcf", UID: n.UID})); err != nil {
+				return err
+			}
+
+			items = append(items, n)
+		}
+
+		return nil
+	})
+
+	var state, token int64
+
+	view(t, s, a, func(ctx context.Context, v *store.View) error {
+		all, err := v.Since(ctx, store.Contact, 0, 0)
+		if err != nil || len(all.Created) != 5 || all.More {
+			t.Errorf("%+v, %v", all, err)
+		}
+
+		state = all.To
+
+		c, err := v.CollectionNamed(ctx, store.AddressBook, "a")
+		if err != nil {
+			return err
+		}
+
+		found, to, more, err := v.EntriesSince(ctx, c, 0, 10)
+		if err != nil || len(found) != 5 || more {
+			t.Errorf("%v, %v, %v", found, more, err)
+		}
+
+		token = to
+
+		return nil
+	})
+
+	change(t, s, a, func(ctx context.Context, c *store.Change) error {
+		items[1].Data["x"] = 1.0
+		items[2].In = []string{second.ID}
+
+		return errors.Join(
+			c.PutItem(ctx, items[1]), c.PutEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: "1.vcf", UID: "1"}),
+			c.PutItem(ctx, items[2]), c.DeleteEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: "2.vcf"}),
+			c.DeleteItem(ctx, items[3]), c.DeleteEntry(ctx, store.Contact, &store.Entry{Collection: book.ID, Name: "3.vcf"}),
+		)
+	})
+
+	view(t, s, a, func(ctx context.Context, v *store.View) error {
+		// Page by page the same as at once.
+		var created, updated, destroyed []string
+
+		for at, more := state, true; more; {
+			r, err := v.Since(ctx, store.Contact, at, 1)
+			if err != nil {
+				return err
+			}
+
+			created, updated, destroyed = append(created, r.Created...), append(updated, r.Updated...), append(destroyed, r.Destroyed...)
+			at, more = r.To, r.More
+
+			if !more && at != v.State(store.Contact) {
+				t.Errorf("ends at %d, state %d", at, v.State(store.Contact))
+			}
+		}
+
+		if len(created) != 0 || !slices.Equal(updated, []string{items[1].ID, items[2].ID}) || !slices.Equal(destroyed, []string{items[3].ID}) {
+			t.Errorf("%v, %v, %v", created, updated, destroyed)
+		}
+
+		c, _ := v.CollectionNamed(ctx, store.AddressBook, "a")
+
+		found, _, _, err := v.EntriesSince(ctx, c, token, 10)
+		if err != nil || len(found) != 3 || found[0].Name != "1.vcf" || found[0].Gone || !found[1].Gone || !found[2].Gone {
+			t.Errorf("%v, %v", found, err)
+		}
+
+		if in, err := v.ItemsIn(ctx, store.Contact, store.Range{Collections: []string{second.ID}}); err != nil || len(in) != 1 || in[0].ID != items[2].ID {
+			t.Errorf("%v, %v", in, err)
+		}
+
+		if _, err := v.Since(ctx, store.Contact, v.Seq+1, 0); !errors.Is(err, store.ErrTooOld) {
+			t.Errorf("a state of the future: %v", err)
+		}
+
+		return nil
+	})
+
+	// An error keeps nothing.
+	before := errors.New("stop")
+	if err := s.Change(t.Context(), a.Tenant, a.ID, func(c *store.Change) error {
+		return errors.Join(c.DeleteItem(t.Context(), items[0]), before)
+	}); !errors.Is(err, before) {
+		t.Error(err)
+	}
+
+	// Without the traces nobody can follow from there.
+	if _, traces, err := s.Clean(t.Context(), time.Hour, 0); err != nil || traces != 1 {
+		t.Errorf("%d, %v", traces, err)
+	}
+
+	view(t, s, a, func(ctx context.Context, v *store.View) error {
+		if _, err := v.Since(ctx, store.Contact, state, 0); !errors.Is(err, store.ErrTooOld) {
+			t.Error(err)
+		}
+
+		for _, k := range []store.Kind{store.Contact, store.Event} {
+			if r, err := v.Since(ctx, k, v.State(k), 0); err != nil || r.To != v.State(k) {
+				t.Errorf("%v, %v", r, err)
+			}
+		}
+
+		if got, err := v.ItemsWith(ctx, store.Contact, "0", "1"); err != nil || len(got) != 2 {
+			t.Errorf("%v, %v", got, err)
+		}
+
+		return nil
+	})
+}
+
+// TestOrder: whoever follows the changes while others write misses none.
+func TestOrder(t *testing.T) {
+	s := storetest.Open(t)
+	a := account(t, s, "t", "x")
+
+	change(t, s, a, func(ctx context.Context, c *store.Change) error {
+		return c.AddCollection(ctx, &store.Collection{Kind: store.Calendar, Name: "a", Data: store.Object{}})
+	})
+
+	const writers, each = 4, 25
+
+	var wg sync.WaitGroup
+	for w := range writers {
+		wg.Go(func() {
+			for i := range each {
+				if err := s.Change(t.Context(), a.Tenant, a.ID, func(c *store.Change) error {
+					return c.PutItem(t.Context(), &store.Item{Kind: store.Event, UID: fmt.Sprintf("%d-%d", w, i), Data: store.Object{}, In: nil})
+				}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+
+	seen, state := map[string]bool{}, int64(0)
+
+	for end := time.Now().Add(30 * time.Second); len(seen) < writers*each && time.Now().Before(end); {
+		view(t, s, a, func(ctx context.Context, v *store.View) error {
+			r, err := v.Since(ctx, store.Event, state, 7)
+			if err != nil {
+				return err
+			}
+
+			state = r.To
+			for _, id := range r.Created {
+				if seen[id] {
+					t.Errorf("%s twice", id)
+				}
+
+				seen[id] = true
+			}
+
+			return nil
+		})
+	}
+
+	wg.Wait()
+
+	if len(seen) != writers*each {
+		t.Errorf("%d seen", len(seen))
+	}
+}
+
+func TestFiles(t *testing.T) {
+	s := storetest.Open(t)
+	a, b := account(t, s, "t", "x"), account(t, s, "t", "y")
+	f := &store.File{Type: "image/png", Data: []byte("png")}
+
+	if err := errors.Join(s.AddFile(t.Context(), a, f), s.AddFile(t.Context(), a, f), s.AddFile(t.Context(), a, &store.File{Data: []byte{}})); err != nil {
+		t.Fatal(err)
+	}
+
+	change(t, s, a, func(ctx context.Context, c *store.Change) error {
+		n := &store.Item{Kind: store.Contact, UID: "u", Data: store.Object{}}
+
+		return errors.Join(c.PutItem(ctx, n), c.UseFiles(ctx, n.ID, []string{f.ID, f.ID}))
+	})
+
+	view(t, s, b, func(ctx context.Context, v *store.View) error {
+		if _, err := v.File(ctx, f.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("a file of another account: %v", err)
+		}
+
+		return nil
+	})
+
+	if files, _, err := s.Clean(t.Context(), 0, time.Hour); err != nil || files != 1 {
+		t.Errorf("%d, %v", files, err)
+	}
+
+	view(t, s, a, func(ctx context.Context, v *store.View) error {
+		if got, err := v.File(ctx, f.ID); err != nil || string(got.Data) != "png" || !got.Used {
+			t.Errorf("%v, %v", got, err)
+		}
+
+		if k, err := v.FileKinds(ctx, f.ID); err != nil || !slices.Equal(k, []store.Kind{store.Contact}) {
+			t.Errorf("%v, %v", k, err)
+		}
+
+		if m, err := v.Missing(ctx, []string{f.ID, "x"}); err != nil || !slices.Equal(m, []string{"x"}) {
+			t.Errorf("%v, %v", m, err)
+		}
+
+		if u, err := v.Usage(ctx); err != nil || u.Items != 1 || u.Files != 1 || u.FileBytes != 3 {
+			t.Errorf("%+v, %v", u, err)
+		}
+
+		return nil
+	})
+
+	if err := s.DeleteAccount(t.Context(), a); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestZones(t *testing.T) {
+	s := storetest.Open(t)
+	a := account(t, s, "t", "x")
+
+	z, err := s.Zones(t.Context(), a.Zones)
+	if err != nil || z.Version != caltime.ShippedVersion {
+		t.Fatal(z, err)
+	}
+
+	z.Version = "2099a"
+	if err := errors.Join(s.AddZones(t.Context(), z), s.ActivateZones(t.Context(), "2099a")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.ActivateZones(t.Context(), "x"); !errors.Is(err, store.ErrNotFound) {
+		t.Error(err)
+	}
+
+	active, known, behind, err := s.ZoneVersions(t.Context())
+	if err != nil || active != "2099a" || len(known) != 2 || behind != 1 {
+		t.Errorf("%s, %v, %d, %v", active, known, behind, err)
+	}
+
+	if list, err := s.Behind(t.Context(), 5); err != nil || len(list) != 1 {
+		t.Errorf("%v, %v", list, err)
+	}
+}
+
+// TestErrors: an error of the database says nothing about the data.
+func TestErrors(t *testing.T) {
+	s := storetest.Open(t)
+	a := account(t, s, "t", "x")
+
+	err := s.Change(t.Context(), a.Tenant, a.ID, func(c *store.Change) error {
+		for range 2 {
+			if err := c.PutItem(t.Context(), &store.Item{Kind: store.Event, UID: "secret", Data: store.Object{}}); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+	if !errors.Is(err, store.ErrDatabase) || strings.Contains(err.Error(), "secret") {
+		t.Error(err)
+	}
+}

@@ -1,0 +1,269 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Package store keeps calendars, address books and what lies in them in
+// PostgreSQL. Every change of an account happens in one transaction that holds
+// the lock on the account. So the numbers of its changes become visible in
+// ascending order, and a client that follows them misses nothing.
+//
+// The package knows neither the rules of the objects nor who may do what; that
+// is the business of the package groupware.
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/croessner/syncbinder/internal/jsobj"
+)
+
+// Object is a JSON object.
+type Object = jsobj.Object
+
+// Errors of the package. An error of the database itself never carries data.
+var (
+	ErrNotFound = errors.New("not found")
+	ErrDatabase = errors.New("database")
+	// ErrTooOld is a number of a change whose successors are not known any more.
+	ErrTooOld = errors.New("the changes since then are not known")
+)
+
+// Kind is a kind of object that clients follow the changes of.
+type Kind int16
+
+// The kinds. Their numbers are in the database.
+const (
+	Calendar Kind = iota + 1
+	Event
+	AddressBook
+	Contact
+)
+
+// Of is the kind of the objects in a collection of this kind.
+func (k Kind) Of() Kind { return k + 1 }
+
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// Store is the database.
+type Store struct{ pool *pgxpool.Pool }
+
+// Open prepares the connections. It does not connect yet.
+func Open(ctx context.Context, c *pgxpool.Config) (*Store, error) {
+	pool, err := pgxpool.NewWithConfig(ctx, c)
+	if err != nil {
+		return nil, wrap(err)
+	}
+
+	return &Store{pool: pool}, nil
+}
+
+// Close closes all connections.
+func (s *Store) Close() { s.pool.Close() }
+
+// Pool returns the state of the connections.
+func (s *Store) Pool() *pgxpool.Stat { return s.pool.Stat() }
+
+// Ping reports whether the database answers and has the right schema.
+func (s *Store) Ping(ctx context.Context) error {
+	v, err := s.Version(ctx)
+	if err == nil && v != SchemaVersion {
+		err = fmt.Errorf("%w: %d, this program needs %d", ErrSchema, v, SchemaVersion)
+	}
+
+	return err
+}
+
+// wrap hides what the database says about the data.
+func wrap(err error) error {
+	var pg *pgconn.PgError
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrNotFound
+	case errors.As(err, &pg):
+		return fmt.Errorf("%w: error %s, constraint %q", ErrDatabase, pg.Code, pg.ConstraintName)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%w: %w", ErrDatabase, err)
+	case pgconn.Timeout(err):
+		return fmt.Errorf("%w: timeout", ErrDatabase)
+	}
+
+	var connect *pgconn.ConnectError
+	if errors.As(err, &connect) {
+		return fmt.Errorf("%w: no connection", ErrDatabase)
+	}
+
+	return err
+}
+
+// Account is a person with the calendars and address books that belong to
+// them.
+type Account struct {
+	Tenant, Subject, Name string
+	ID                    int64
+	Seq, Floor            int64
+	States                []int64
+	Zones                 string // the version of the time zone rules
+	TimeZone              string // the person's own, if known
+	Created, Seen         time.Time
+}
+
+// State is the number of the last change of a kind, or a later one if the traces
+// up to there are gone.
+func (a *Account) State(k Kind) int64 { return max(a.States[k-1], a.Floor) }
+
+const accountColumns = `tenant, id, subject, name, seq, floor, states, zones, time_zone, created, seen`
+
+func scanAccount(row pgx.CollectableRow) (*Account, error) {
+	a := &Account{}
+
+	return a, row.Scan(&a.Tenant, &a.ID, &a.Subject, &a.Name, &a.Seq, &a.Floor, &a.States, &a.Zones, &a.TimeZone, &a.Created, &a.Seen)
+}
+
+func one[T any](ctx context.Context, q querier, scan pgx.RowToFunc[T], sql string, args ...any) (T, error) {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		var zero T
+
+		return zero, wrap(err)
+	}
+
+	v, err := pgx.CollectExactlyOneRow(rows, scan)
+
+	return v, wrap(err)
+}
+
+func all[T any](ctx context.Context, q querier, scan pgx.RowToFunc[T], sql string, args ...any) ([]T, error) {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, wrap(err)
+	}
+
+	v, err := pgx.CollectRows(rows, scan)
+
+	return v, wrap(err)
+}
+
+// Login returns the account of a person, and creates it at the first login.
+// fresh reports the latter.
+func (s *Store) Login(ctx context.Context, tenant, subject, name string) (a *Account, fresh bool, err error) {
+	a, err = one(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND subject = $2`, tenant, subject)
+
+	switch {
+	case errors.Is(err, ErrNotFound):
+	case err != nil:
+		return nil, false, err
+	case a.Name == name && time.Since(a.Seen) < 24*time.Hour:
+		return a, false, nil
+	}
+
+	// With several logins at once, one of them creates the account.
+	a, err = one(ctx, s.pool, scanAccount, `INSERT INTO accounts (tenant, subject, name, zones) SELECT $1, $2, $3, version FROM zone_active
+		ON CONFLICT (tenant, subject) DO UPDATE SET name = excluded.name, seen = now() RETURNING `+accountColumns, tenant, subject, name)
+	if errors.Is(err, ErrNotFound) {
+		return nil, false, fmt.Errorf("%w: no version of the time zone rules is active", ErrDatabase)
+	}
+
+	return a, err == nil && a.Seq == 0, err
+}
+
+// Accounts returns the accounts of a tenant after the given subject.
+func (s *Store) Accounts(ctx context.Context, tenant, after string, limit int) ([]*Account, error) {
+	return all(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND subject > $2 ORDER BY subject LIMIT $3`, tenant, after, limit)
+}
+
+// Find returns the account with a subject.
+func (s *Store) Find(ctx context.Context, tenant, subject string) (*Account, error) {
+	return one(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND subject = $2`, tenant, subject)
+}
+
+// DeleteAccount deletes an account with everything in it.
+func (s *Store) DeleteAccount(ctx context.Context, a *Account) error {
+	return wrap(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Memberships hold their collection, so they go first.
+		for _, table := range []string{"memberships", "file_uses"} {
+			if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE tenant = $1 AND account = $2`, a.Tenant, a.ID); err != nil {
+				return err
+			}
+		}
+
+		_, err := tx.Exec(ctx, `DELETE FROM accounts WHERE tenant = $1 AND id = $2`, a.Tenant, a.ID)
+
+		return err
+	}))
+}
+
+// Channel is the channel on which instances tell each other about changes.
+const Channel = "syncbinder"
+
+// View reads an account. Everything it returns belongs to one moment.
+type View struct {
+	*Account
+
+	q querier
+}
+
+// View calls f with an account as it is now.
+func (s *Store) View(ctx context.Context, tenant string, id int64, f func(*View) error) error {
+	return wrap(pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		a, err := one(ctx, tx, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND id = $2`, tenant, id)
+		if err != nil {
+			return err
+		}
+
+		return f(&View{a, tx})
+	}))
+}
+
+// Change is a transaction that changes an account.
+type Change struct {
+	View
+
+	before int64
+}
+
+// Change calls f with the locked account and keeps the changes unless f
+// returns an error.
+func (s *Store) Change(ctx context.Context, tenant string, id int64, f func(*Change) error) error {
+	return wrap(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		a, err := one(ctx, tx, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND id = $2 FOR UPDATE`, tenant, id)
+		if err != nil {
+			return err
+		}
+
+		c := &Change{View{a, tx}, a.Seq}
+		if err := f(c); err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(ctx, `UPDATE accounts SET seq = $3, states = $4, zones = $5, time_zone = $6 WHERE tenant = $1 AND id = $2`,
+			tenant, id, a.Seq, a.States, a.Zones, a.TimeZone); err != nil || a.Seq == c.before {
+			return err
+		}
+
+		_, err = tx.Exec(ctx, `SELECT pg_notify($1, $2)`, Channel, fmt.Sprint(id))
+
+		return err
+	}))
+}
+
+// next is the number of a new change of a kind.
+func (c *Change) next(k Kind) int64 {
+	c.Seq++
+	c.States[k-1] = c.Seq
+
+	return c.Seq
+}

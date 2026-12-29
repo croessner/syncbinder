@@ -2,7 +2,8 @@
 # The tests with build tag pgtest against an isolated PostgreSQL: a throwaway volume, no network in
 # either container, no TCP listener, trust only on the Unix socket inside
 # the volume. Only synthetic data is written. The containers and the
-# volume are removed on exit.
+# volume are removed on exit. The volume syncbinder-pgtest-cache keeps the
+# compiled packages for the next run.
 #
 # The tests run in a Debian Go image with a C toolchain, so the race
 # detector covers them.
@@ -26,8 +27,9 @@ trap 'exit 1' INT TERM
 
 "$DOCKER" volume create "$name" >/dev/null
 # The server's user is uid 70; the data and socket directories are its own.
-"$DOCKER" run --rm --network none -v "$name":/v "$PG_HELPER_IMAGE" \
-	sh -euc 'mkdir -p /v/data /v/sock; chown 70:70 /v/data /v/sock; chmod 0700 /v/data /v/sock'
+"$DOCKER" run --rm --network none -v "$name":/v \
+	-v syncbinder-pgtest-cache:/cache "$PG_HELPER_IMAGE" \
+	sh -euc 'mkdir -p /v/data /v/sock; chown 70:70 /v/data /v/sock /cache; chmod 0700 /v/data /v/sock'
 
 echo "pgtest: postgresql (no network, socket only)"
 "$DOCKER" run -d --name "$name" --network none --platform "$PLATFORM" -v "$name":/v \
@@ -54,8 +56,8 @@ done
 
 echo "pgtest: tests ($PLATFORM, no network, uid 70, race detector)"
 "$DOCKER" run --rm --network none --platform "$PLATFORM" --user 70:70 \
-	-v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/gomod:ro -v "$name":/v \
+	-v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/gomod:ro -v "$name":/v -v syncbinder-pgtest-cache:/cache \
 	-e GOMODCACHE=/gomod -e GOPROXY=off -e GOFLAGS="-mod=readonly -buildvcs=false" \
-	-e GOCACHE=/tmp/gocache -e HOME=/tmp -e GOTOOLCHAIN=local -e CGO_ENABLED=1 \
+	-e GOCACHE=/cache -e HOME=/tmp -e GOTOOLCHAIN=local -e CGO_ENABLED=1 \
 	-e SYNCBINDER_PG_SOCKET=/v/sock -e SYNCBINDER_PG_USER=sb_test -e PGTEST_RUN="${PGTEST_RUN:-.}" \
 	-w /src "$PG_GO_IMAGE" sh -c 'exec go test -race -tags pgtest -count=1 -run "$PGTEST_RUN" ./...'

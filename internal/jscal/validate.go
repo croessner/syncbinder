@@ -96,12 +96,19 @@ var (
 	}}
 
 	link = &jsschema.Schema{Name: "Link", Properties: map[string]jsschema.Property{
-		"href":        {Check: jsschema.URI, Required: true},
+		"href":        {Check: jsschema.URI},
+		"blobId":      {Check: jsschema.Filled}, // JMAP for Calendars, section 5.3
 		"contentType": {Check: jsschema.Filled},
 		"size":        {Check: jsschema.Unsigned},
 		"rel":         {Check: jsschema.Filled, Standard: "enclosure"},
 		"display":     {Check: jsschema.Set(jsschema.Filled), Needs: "rel"},
 		"title":       {Check: jsschema.Text},
+	}, Together: func(o Object, at string) error {
+		if o["href"] == nil && o["blobId"] == nil {
+			return jsschema.Wrong(jsschema.Under(at, "href"), "missing")
+		}
+
+		return nil
 	}}
 
 	links = jsschema.Property{Check: jsschema.MapOf(jsschema.IsID, link.Check)}
@@ -259,6 +266,11 @@ func overrides(v any, at string, _ *caltime.Zones) error {
 	}
 
 	return nil
+}
+
+// CheckAlerts checks a map of alerts.
+func CheckAlerts(v any, at string, z *caltime.Zones) error {
+	return jsschema.MapOf(jsschema.IsID, alert.Check)(v, at, z)
 }
 
 // Validate checks an event with everything in it, and each occurrence that

@@ -22,13 +22,7 @@ func converter(t testing.TB) *Converter {
 
 	known := func(uid string) bool { return strings.HasPrefix(uid, "urn:uuid:03") }
 
-	return &Converter{Zones: z, Known: known, ProdID: "-//Test//Test//EN", File: func(id string) (string, []byte, error) {
-		if id != "blob" {
-			return "", nil, errors.New("not found")
-		}
-
-		return "image/png", []byte("png"), nil
-	}}
+	return &Converter{Zones: z, Known: known, ProdID: "-//Test//Test//EN"}
 }
 
 func vcard(version, lines string) string {
@@ -241,12 +235,7 @@ func TestRoundTrip(t *testing.T) {
 		}
 
 		for _, v := range []Version{V3, V4} {
-			text, err := c.Write(from, v)
-			if err != nil {
-				t.Errorf("%s: %v", name, err)
-
-				continue
-			}
+			text := c.Write(from, v)
 
 			got, _, err := c.Read(text)
 			if err != nil {
@@ -278,7 +267,7 @@ func TestRoundTrip(t *testing.T) {
 func TestWrite(t *testing.T) {
 	c := converter(t)
 	card := parse(t, `"@type":"Card","version":"1.0","uid":"1","name":{"components":[{"kind":"given","value":"Max"},{"kind":"surname","value":"Muster"},{"kind":"title","value":"Dr."}]},
-		"phones":{"a":{"number":"tel:+49-123","label":"Boot"}},"media":{"p":{"kind":"photo","blobId":"blob","mediaType":"image/png"}},
+		"phones":{"a":{"number":"tel:+49-123","label":"Boot"}},"media":{"p":{"kind":"photo","uri":"data:image/png;base64,cG5n"}},
 		"links":{"l":{"uri":"https://example.org/","label":"HomePage"}},"anniversaries":{"w":{"kind":"wedding","date":{"year":2001,"month":2,"day":3}}},
 		"addresses":{"a":{"full":"Weg 1\nOrt"},"b":{"countryCode":"DE","components":[{"kind":"number","value":"5"},{"kind":"name","value":"Weg"},{"kind":"floor","value":"2"}]}},
 		"members":{"urn:uuid:X":true,"Y":true},"kind":"group"`)
@@ -295,10 +284,7 @@ func TestWrite(t *testing.T) {
 			"ADR;LABEL=\"Weg 1^nOrt\";PROP-ID=a:;;;;;;;;;;;;;;;;;", "ADR;CC=DE;PROP-ID=b:;2;5 Weg;;;;;;;2;5;Weg;;;;;;", "ANNIVERSARY;PROP-ID=w:20010203", "MEMBER:Y",
 		},
 	} {
-		text, err := c.Write(card, v)
-		if err != nil {
-			t.Fatal(err)
-		}
+		text := c.Write(card, v)
 
 		lines := strings.Split(strings.ReplaceAll(text, "\r\n ", ""), "\r\n")
 		for _, line := range want {
@@ -306,12 +292,6 @@ func TestWrite(t *testing.T) {
 				t.Errorf("%s: %s is missing in\n%s", v, line, text)
 			}
 		}
-	}
-
-	card["media"] = Object{"p": Object{"kind": "photo", "blobId": "other"}}
-
-	if _, err := c.Write(card, V4); err == nil {
-		t.Error("a missing file was ignored")
 	}
 }
 
@@ -358,11 +338,7 @@ func FuzzRead(f *testing.F) {
 		}
 
 		for _, v := range []Version{V3, V4} {
-			text, err := c.Write(got, v)
-			if err != nil {
-				t.Fatal(err)
-			}
-
+			text := c.Write(got, v)
 			if _, _, err := c.Read(text); err != nil {
 				t.Fatalf("%v\n%s", err, text)
 			}

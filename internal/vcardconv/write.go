@@ -6,7 +6,6 @@ package vcardconv
 
 import (
 	"cmp"
-	"encoding/base64"
 	"fmt"
 	"slices"
 	"strconv"
@@ -28,7 +27,7 @@ type writer struct {
 }
 
 // Write converts a card to a vCard of the given version.
-func (c *Converter) Write(card Object, v Version) (string, error) {
+func (c *Converter) Write(card Object, v Version) string {
 	w := &writer{Converter: c, v: v, card: card, out: &contentline.Component{Name: "VCARD"}, groups: map[string]bool{}}
 	kept, _ := card["vCardProps"].([]any)
 
@@ -38,9 +37,7 @@ func (c *Converter) Write(card Object, v Version) (string, error) {
 	w.organizations()
 
 	for _, collection := range order {
-		if err := w.collection(collection); err != nil {
-			return "", err
-		}
+		w.collection(collection)
 	}
 
 	w.addresses()
@@ -55,7 +52,7 @@ func (c *Converter) Write(card Object, v Version) (string, error) {
 
 	w.extend()
 
-	return w.out.String(), nil
+	return w.out.String()
 }
 
 // decided are the properties that are never taken from what is preserved.
@@ -466,7 +463,7 @@ func (w *writer) orgGroup(key string, o Object) string {
 	return g
 }
 
-func (w *writer) collection(collection string) error {
+func (w *writer) collection(collection string) {
 	all := jsobj.Get(w.card, jsobj.Path(collection)...)
 
 	for _, key := range jsobj.Keys(all) {
@@ -477,12 +474,8 @@ func (w *writer) collection(collection string) error {
 			continue // JSPROP carries it
 		}
 
-		if err := w.item(name, key, o); err != nil {
-			return err
-		}
+		w.item(name, key, o)
 	}
-
-	return nil
 }
 
 // nameOf is the property that an object becomes.
@@ -509,7 +502,7 @@ func nameOf(collection string, o Object) string {
 	return ""
 }
 
-func (w *writer) item(name, key string, o Object) error {
+func (w *writer) item(name, key string, o Object) {
 	i := items[name]
 	v := jsobj.Text(o, i.value)
 	p := contentline.Property{Name: name, Value: contentline.Escape(v)}
@@ -552,15 +545,10 @@ func (w *writer) item(name, key string, o Object) error {
 	}
 
 	if i.media {
-		var err error
-		if p, types, err = w.binary(p, o, types); err != nil {
-			return err
-		}
+		p, types = w.binary(p, o, types)
 	}
 
 	w.property(p, key, o, types)
-
-	return nil
 }
 
 // number writes a phone number. Programs for version 3.0 expect no URI.
@@ -627,22 +615,8 @@ func (w *writer) service(p contentline.Property, o Object, types []string) (cont
 }
 
 // binary writes a file. Version 3.0 has its data in the text.
-func (w *writer) binary(p contentline.Property, o Object, types []string) (contentline.Property, []string, error) {
+func (w *writer) binary(p contentline.Property, o Object, types []string) (contentline.Property, []string) {
 	kind := jsobj.Text(o, "mediaType")
-
-	if id := jsobj.Text(o, "blobId"); id != "" && p.Value == "" {
-		if w.File == nil {
-			return p, types, fmt.Errorf("file %s: not available", id)
-		}
-
-		stored, data, err := w.File(id)
-		if err != nil {
-			return p, types, fmt.Errorf("file %s: %w", id, err)
-		}
-
-		kind = cmp.Or(kind, stored)
-		p.Value = "data:" + kind + ";base64," + base64.StdEncoding.EncodeToString(data)
-	}
 
 	head, data, ok := strings.Cut(p.Value, ";base64,")
 	if ok = ok && strings.HasPrefix(head, "data:"); !ok {
@@ -650,7 +624,7 @@ func (w *writer) binary(p contentline.Property, o Object, types []string) (conte
 			p = p.With("VALUE", "uri")
 		}
 
-		return with(p, "MEDIATYPE", kind), types, nil
+		return with(p, "MEDIATYPE", kind), types
 	}
 
 	if w.v == V4 {
@@ -658,7 +632,7 @@ func (w *writer) binary(p contentline.Property, o Object, types []string) (conte
 			p = with(p, "MEDIATYPE", kind)
 		}
 
-		return p, types, nil
+		return p, types
 	}
 
 	p.Value = data
@@ -677,7 +651,7 @@ func (w *writer) binary(p contentline.Property, o Object, types []string) (conte
 		types = append([]string{name}, types...)
 	}
 
-	return p, types, nil
+	return p, types
 }
 
 func (w *writer) addresses() {
@@ -855,13 +829,6 @@ func (w *writer) extend() {
 	// Version 3.0 leaves open how the UID of a member begins.
 	if w.v == V3 {
 		delete(want, "members")
-	}
-
-	// A file is in the text itself.
-	for _, key := range jsobj.Keys(want["media"]) {
-		if o := jsobj.Inner(want["media"], key); jsobj.Inner(got["media"], key) != nil {
-			delete(o, "blobId")
-		}
 	}
 
 	jcal.WriteExtensions(w.out, want, got, "vCard")

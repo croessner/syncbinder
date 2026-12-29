@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -77,6 +78,66 @@ func FromDirectory(path string) (*Zones, error) {
 	}
 
 	return read(root.FS(), version)
+}
+
+// Pack returns the rules in the form that Unpack reads.
+func (z *Zones) Pack() ([]byte, error) {
+	var b bytes.Buffer
+
+	w := zip.NewWriter(&b)
+
+	for _, name := range slices.Sorted(maps.Keys(z.data)) {
+		f, err := w.Create(name)
+		if err != nil {
+			return nil, err
+		}
+
+		if _, err := f.Write(z.data[name]); err != nil {
+			return nil, err
+		}
+	}
+
+	err := w.Close()
+
+	return b.Bytes(), err
+}
+
+// Unpack returns the zones of a version that Pack wrote.
+func Unpack(version string, data []byte) (*Zones, error) {
+	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("time zones %s: %w", version, err)
+	}
+
+	return read(r, version)
+}
+
+// Replace gives a zone the rules of another one, for tests.
+func (z *Zones) Replace(name, by string) {
+	z.data[name] = z.data[by]
+
+	z.mu.Lock()
+	defer z.mu.Unlock()
+
+	delete(z.loaded, name)
+}
+
+// Differ reports whether a zone has other rules in the two versions, at any
+// time that events can lie in. A zone that only one of them has differs.
+func Differ(name string, a, b *Zones) bool {
+	if bytes.Equal(a.data[name], b.data[name]) {
+		return a.data[name] == nil
+	}
+
+	loc, ok := a.Get(name)
+	if !ok {
+		return true
+	}
+
+	from, to := Min.In(time.UTC), Max.In(time.UTC)
+	offset, changes := Rules(loc, from, to)
+
+	return !b.Same(name, offset, changes, from, to)
 }
 
 // maxZoneBytes bounds one file; the largest one has less than 4 KiB.

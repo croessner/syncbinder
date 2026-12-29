@@ -10,6 +10,7 @@ package jsobj
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -258,3 +259,6 @@ func Set(values []string) Object {
 
 	return o
 }
+
+// SortedKeys returns the keys of any map in order.
+func SortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

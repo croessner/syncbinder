@@ -1,0 +1,271 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Package groupware holds the rules for calendars, address books and what lies
+// in them. JMAP, CalDAV and CardDAV read and write through it, so that every
+// rule and every right counts for all of them.
+package groupware
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/croessner/syncbinder/internal/caltime"
+	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/store"
+)
+
+// Object is a JSON object.
+type Object = jsobj.Object
+
+// The kinds of refusals.
+var (
+	ErrInvalid     = errors.New("not valid")
+	ErrExists      = errors.New("exists already")
+	ErrNotFound    = errors.New("not found")
+	ErrForbidden   = errors.New("not allowed")
+	ErrTooLarge    = errors.New("too large")
+	ErrOverQuota   = errors.New("over the quota")
+	ErrHasContents = errors.New("not empty")
+	ErrTooMany     = errors.New("too many")
+	// ErrOtherContents is an object that lies in another collection with other
+	// contents.
+	ErrOtherContents = errors.New("another collection has other contents with the same UID")
+	// ErrPrecondition is a state that is not the expected one.
+	ErrPrecondition = errors.New("changed in the meantime")
+)
+
+// Refusal says why something was not done.
+type Refusal struct {
+	Kind     error
+	Property string      // what is wrong, for ErrInvalid
+	Text     string      // more about it
+	Item     *store.Item // what is in the way, for ErrExists
+	Entry    *store.Entry
+}
+
+func (r *Refusal) Error() string {
+	return strings.TrimSuffix(strings.Join([]string{r.Kind.Error(), r.Property, r.Text}, ": "), ": ")
+}
+
+func (r *Refusal) Unwrap() error { return r.Kind }
+
+func invalid(property, format string, a ...any) *Refusal {
+	return &Refusal{Kind: ErrInvalid, Property: property, Text: fmt.Sprintf(format, a...)}
+}
+
+// Limits bound what an account can hold.
+type Limits struct {
+	ItemBytes        int
+	FileBytes        int
+	Items            int64
+	Bytes            int64 // of all items and files
+	Collections      int
+	CollectionsEach  int // that one item can lie in
+	Participants     int
+	Occurrences      int // that one search calculates
+	SearchedDuration time.Duration
+}
+
+// DefaultLimits are those of an installation that sets none.
+var DefaultLimits = Limits{
+	ItemBytes: 1 << 20, FileBytes: 25 << 20, Items: 100_000, Bytes: 1 << 30, Collections: 250, CollectionsEach: 50,
+	Participants: 1000, Occurrences: 10_000, SearchedDuration: 3 * 366 * 24 * time.Hour,
+}
+
+// Tenant is an organization.
+type Tenant struct {
+	Name string
+	// TimeZone counts for events without a zone, if neither the calendar nor
+	// its owner has one.
+	TimeZone string
+	// CalendarName and AddressBookName are the names of what a new account
+	// starts with.
+	CalendarName, AddressBookName string
+	Limits                        Limits
+}
+
+// Service is the entrance of the package.
+type Service struct {
+	Store *store.Store
+	Now   func() time.Time
+
+	mu    sync.Mutex
+	zones map[string]*caltime.Zones
+}
+
+// New returns the service on a database.
+func New(s *store.Store) *Service {
+	return &Service{Store: s, Now: time.Now, zones: map[string]*caltime.Zones{}}
+}
+
+// Zones returns a version of the time zone rules.
+func (s *Service) Zones(ctx context.Context, version string) (*caltime.Zones, error) {
+	s.mu.Lock()
+	z := s.zones[version]
+	s.mu.Unlock()
+
+	if z != nil {
+		return z, nil
+	}
+
+	z, err := s.Store.Zones(ctx, version)
+	if err != nil {
+		return nil, fmt.Errorf("time zones %s: %w", version, err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if known := s.zones[version]; known != nil {
+		return known, nil
+	}
+
+	s.zones[version] = z
+
+	return z, nil
+}
+
+// User is a person who is logged in.
+type User struct {
+	Tenant  *Tenant
+	Subject string
+	Name    string
+	Account int64
+	// Calendars and Contacts say what the login is good for.
+	Calendars, Contacts bool
+}
+
+// May reports whether the login is good for a kind.
+func (u *User) May(k store.Kind) bool {
+	if k == store.Calendar || k == store.Event {
+		return u.Calendars
+	}
+
+	return u.Contacts
+}
+
+// Addresses are the calendar addresses of the user.
+func (u *User) Addresses() []string {
+	if at := strings.IndexByte(u.Name, '@'); at > 0 && at < len(u.Name)-1 {
+		return []string{"mailto:" + u.Name}
+	}
+
+	return nil
+}
+
+// Open finds the account of a user, and creates it at the first login.
+func (s *Service) Open(ctx context.Context, u *User) error {
+	a, _, err := s.Store.Login(ctx, u.Tenant.Name, u.Subject, u.Name)
+	if err != nil {
+		return err
+	}
+
+	u.Account = a.ID
+	if a.Seq > 0 {
+		return nil
+	}
+
+	return s.Write(ctx, u, func(w *Writer) error {
+		if w.Seq > 0 {
+			return nil // another request was first
+		}
+
+		_, err1 := w.AddCollection(ctx, store.Calendar, "default", Object{"name": u.Tenant.CalendarName})
+		_, err2 := w.AddCollection(ctx, store.AddressBook, "default", Object{"name": u.Tenant.AddressBookName})
+
+		return errors.Join(err1, err2)
+	})
+}
+
+// Reader reads an account for a user. Everything it returns belongs to one
+// moment.
+type Reader struct {
+	*store.View
+
+	User  *User
+	Rules *caltime.Zones
+	Now   time.Time
+}
+
+func (s *Service) reader(ctx context.Context, u *User, v *store.View) (Reader, error) {
+	z, err := s.Zones(ctx, v.Zones)
+
+	return Reader{View: v, User: u, Rules: z, Now: s.Now().UTC()}, err
+}
+
+// Read calls f with the account of the user.
+func (s *Service) Read(ctx context.Context, u *User, f func(*Reader) error) error {
+	return s.Store.View(ctx, u.Tenant.Name, u.Account, func(v *store.View) error {
+		r, err := s.reader(ctx, u, v)
+		if err != nil {
+			return err
+		}
+
+		return f(&r)
+	})
+}
+
+// Writer changes an account for a user.
+type Writer struct {
+	Reader
+
+	c      *store.Change
+	stored int64 // bytes of files that came with items
+}
+
+// Write calls f with the account of the user and keeps the changes unless f
+// returns an error.
+func (s *Service) Write(ctx context.Context, u *User, f func(*Writer) error) error {
+	return s.Store.Change(ctx, u.Tenant.Name, u.Account, func(c *store.Change) error {
+		r, err := s.reader(ctx, u, &c.View)
+		if err != nil {
+			return err
+		}
+
+		return f(&Writer{Reader: r, c: c})
+	})
+}
+
+// Location returns the time zone for events without one: that of the calendars
+// they lie in if all have the same, that of the owner, or that of the tenant.
+func (r *Reader) Location(in []*store.Collection) *time.Location {
+	name := ""
+
+	for i, c := range in {
+		own := jsobj.Text(c.Data, "timeZone")
+		if i > 0 && own != name {
+			name = ""
+
+			break
+		}
+
+		name = own
+	}
+
+	for _, n := range []string{name, r.TimeZone, r.User.Tenant.TimeZone} {
+		if loc, ok := r.Rules.Get(n); ok && n != "" {
+			return loc
+		}
+	}
+
+	return time.UTC
+}
+
+// Prefer lists the zones to prefer for foreign rules in a calendar.
+func (r *Reader) Prefer(c *store.Collection) []string {
+	var all []string
+
+	for _, n := range []string{jsobj.Text(c.Data, "timeZone"), r.TimeZone, r.User.Tenant.TimeZone} {
+		if n != "" {
+			all = append(all, n)
+		}
+	}
+
+	return all
+}

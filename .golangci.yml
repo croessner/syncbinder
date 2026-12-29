@@ -38,6 +38,10 @@ linters:
       - path: (_test\.go|^tools/)
         linters:
           - gosec
+      # A test goes through its steps one after another.
+      - path: _test\.go
+        linters:
+          - gocyclo
 
 formatters:
   enable:
