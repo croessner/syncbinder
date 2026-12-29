@@ -102,6 +102,63 @@ paths:
       responses:
         "204": {description: Deleted.}
         default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}/shares:
+    get:
+      operationId: listShares
+      summary: Who may do what in the calendars and address books, and who acts for the owner.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+      responses:
+        "200": {description: Shares and delegates., content: {application/json: {schema: {$ref: "#/components/schemas/Sharing"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}/delegates/{principal}:
+    put:
+      operationId: addDelegate
+      summary: Let somebody act for the owner in everything but private and secret events.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/principal"}
+      responses:
+        "204": {description: Done.}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: removeDelegate
+      summary: Somebody does not act for the owner any more.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/principal"}
+      responses:
+        "204": {description: Done.}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}/collections/{id}/shares/{principal}:
+    put:
+      operationId: putShare
+      summary: Set what somebody may do in a collection. Without any right the share ends.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/collection"}
+        - {$ref: "#/components/parameters/principal"}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NewShare"}}}
+      responses:
+        "204": {description: Done.}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: deleteShare
+      summary: End a share.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/collection"}
+        - {$ref: "#/components/parameters/principal"}
+      responses:
+        "204": {description: Done.}
+        default: {$ref: "#/components/responses/Error"}
   /v1/tenants/{tenant}/accounts/{subject}/archive:
     get:
       operationId: exportAccount
@@ -204,6 +261,7 @@ components:
     tenant: {name: tenant, in: path, required: true, schema: {type: string}}
     subject: {name: subject, in: path, required: true, description: The stable identifier., schema: {type: string}}
     collection: {name: id, in: path, required: true, description: The ID of the collection., schema: {type: string}}
+    principal: {name: principal, in: path, required: true, description: "`person:` and the subject of an account, or `group:` and the name of a group at the login server.", schema: {type: string}}
     replace: {name: replace, in: query, description: "Replace events and contacts that are there already, instead of leaving them as they are.", schema: {type: boolean, default: false}}
   responses:
     Error:
@@ -329,6 +387,38 @@ components:
       properties:
         default: {type: boolean, description: true makes it the default of its kind.}
         settings: {type: object}
+    Sharing:
+      type: object
+      required: [shares, delegates]
+      properties:
+        shares: {type: array, items: {$ref: "#/components/schemas/Share"}}
+        delegates: {type: array, items: {$ref: "#/components/schemas/Principal"}}
+    Share:
+      type: object
+      required: [collection, principal, rights]
+      properties:
+        collection: {type: string, description: The ID of the collection.}
+        principal: {$ref: "#/components/schemas/Principal"}
+        rights: {$ref: "#/components/schemas/Rights"}
+    Principal:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string}
+    NewShare:
+      type: object
+      additionalProperties: false
+      required: [rights]
+      properties:
+        rights: {$ref: "#/components/schemas/Rights"}
+    Rights:
+      type: array
+      description: |
+        The names of the rights in JMAP. In a calendar `mayReadFreeBusy`, `mayReadItems`, `mayWriteAll`,
+        `mayWriteOwn`, `mayUpdatePrivate`, `mayRSVP`, `mayShare` and `mayDelete`; in an address book `mayRead`,
+        `mayWrite`, `mayShare` and `mayDelete`. A right brings those with it that it needs.
+      items: {type: string}
     Report:
       type: object
       required: [added, replaced, unchanged, refused]

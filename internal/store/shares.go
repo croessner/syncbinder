@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -364,4 +365,59 @@ func (c *Change) Take(ctx context.Context, o *Outgoing) (bool, error) {
 	}
 
 	return err == nil, wrap(err)
+}
+
+// Forsake takes away what a person was given in all accounts, and what they
+// set there for themselves.
+func (s *Store) Forsake(ctx context.Context, tenant, person string) error {
+	grantee := PersonPrefix + person
+
+	given, err := s.Given(ctx, tenant, grantee)
+	if err != nil {
+		return err
+	}
+
+	for _, id := range given {
+		err := s.Change(ctx, tenant, id, func(c *Change) error { return c.forsake(ctx, grantee) })
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+
+	for _, table := range []string{"collection_settings", "object_settings", "dismissals", "outgoing"} {
+		if _, err := s.pool.Exec(ctx, `DELETE FROM `+table+` WHERE tenant = $1 AND person = $2`, tenant, person); err != nil {
+			return wrap(err)
+		}
+	}
+
+	return nil
+}
+
+func (c *Change) forsake(ctx context.Context, grantee string) error {
+	shares, err := c.Shares(ctx)
+	if err != nil {
+		return err
+	}
+
+	for _, k := range []Kind{Calendar, AddressBook} {
+		all, err := c.Collections(ctx, k)
+		if err != nil {
+			return err
+		}
+
+		for _, n := range all {
+			if slices.ContainsFunc(shares, func(s *Share) bool { return s.Collection == n.ID && s.ID == grantee }) {
+				if err := c.PutShare(ctx, n, grantee, 0); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	t, err := c.q.Exec(ctx, `DELETE FROM delegates WHERE tenant = $1 AND account = $2 AND grantee = $3`, c.Tenant, c.ID, grantee)
+	if t.RowsAffected() > 0 {
+		c.Seq++ // so that the others hear of it
+	}
+
+	return wrap(err)
 }

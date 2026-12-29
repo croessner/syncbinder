@@ -65,7 +65,7 @@ func program() *cobra.Command {
 	f.StringVar(&c.keyFile, "key-file", env("SYNCBINDER_KEY_FILE", ""), "its key (SYNCBINDER_KEY_FILE)")
 	f.BoolVar(&c.json, "json", false, "write the answer of the server as JSON")
 
-	root.AddCommand(c.status(), c.tenants(), c.zones(), c.accounts(), c.collections(), c.backup(), c.restore())
+	root.AddCommand(c.status(), c.tenants(), c.zones(), c.accounts(), c.collections(), c.shares(), c.delegates(), c.backup(), c.restore())
 
 	return root
 }
@@ -497,6 +497,75 @@ func (c *ctl) collections() *cobra.Command {
 	drop.Flags().Bool("yes", false, "really delete the contents; this cannot be undone")
 
 	return group("collections", "Calendars and address books of an account", create, set, drop, c.export(false), c.load(false))
+}
+
+func (c *ctl) sharing(cmd *cobra.Command, args []string) (*admin.Sharing, []byte, error) {
+	var s admin.Sharing
+
+	raw, err := c.get(cmd.Context(), account(args[0], args[1], "shares"), &s)
+
+	return &s, raw, err
+}
+
+func (c *ctl) shares() *cobra.Command {
+	list := command("list TENANT SUBJECT", "List who may do what in the collections of an account", func(cmd *cobra.Command, args []string) error {
+		s, raw, err := c.sharing(cmd, args)
+		if err != nil {
+			return err
+		}
+
+		rows := [][]string{{"COLLECTION", "WITH", "NAME", "RIGHTS"}}
+		for _, o := range s.Shares {
+			rows = append(rows, []string{o.Collection, o.Principal.ID, o.Principal.Name, strings.Join(o.Rights, ",")})
+		}
+
+		return c.table(cmd.OutOrStdout(), raw, rows...)
+	})
+	set := command("set TENANT SUBJECT ID PRINCIPAL RIGHTS", "Share a collection with person:SUBJECT or group:NAME", func(cmd *cobra.Command, args []string) error {
+		_, err := c.call(cmd.Context(), http.MethodPut, account(args[0], args[1], "collections", args[2], "shares", args[3]), map[string]any{"rights": strings.Split(args[4], ",")})
+
+		return err
+	})
+	set.Long = set.Short + `.
+
+RIGHTS are names with commas between them. In a calendar: mayReadFreeBusy,
+mayReadItems, mayWriteAll, mayWriteOwn, mayUpdatePrivate, mayRSVP, mayShare,
+mayDelete. In an address book: mayRead, mayWrite, mayShare, mayDelete.`
+
+	drop := command("delete TENANT SUBJECT ID PRINCIPAL", "End a share", func(cmd *cobra.Command, args []string) error {
+		_, err := c.call(cmd.Context(), http.MethodDelete, account(args[0], args[1], "collections", args[2], "shares", args[3]), nil)
+
+		return err
+	})
+
+	return group("shares", "What others may do in the collections of an account", list, set, drop)
+}
+
+func (c *ctl) delegates() *cobra.Command {
+	list := command("list TENANT SUBJECT", "List who acts for the owner of an account in everything", func(cmd *cobra.Command, args []string) error {
+		s, raw, err := c.sharing(cmd, args)
+		if err != nil {
+			return err
+		}
+
+		rows := [][]string{{"PRINCIPAL", "NAME"}}
+		for _, p := range s.Delegates {
+			rows = append(rows, []string{p.ID, p.Name})
+		}
+
+		return c.table(cmd.OutOrStdout(), raw, rows...)
+	})
+
+	change := func(use, short, method string) *cobra.Command {
+		return command(use+" TENANT SUBJECT PRINCIPAL", short, func(cmd *cobra.Command, args []string) error {
+			_, err := c.call(cmd.Context(), method, account(args[0], args[1], "delegates", args[2]), nil)
+
+			return err
+		})
+	}
+
+	return group("delegates", "Who acts for the owner of an account", list,
+		change("add", "Let person:SUBJECT or group:NAME act for the owner", http.MethodPut), change("remove", "End that", http.MethodDelete))
 }
 
 const archiveEnd = ".zip"

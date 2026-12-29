@@ -203,6 +203,50 @@ func TestContents(t *testing.T) {
 	f.run("!not_found", "collections", "export", "one", "anna", cal)
 }
 
+func TestShares(t *testing.T) {
+	f := newFixture(t)
+	f.run("", "accounts", "create", "one", "anna", "--attribute", "uid", "--name", "anna@example.com")
+	f.run("", "accounts", "create", "one", "max", "--attribute", "uid", "--name", "max@example.com")
+
+	cal, book := f.ids("one", "anna")
+
+	f.run("!no such right", "shares", "set", "one", "anna", cal, "person:max", "mayFly")
+	f.run("!a principal is", "shares", "set", "one", "anna", cal, "max", "mayReadItems")
+	f.run("!does not exist", "shares", "set", "one", "anna", cal, "person:nobody", "mayReadItems")
+	f.run("!the owner", "shares", "set", "one", "anna", cal, "person:anna", "mayReadItems")
+	f.run("!not_found", "shares", "set", "one", "anna", "nothing", "person:max", "mayReadItems")
+
+	f.run("", "shares", "set", "one", "anna", cal, "person:max", "mayWriteOwn,mayRSVP")
+	f.run("", "shares", "set", "one", "anna", book, "group:sales/north", "mayWrite")
+
+	got := f.run("mayRSVP,mayReadFreeBusy,mayReadItems,mayWriteOwn", "shares", "list", "one", "anna")
+	if !strings.Contains(got, "person:max") || !regexp.MustCompile(`group:sales/north +sales/north +mayRead,mayWrite\n`).MatchString(got) {
+		t.Error(got)
+	}
+
+	f.run("", "delegates", "add", "one", "anna", "person:max")
+	f.run("", "delegates", "add", "one", "anna", "person:max")
+	f.run("", "delegates", "add", "one", "anna", "group:office")
+
+	if got := f.run("person:max", "delegates", "list", "one", "anna"); !strings.Contains(got, "group:office") {
+		t.Error(got)
+	}
+
+	f.run("", "delegates", "remove", "one", "anna", "group:office")
+	f.run("", "shares", "delete", "one", "anna", book, "group:sales/north")
+
+	// Whoever is deleted loses what others gave them.
+	f.run("", "accounts", "delete", "one", "max", "--yes")
+
+	if got := f.run("WITH", "shares", "list", "one", "anna"); strings.Contains(got, ":") {
+		t.Error(got)
+	}
+
+	if got := f.run("PRINCIPAL", "delegates", "list", "one", "anna"); strings.Contains(got, ":") {
+		t.Error(got)
+	}
+}
+
 func TestZones(t *testing.T) {
 	f := newFixture(t)
 

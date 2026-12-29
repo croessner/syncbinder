@@ -121,6 +121,7 @@ func TestContractSchemas(t *testing.T) {
 	for name, v := range map[string]any{
 		"Error": problem{}, "Status": Status{}, "TimeZones": TimeZones{}, "TenantList": List[Tenant]{}, "AccountList": List[Account]{}, "Account": Account{},
 		"AccountDetails": AccountDetails{}, "NewAccount": NewAccount{}, "Collection": Collection{}, "Report": davserver.Report{}, "Restored": Restored{}, "NewCollection": NewCollection{},
+		"Sharing": Sharing{}, "Share": Share{}, "Principal": Principal{}, "NewShare": NewShare{},
 	} {
 		for _, w := range fields(schemas, schemas[name].(object), reflect.TypeOf(v), name) {
 			if w != "TenantList.next is not described" { // it is never there

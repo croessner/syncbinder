@@ -337,10 +337,15 @@ func (a *Admin) PutAccount(ctx context.Context, tenant, subject string, n NewAcc
 	return a.Account(ctx, tenant, subject)
 }
 
-// DeleteAccount deletes an account with everything in it.
+// DeleteAccount deletes an account with everything in it, and what others gave
+// to its person.
 func (a *Admin) DeleteAccount(ctx context.Context, tenant, subject string) error {
 	_, found, err := a.user(ctx, tenant, subject)
 	if err != nil {
+		return err
+	}
+
+	if err := a.Service.Store.Forsake(ctx, tenant, subject); err != nil {
 		return err
 	}
 

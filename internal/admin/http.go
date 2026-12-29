@@ -125,6 +125,8 @@ func (c *call) json(v any) error {
 	return nil
 }
 
+func (c *call) principal() string { return c.PathValue("principal") }
+
 // download is an answer that is a file.
 type download struct {
 	name, mediaType string
@@ -139,6 +141,8 @@ type operation func(ctx context.Context, c *call) (any, error)
 const (
 	one   = "/v1/tenants/{tenant}/accounts/{subject}"
 	piece = one + "/collections/{id}"
+	share = piece + "/shares/{principal}"
+	acts  = one + "/delegates/{principal}"
 )
 
 // operations are the calls of the API by pattern.
@@ -177,6 +181,24 @@ func (a *Admin) operations() map[string]operation {
 		},
 		"DELETE " + one: func(ctx context.Context, c *call) (any, error) {
 			return nil, a.DeleteAccount(ctx, c.tenant, c.subject)
+		},
+		"GET " + one + "/shares": func(ctx context.Context, c *call) (any, error) { return a.Sharing(ctx, c.tenant, c.subject) },
+		"PUT " + acts: func(ctx context.Context, c *call) (any, error) {
+			return nil, a.SetDelegate(ctx, c.tenant, c.subject, c.principal(), true)
+		},
+		"DELETE " + acts: func(ctx context.Context, c *call) (any, error) {
+			return nil, a.SetDelegate(ctx, c.tenant, c.subject, c.principal(), false)
+		},
+		"PUT " + share: func(ctx context.Context, c *call) (any, error) {
+			var n NewShare
+			if err := c.json(&n); err != nil {
+				return nil, err
+			}
+
+			return nil, a.PutShare(ctx, c.tenant, c.subject, c.id, c.principal(), n)
+		},
+		"DELETE " + share: func(ctx context.Context, c *call) (any, error) {
+			return nil, a.PutShare(ctx, c.tenant, c.subject, c.id, c.principal(), NewShare{})
 		},
 		"GET " + one + "/archive": func(ctx context.Context, c *call) (any, error) {
 			data, err := a.Archive(ctx, c.tenant, c.subject)
@@ -372,7 +394,7 @@ func (a *Admin) answer(pattern string, run operation) http.Handler {
 				result = a.explain(err).Code
 			}
 
-			a.Log.Info("administration", "caller", r.Context().Value(callerKey{}), "operation", pattern, "tenant", c.tenant, "subject", c.subject, "id", c.id, "result", result)
+			a.Log.Info("administration", "caller", r.Context().Value(callerKey{}), "operation", pattern, "tenant", c.tenant, "subject", c.subject, "id", c.id, "principal", c.principal(), "result", result)
 		}
 
 		if err != nil {
