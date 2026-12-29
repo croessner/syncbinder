@@ -8,18 +8,14 @@ package groupware_test
 
 import (
 	"bytes"
-	"encoding/base64"
 	"errors"
-	"io"
-	"mime"
-	"mime/multipart"
-	"net/mail"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/imip/imiptest"
 	"github.com/croessner/syncbinder/internal/itip"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
@@ -209,28 +205,9 @@ func (f *fixture) letter(to *fixture) groupware.Letter {
 		f.Fatal(len(found), err)
 	}
 
-	m, err := mail.ReadMessage(bytes.NewReader(found[0].Content))
-	if err != nil {
-		f.Fatal(err)
-	}
+	m := imiptest.Read(f, found[0].Content)
 
-	_, params, _ := mime.ParseMediaType(m.Header.Get("Content-Type"))
-	parts := multipart.NewReader(m.Body, params["boundary"])
-	_, _ = parts.NextRawPart()
-
-	p, err := parts.NextRawPart()
-	if err != nil {
-		f.Fatal(err)
-	}
-
-	text, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, p))
-	if err != nil {
-		f.Fatal(err)
-	}
-
-	from, _ := mail.ParseAddress(m.Header.Get("From"))
-
-	return groupware.Letter{Account: to.u.Name, MessageID: m.Header.Get("Message-ID"), From: from.Address, Calendar: string(text)}
+	return groupware.Letter{Account: to.u.Name, MessageID: m.ID, From: m.From, Calendar: m.Calendar}
 }
 
 func (f *fixture) receive(m groupware.Letter, want string) {

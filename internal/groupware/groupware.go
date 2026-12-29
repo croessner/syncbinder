@@ -8,6 +8,8 @@
 package groupware
 
 import (
+	"github.com/croessner/syncbinder/internal/itip"
+
 	"context"
 	"errors"
 	"fmt"
@@ -293,6 +295,14 @@ type Writer struct {
 	mailed bool    // mails to be sent
 	quiet  bool    // no news about events
 	from   *sender // whose mail makes the change, nil for the user
+
+	// Sending says that the server sends the messages that changes of events
+	// need, and does the other work of an organizer, for programs that expect
+	// that (RFC 6638).
+	Sending *itip.Wish
+	// Unaware says that a program may not know the last answers of others, so
+	// that they stay.
+	Unaware bool
 }
 
 // Write calls f with the account of the user and keeps the changes unless f

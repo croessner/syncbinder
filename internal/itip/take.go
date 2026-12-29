@@ -262,7 +262,7 @@ func arrived(e Object) {
 func (s *Side) keep(e, have Object) {
 	s.keepOwn(e, have)
 
-	same := sameTimes(e, have)
+	same := !moved(have, e)
 	if same {
 		s.copyAnswer(e, "", have)
 	}

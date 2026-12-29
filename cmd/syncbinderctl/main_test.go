@@ -140,7 +140,7 @@ func TestAccounts(t *testing.T) {
 	}
 
 	f.run("!--yes", "accounts", "delete", "one", "a/b")
-	f.run("!can only read", "--token-file", f.at("read"), "accounts", "delete", "one", "a/b", "--yes")
+	f.run("!not good for this", "--token-file", f.at("read"), "accounts", "delete", "one", "a/b", "--yes")
 	f.run("", "accounts", "delete", "one", "a/b", "--yes")
 	f.run("!not_found", "accounts", "show", "one", "a/b")
 

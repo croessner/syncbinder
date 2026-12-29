@@ -126,7 +126,8 @@ CREATE INDEX departures_at ON departures (at);
 
 -- A resource of CalDAV or CardDAV: all objects with one UID in a collection.
 -- changed is its ETag. secret is the number of the change that hid it from
--- others, 0 if they see it.
+-- others, 0 if they see it. tag is the number of the last change that was more
+-- than an answer of somebody else.
 CREATE TABLE entries (
 	tenant     text NOT NULL,
 	account    bigint NOT NULL,
@@ -135,6 +136,7 @@ CREATE TABLE entries (
 	uid        text NOT NULL,
 	changed    bigint NOT NULL,
 	secret     bigint NOT NULL DEFAULT 0,
+	tag        bigint NOT NULL,
 	PRIMARY KEY (tenant, account, collection, name),
 	FOREIGN KEY (tenant, account, collection) REFERENCES collections ON DELETE CASCADE);
 CREATE UNIQUE INDEX entries_uid ON entries (tenant, account, collection, md5(uid));

@@ -37,6 +37,7 @@ func key(o groupware.Object) string { return jsobj.Text(o, "recurrenceId") }
 
 func (f calendars) read(ctx context.Context, w *groupware.Writer, c *store.Collection, text string) (string, func(here, elsewhere []*store.Item) ([]groupware.Incoming, error), error) {
 	conv := f.converter(&w.Reader, c)
+	text = instructions(w, text)
 
 	sent, err := conv.Read(text)
 	if err != nil {
@@ -146,6 +147,10 @@ func (f calendars) write(ctx context.Context, r *groupware.Reader, c *store.Coll
 	}
 
 	text, err := f.converter(r, c).Write(events...)
+	if err == nil {
+		text, err = delivered(ctx, r, items[0].UID, text)
+	}
+
 	if err != nil {
 		return "", "", err
 	}
@@ -363,7 +368,7 @@ func limitOverrides(z *caltime.Zones, s *jscal.Series, e groupware.Object, loc *
 	return e, nil
 }
 
-func (f calendars) properties() map[davxml.Name]property { return calendarProperties }
+func (f calendars) properties() map[davxml.Name]property { return allCalendarProperties }
 
 var calendarProperties = map[davxml.Name]property{
 	name(davxml.CalDAV, "calendar-home-set"): homeSet(davxml.CalDAV, "calendar-home-set"),
@@ -395,7 +400,7 @@ var calendarProperties = map[davxml.Name]property{
 
 		return davxml.Text(davxml.CalDAV, "calendar-timezone", text), err
 	}),
-	name(davxml.CalDAV, "supported-calendar-component-set"): only(at(atCollection), fixed(func(*request, *resource) *node {
+	name(davxml.CalDAV, "supported-calendar-component-set"): only(at(atInbox, atOutbox, atCollection), fixed(func(*request, *resource) *node {
 		return davxml.New(davxml.CalDAV, "supported-calendar-component-set", davxml.New(davxml.CalDAV, "comp").With("name", "VEVENT"))
 	})),
 	name(davxml.CalDAV, "supported-calendar-data"): only(at(atCollection), fixed(func(*request, *resource) *node {

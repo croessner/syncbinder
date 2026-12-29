@@ -60,6 +60,9 @@ func (b *batch) prepare(d *Draft) error {
 		return nil
 	}
 
+	wish := *d.Send
+	wish.Without = append(slices.Clone(wish.Without), append(managed(d.Old), managed(d.New)...)...)
+
 	data := func(i *store.Item) Object {
 		if i == nil {
 			return nil
@@ -68,7 +71,7 @@ func (b *batch) prepare(d *Draft) error {
 		return i.Data
 	}
 
-	all, err := b.w.side().Messages(data(d.Old), data(d.New), *d.Send)
+	all, err := b.w.side().Messages(data(d.Old), data(d.New), wish)
 	if err != nil {
 		return refused(err)
 	}
@@ -262,6 +265,7 @@ func (s *Service) Noted(ctx context.Context, tenant string, m *store.Mail) error
 		}
 
 		for _, e := range all {
+			e.Minor = true
 			if err := c.PutEntry(ctx, store.Event, e, e.Secret()); err != nil {
 				return err
 			}

@@ -114,6 +114,10 @@ var common = map[davxml.Name]property{
 			n.Add(dav("privilege", dav(p)))
 		}
 
+		for _, p := range map[level][]string{atInbox: {"schedule-deliver"}, atOutbox: {"schedule-send"}}[s.at.level] {
+			n.Add(dav("privilege", davxml.New(davxml.CalDAV, p)))
+		}
+
 		if q.collection == store.Calendar && s.at.level == atCollection {
 			n.Add(dav("privilege", davxml.New(davxml.CalDAV, "read-free-busy")))
 		}

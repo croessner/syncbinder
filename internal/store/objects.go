@@ -314,6 +314,8 @@ func (v *View) sinceSQL(k Kind) string {
 type Entry struct {
 	Collection, Name, UID string
 	Changed               int64 // its ETag
+	Tag                   int64 // the number of the last change that Minor does not name
+	Minor                 bool  // the change is only what others answer
 	Gone                  bool
 	// secret is the change since which others do not see it, 0 if they do.
 	secret int64
@@ -322,12 +324,12 @@ type Entry struct {
 // Secret reports whether nobody but the owner sees the resource.
 func (e *Entry) Secret() bool { return e.secret > 0 }
 
-const entryColumns = `collection, name, uid, changed, secret`
+const entryColumns = `collection, name, uid, changed, secret, tag`
 
 func scanEntry(row pgx.CollectableRow) (*Entry, error) {
 	e := &Entry{}
 
-	return e, row.Scan(&e.Collection, &e.Name, &e.UID, &e.Changed, &e.secret)
+	return e, row.Scan(&e.Collection, &e.Name, &e.UID, &e.Changed, &e.secret, &e.Tag)
 }
 
 // seenEntry limits a query for resources to those that the view shows.
@@ -369,10 +371,10 @@ func (v *View) EntriesSince(ctx context.Context, c *Collection, since, known int
 	found, err = all(ctx, v.q, func(row pgx.CollectableRow) (*Entry, error) {
 		e := &Entry{Collection: c.ID}
 
-		return e, row.Scan(&e.Name, &e.UID, &e.Changed, &e.Gone)
-	}, `SELECT name, uid, changed, $7 AND secret > 0 FROM entries WHERE tenant = $1 AND account = $2 AND collection = $3 AND changed > $4
+		return e, row.Scan(&e.Name, &e.UID, &e.Changed, &e.Gone, &e.Tag)
+	}, `SELECT name, uid, changed, $7 AND secret > 0, tag FROM entries WHERE tenant = $1 AND account = $2 AND collection = $3 AND changed > $4
 			AND (NOT $7 OR secret = 0 OR secret > $4 AND $4 > 0)
-		UNION ALL SELECT id, '', changed, true FROM gone WHERE tenant = $1 AND account = $2 AND kind = $5 AND collection = $3 AND changed > $4 AND $4 > 0
+		UNION ALL SELECT id, '', changed, true, 0 FROM gone WHERE tenant = $1 AND account = $2 AND kind = $5 AND collection = $3 AND changed > $4 AND $4 > 0
 			AND NOT ($7 AND secret)
 		ORDER BY 3 LIMIT $6`, v.Tenant, v.ID, c.ID, since, c.Kind.Of(), limit+1, v.only != nil)
 	if err != nil {
@@ -527,11 +529,13 @@ func (c *Change) PutEntry(ctx context.Context, k Kind, e *Entry, secret bool) er
 		e.secret = c.Seq
 	}
 
-	e.Changed = c.Seq
+	if e.Changed = c.Seq; !e.Minor || e.Tag == 0 {
+		e.Tag = c.Seq
+	}
 
-	if _, err := c.q.Exec(ctx, `INSERT INTO entries (tenant, account, collection, name, uid, changed, secret) VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (tenant, account, collection, name) DO UPDATE SET uid = excluded.uid, changed = excluded.changed, secret = excluded.secret`,
-		c.Tenant, c.ID, e.Collection, e.Name, e.UID, e.Changed, e.secret); err != nil {
+	if _, err := c.q.Exec(ctx, `INSERT INTO entries (tenant, account, collection, name, uid, changed, secret, tag) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (tenant, account, collection, name) DO UPDATE SET uid = excluded.uid, changed = excluded.changed, secret = excluded.secret, tag = excluded.tag`,
+		c.Tenant, c.ID, e.Collection, e.Name, e.UID, e.Changed, e.secret, e.Tag); err != nil {
 		return wrap(err)
 	}
 

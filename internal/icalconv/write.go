@@ -62,6 +62,10 @@ func (c *Converter) WriteMessage(method string, events ...Object) (string, error
 
 	cal.Components = append(c.writeZones(zones), comps...)
 
+	if method != "" {
+		cal.Drop("SCHEDULE-") // RFC 6638, section 7
+	}
+
 	return cal.String(), nil
 }
 

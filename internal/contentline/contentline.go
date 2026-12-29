@@ -312,6 +312,18 @@ func (p Property) With(name string, values ...string) Property {
 	return p
 }
 
+// Drop removes the parameters whose name begins with prefix from all properties.
+func (c *Component) Drop(prefix string) {
+	for i := range c.Properties {
+		p := &c.Properties[i]
+		p.Params = slices.DeleteFunc(p.Params, func(q Param) bool { return strings.HasPrefix(q.Name, prefix) })
+	}
+
+	for _, in := range c.Components {
+		in.Drop(prefix)
+	}
+}
+
 // Get returns the first property with a name, nil without one.
 func (c *Component) Get(name string) *Property {
 	for i := range c.Properties {

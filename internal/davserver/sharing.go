@@ -144,6 +144,8 @@ func (q *request) privileges(s *resource) []string {
 	all := []string{"read", "read-current-user-privilege-set"}
 
 	switch {
+	case s.at.level == atInbox:
+		return append(all, "all", "write", "write-properties", "write-content", "unbind", "read-acl")
 	case s.r.IsOwner() && owned(s) && s.at.account == q.person.Account:
 		return append(all, "all", "write", "write-properties", "write-content", "bind", "unbind", "read-acl")
 	case s.c == nil:
@@ -187,6 +189,8 @@ func resourceType(q *request, s *resource) (*node, error) {
 		return n, nil
 	case atPrincipal:
 		return n.Add(dav("collection"), dav("principal")), nil
+	case atInbox, atOutbox:
+		return n.Add(dav("collection"), davxml.New(davxml.CalDAV, map[level]string{atInbox: "schedule-inbox", atOutbox: "schedule-outbox"}[s.at.level])), nil
 	case atCollection:
 		n.Add(dav("collection"), davxml.New(q.space, map[store.Kind]string{store.Calendar: "calendar", store.AddressBook: "addressbook"}[q.collection]))
 
@@ -323,6 +327,10 @@ func (q *request) wishes() (all []*wish, _ error) {
 
 // post answers the request CS:share.
 func (q *request) post() error {
+	if q.at.level == atOutbox {
+		return q.freeTime()
+	}
+
 	if !q.body.Is(davxml.Server, "share") {
 		return refuse(http.StatusForbidden, "only a request to share is possible here")
 	}
@@ -436,7 +444,11 @@ func (q *request) across(there *groupware.User, to address) (created bool, err e
 	}
 
 	if err := q.service.Write(q.ctx, there, func(w *groupware.Writer) error {
-		created, err = q.store(w, to, text, q.overwrite)
+		q.organize(w)
+
+		if created, err = q.store(w, to, text, q.overwrite); err == nil {
+			err = q.tagAt(w, to)
+		}
 
 		return err
 	}); err != nil || q.r.Method != "MOVE" {

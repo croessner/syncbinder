@@ -43,6 +43,10 @@ func (t *tree) reports(l level) []davxml.Name {
 		all = append(all, name(davxml.DAV, "sync-collection"))
 	}
 
+	if l == atInbox {
+		all = append(all, name(t.space, "calendar-query"), name(t.space, "calendar-multiget"))
+	}
+
 	if l >= atCollection {
 		for _, r := range protocolReports[t.collection] {
 			if l == atCollection || r != "free-busy-query" {
@@ -65,6 +69,10 @@ func (q *request) report() error {
 
 	if q.body.Name.Space == davxml.DAV {
 		return davReports[q.body.Name.Local](q)
+	}
+
+	if q.at.level == atInbox {
+		return q.reportInbox()
 	}
 
 	return q.tree.report(q.ctx, q, q.body.Name.Local)

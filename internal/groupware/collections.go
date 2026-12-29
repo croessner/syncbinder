@@ -383,6 +383,8 @@ func (w *Writer) DeleteCollection(ctx context.Context, c *store.Collection, cont
 		return err
 	}
 
+	w.mailed = w.mailed || full.mailed
+
 	for _, s := range shares {
 		if s.Collection == c.ID {
 			if err := w.tell(ctx, c, whole.Data["name"], s.ID, Rights(s.Rights), 0); err != nil {

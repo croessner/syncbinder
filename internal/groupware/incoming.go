@@ -125,7 +125,7 @@ func (s *Service) author(ctx context.Context, t *Tenant, m Letter) (string, erro
 }
 
 func (w *Writer) receive(ctx context.Context, calendar, from string) (*Outcome, error) {
-	home, err := w.home(ctx)
+	home, err := w.Home(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -226,9 +226,9 @@ func (w *Writer) enter(ctx context.Context, edits []itip.Edit, items []*store.It
 	return &Outcome{Result: Updated}, nil
 }
 
-// home is the calendar for what arrives.
-func (w *Writer) home(ctx context.Context) (*store.Collection, error) {
-	all, err := w.whole.Collections(ctx, store.Calendar)
+// Home is the calendar for invitations that arrive, nil if there is none.
+func (r *Reader) Home(ctx context.Context) (*store.Collection, error) {
+	all, err := r.whole.Collections(ctx, store.Calendar)
 	if err != nil || len(all) == 0 {
 		return nil, err
 	}

@@ -57,6 +57,10 @@ func (c *Converter) Parse(text string) ([]Object, error) {
 			return nil, invalid("VCALENDAR", "not the only one")
 		}
 
+		if cal.Value("METHOD") != "" {
+			cal.Drop("SCHEDULE-")
+		}
+
 		var (
 			zones  []*contentline.Component
 			uids   []string

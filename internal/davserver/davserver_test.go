@@ -40,11 +40,19 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 
-	log := slog.New(slog.NewTextHandler(t.Output(), nil))
+	f := &fixture{T: t, s: s, u: u}
+	f.serve()
 
-	return &fixture{t, s, u, map[string]*davserver.Server{
-		"caldav": davserver.NewCalDAV(s, "-//Test//EN", log), "carddav": davserver.NewCardDAV(s, "-//Test//EN", log),
-	}}
+	return f
+}
+
+// serve prepares the servers for what the tenant has now.
+func (f *fixture) serve() {
+	log := slog.New(slog.NewTextHandler(f.Output(), nil))
+
+	f.both = map[string]*davserver.Server{
+		"caldav": davserver.NewCalDAV(f.s, f.u.Tenant, "-//Test//EN", log), "carddav": davserver.NewCardDAV(f.s, "-//Test//EN", log),
+	}
 }
 
 // do sends a request. The headers are "Name: value".

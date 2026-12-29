@@ -129,6 +129,7 @@ func (s *Service) Renew(ctx context.Context, a *store.Account) error {
 			}
 
 			for _, e := range entries {
+				e.Minor = true
 				if err := c.PutEntry(ctx, store.Event, e, e.Secret()); err != nil {
 					return err
 				}

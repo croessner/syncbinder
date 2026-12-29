@@ -37,6 +37,10 @@ func etags(k store.Kind, access string, e *store.Entry) []string {
 // matches checks the headers If-Match and If-None-Match for a change of an
 // object, nil if there is none.
 func (q *request) matches(e *store.Entry) error {
+	if err := q.unchanged(e); err != nil {
+		return err
+	}
+
 	if e == nil {
 		return q.fits(false)
 	}
@@ -85,6 +89,7 @@ func (q *request) get() error {
 		}
 
 		q.w.Header().Set("ETag", tag)
+		q.tagged(s.entry, r.Access())
 		q.w.Header().Set("Vary", "Accept, Authorization")
 
 		if err := q.fits(true, tag); err != nil {
@@ -106,6 +111,7 @@ func (q *request) get() error {
 		}
 
 		q.w.Header().Del("ETag")
+		q.w.Header().Del("Schedule-Tag")
 
 		return err
 	}
@@ -157,7 +163,9 @@ func (q *request) put() error {
 	created := false
 
 	if err := q.write(func(w *groupware.Writer) error {
-		created, err = q.store(w, q.at, text, q.matches)
+		if created, err = q.store(w, q.at, text, q.matches); err == nil {
+			err = q.tagAt(w, q.at)
+		}
 
 		return err
 	}); err != nil {
@@ -270,7 +278,9 @@ func (q *request) transfer() error {
 			return err
 		}
 
-		created, err = w.Transfer(q.ctx, s.c, s.entry, c, to.name, q.r.Method == "MOVE", q.overwrite)
+		if created, err = w.Transfer(q.ctx, s.c, s.entry, c, to.name, q.r.Method == "MOVE", q.overwrite); err == nil {
+			err = q.tagAt(w, to)
+		}
 
 		return err
 	}); err != nil {

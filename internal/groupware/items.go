@@ -110,13 +110,17 @@ func (b *batch) apply(ctx context.Context, drafts []*Draft) error {
 		return err
 	}
 
-	if slices.ContainsFunc(drafts, func(d *Draft) bool { return d.Send != nil }) {
+	if b.w.Sending != nil || slices.ContainsFunc(drafts, func(d *Draft) bool { return d.Send != nil }) {
 		if b.posted, err = w.whole.Posted(ctx, 24*time.Hour); err != nil {
 			return err
 		}
 	}
 
 	for _, d := range drafts {
+		if d.Err == nil {
+			d.Err = b.organize(d)
+		}
+
 		if d.Err == nil {
 			d.Err = b.check(ctx, d)
 		}
@@ -570,6 +574,7 @@ func (b *batch) entries(ctx context.Context, uid string, names map[string]string
 				err = b.w.c.PutEntry(ctx, b.kind, e, secret)
 			}
 		case !slices.Equal(old, now) || slices.ContainsFunc(now, func(id string) bool { return changed[id] }):
+			have[at].Minor = slices.Equal(old, now) && b.minor(uid)
 			err = b.w.c.PutEntry(ctx, b.kind, have[at], secret)
 		}
 

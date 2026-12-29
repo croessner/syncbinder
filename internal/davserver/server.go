@@ -34,6 +34,8 @@ type Server struct {
 	service *groupware.Service
 	log     *slog.Logger
 	prodID  string
+	// scheduling says that the server sends messages about events.
+	scheduling bool
 }
 
 // tree is what differs between the two protocols.
@@ -61,12 +63,18 @@ type format interface {
 	report(ctx context.Context, q *request, name string) error
 }
 
-// NewCalDAV returns the server for calendars.
-func NewCalDAV(s *groupware.Service, prodID string, log *slog.Logger) *Server {
-	return &Server{service: s, log: log, prodID: prodID, tree: tree{
+// NewCalDAV returns the server for the calendars of a tenant.
+func NewCalDAV(s *groupware.Service, t *groupware.Tenant, prodID string, log *slog.Logger) *Server {
+	all := &Server{service: s, log: log, prodID: prodID, tree: tree{
 		root: "caldav", homes: "calendars", space: davxml.CalDAV, collection: store.Calendar, contentType: calendarType,
 		features: "1, 3, access-control, extended-mkcol, calendar-access, calendarserver-sharing", format: calendars{prodID},
 	}}
+
+	if all.scheduling = t.Mail != nil; all.scheduling {
+		all.features += ", calendar-auto-schedule"
+	}
+
+	return all
 }
 
 // NewCardDAV returns the server for address books.
@@ -87,6 +95,8 @@ const (
 	atPrincipal
 	atHomes // the collection of all homes
 	atHome
+	atInbox
+	atOutbox
 	atCollection
 	atObject
 )
@@ -111,6 +121,10 @@ func (t *tree) href(a address) string {
 		return "/" + t.root + "/" + t.homes + "/"
 	case atHome:
 		return "/" + t.root + "/" + t.homes + "/" + id + "/"
+	case atInbox:
+		return "/" + t.root + "/" + mailboxes + "/" + id + "/" + inboxName + "/"
+	case atOutbox:
+		return "/" + t.root + "/" + mailboxes + "/" + id + "/" + outName + "/"
 	case atCollection:
 		return "/" + t.root + "/" + t.homes + "/" + id + "/" + url.PathEscape(a.collection) + "/"
 	case atObject:
@@ -148,6 +162,14 @@ func (t *tree) place(ref string) address {
 
 // inside finds the address of a path below the root.
 func (t *tree) inside(parts []string) address {
+	if box := map[string]level{inboxName: atInbox, outName: atOutbox}; parts[0] == mailboxes {
+		if n := len(parts); t.collection != store.Calendar || n != 3 || box[parts[2]] == nowhere {
+			return address{}
+		}
+
+		return numbered(address{level: box[parts[2]]}, parts[1])
+	}
+
 	below := map[string][]level{"principals": {atPrincipals, atPrincipal}, t.homes: {atHomes, atHome, atCollection, atObject}}[parts[0]]
 	if len(parts) > len(below) {
 		return address{}
@@ -156,9 +178,8 @@ func (t *tree) inside(parts []string) address {
 	a := address{level: below[len(parts)-1]}
 
 	if len(parts) > 1 {
-		var err error
-		if a.account, err = strconv.ParseInt(parts[1], 10, 64); err != nil || strconv.FormatInt(a.account, 10) != parts[1] {
-			return address{}
+		if a = numbered(a, parts[1]); a.level == nowhere {
+			return a
 		}
 	}
 
@@ -169,6 +190,18 @@ func (t *tree) inside(parts []string) address {
 	if len(parts) > 3 {
 		a.name = parts[3]
 	}
+
+	return a
+}
+
+// numbered adds the account to an address.
+func numbered(a address, account string) address {
+	n, err := strconv.ParseInt(account, 10, 64)
+	if err != nil || strconv.FormatInt(n, 10) != account {
+		return address{}
+	}
+
+	a.account = n
 
 	return a
 }
@@ -226,6 +259,8 @@ func (t *tree) allow(l level) string {
 	switch l {
 	case nowhere:
 		return "OPTIONS"
+	case atOutbox:
+		all += ", POST"
 	case atCollection:
 		if all += ", DELETE, MKCOL"; t.collection == store.Calendar {
 			all += ", MKCALENDAR, POST"
@@ -262,7 +297,7 @@ func (q *request) answer() error {
 	run := methods[q.r.Method]
 
 	switch {
-	case q.at.level == nowhere || q.at.level >= atHome && q.at.account != q.person.Account:
+	case q.at.level == nowhere || q.at.level >= atHome && q.at.account != q.person.Account || !q.scheduling && (q.at.level == atInbox || q.at.level == atOutbox):
 		return refuse(http.StatusNotFound, "there is nothing at this address")
 	case run == nil || !strings.Contains(", "+q.allow(q.at.level)+",", ", "+q.r.Method+","):
 		q.w.Header().Set("Allow", q.allow(q.at.level))
@@ -270,7 +305,7 @@ func (q *request) answer() error {
 		return refuse(http.StatusMethodNotAllowed, "the method is not possible here")
 	}
 
-	if q.r.Method != http.MethodPut {
+	if q.r.Method != http.MethodPut && q.at.level != atOutbox {
 		body, err := davxml.Parse(http.MaxBytesReader(q.w, q.r.Body, maxBody))
 
 		var large *http.MaxBytesError
@@ -339,6 +374,7 @@ func (q *request) write(f func(*groupware.Writer) error) error {
 		}
 
 		q.access = w.Access()
+		q.organize(w)
 
 		return f(w)
 	})
