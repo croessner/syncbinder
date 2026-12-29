@@ -39,7 +39,72 @@ func (c *Converter) Read(text string) ([]Object, error) {
 		return nil, fmt.Errorf("%w: METHOD is not allowed", ErrResource)
 	}
 
-	events, zones, err := sortComponents(all[0])
+	return c.read(all[0])
+}
+
+// Parse converts all events of an iCalendar file. They may have several UIDs
+// and a method. Other components are left out.
+func (c *Converter) Parse(text string) ([]Object, error) {
+	cals, err := contentline.Parse(text, contentline.DefaultLimits)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	var found []Object
+
+	for _, cal := range cals {
+		if cal.Name != "VCALENDAR" {
+			return nil, invalid("VCALENDAR", "not the only one")
+		}
+
+		var (
+			zones  []*contentline.Component
+			uids   []string
+			events = map[string][]*contentline.Component{}
+		)
+
+		for _, in := range cal.Components {
+			switch in.Name {
+			case "VTIMEZONE":
+				zones = append(zones, in)
+			case "VEVENT":
+				uid := in.Value("UID")
+				if events[uid] == nil {
+					uids = append(uids, uid)
+				}
+
+				events[uid] = append(events[uid], in)
+			}
+		}
+
+		for _, uid := range uids {
+			one := *cal
+
+			one.Components = append(slices.Clone(zones), events[uid]...)
+
+			all, err := c.read(&one)
+			if err != nil {
+				return nil, err
+			}
+
+			for _, o := range all {
+				jsobj.Put(o, "method", strings.ToLower(contentline.Unescape(cal.Value("METHOD"))))
+			}
+
+			found = append(found, all...)
+		}
+	}
+
+	if len(found) == 0 {
+		return nil, fmt.Errorf("%w: no event", ErrResource)
+	}
+
+	return found, nil
+}
+
+// read converts the events of one UID.
+func (c *Converter) read(cal *contentline.Component) ([]Object, error) {
+	events, zones, err := sortComponents(cal)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +143,7 @@ func (c *Converter) Read(text string) ([]Object, error) {
 	}
 
 	for _, o := range objects {
-		jsobj.Put(o, "prodId", contentline.Unescape(all[0].Value("PRODID")))
+		jsobj.Put(o, "prodId", contentline.Unescape(cal.Value("PRODID")))
 
 		if err := c.validate(o); err != nil {
 			return nil, err

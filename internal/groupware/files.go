@@ -88,6 +88,20 @@ func Files(o Object) []string {
 	return ids
 }
 
+// ReplaceFiles calls f with each reference to a file: the object, the ID, and
+// the name of the property for the type of the file.
+func ReplaceFiles(o Object, f func(at Object, id, mediaType string) error) error {
+	for _, p := range places(o) {
+		if id := jsobj.Text(p.at, "blobId"); id != "" {
+			if err := f(p.at, id, p.mediaType); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
 // DataURI takes a data: URI apart.
 func DataURI(s string) (mediaType string, data []byte, ok bool) {
 	head, body, found := strings.Cut(s, ",")

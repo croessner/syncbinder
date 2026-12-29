@@ -134,13 +134,13 @@ func length(e Object) caltime.Duration {
 // margin covers the distance between a local time and UTC, and changes of it.
 const margin = 2 * 24 * time.Hour
 
-// Between returns the occurrences for which keep is true, in order of their
-// start. It looks at all that touch the period, and at some around it. A zero
-// time leaves the period open. More than limit occurrences are ErrCalculate.
-func (s *Series) Between(from, to time.Time, limit int, keep func(Occurrence) bool) ([]Occurrence, error) {
-	var found []Occurrence
+// Each calls f with the occurrences: first with all that have a patch, in any
+// order, and then with the regular ones that touch the period and some around
+// it, in order, until f returns false. A zero time leaves the period open.
+func (s *Series) Each(from, to time.Time, f func(Occurrence) bool) error {
+	more := true
 
-	add := func(id caltime.Local, patch Object) error {
+	visit := func(id caltime.Local, patch Object) error {
 		event, name := s.event, ""
 
 		if s.Recurs() {
@@ -153,31 +153,70 @@ func (s *Series) Between(from, to time.Time, limit int, keep func(Occurrence) bo
 		}
 
 		o, err := s.at(event, name)
-		if err != nil {
-			return err
+		if err == nil {
+			more = f(o)
 		}
 
-		if keep(o) {
-			found = append(found, o)
-		}
-
-		if len(found) > limit {
-			return fmt.Errorf("%w: too many", ErrCalculate)
-		}
-
-		return nil
+		return err
 	}
 
 	for id, patch := range s.patches {
 		if !excluded(patch) {
-			if err := add(id, patch); err != nil {
-				return nil, err
+			if err := visit(id, patch); err != nil {
+				return err
 			}
 		}
 	}
 
-	if err := s.regular(from, to, func(id caltime.Local) error { return add(id, nil) }); err != nil {
+	err := s.regular(from, to, func(id caltime.Local) error {
+		if err := visit(id, nil); err != nil || more {
+			return err
+		}
+
+		return errEnough
+	})
+	if errors.Is(err, errEnough) {
+		return nil
+	}
+
+	return err
+}
+
+var errEnough = errors.New("enough")
+
+// Patched reports whether an occurrence has a patch.
+func (s *Series) Patched(id string) bool {
+	l, err := caltime.ParseLocal(id)
+	_, ok := s.patches[l]
+
+	return err == nil && ok
+}
+
+// Times are the start and the end of the event itself.
+func (s *Series) Times() (start, end time.Time, err error) {
+	o, err := s.at(s.event, "")
+
+	return o.Start, o.End, err
+}
+
+// Between returns the occurrences for which keep is true, in order of their
+// start. It looks at all that touch the period, and at some around it. A zero
+// time leaves the period open. More than limit occurrences are ErrCalculate.
+func (s *Series) Between(from, to time.Time, limit int, keep func(Occurrence) bool) ([]Occurrence, error) {
+	var found []Occurrence
+
+	if err := s.Each(from, to, func(o Occurrence) bool {
+		if keep(o) {
+			found = append(found, o)
+		}
+
+		return len(found) <= limit
+	}); err != nil {
 		return nil, err
+	}
+
+	if len(found) > limit {
+		return nil, fmt.Errorf("%w: too many", ErrCalculate)
 	}
 
 	slices.SortStableFunc(found, func(a, b Occurrence) int {

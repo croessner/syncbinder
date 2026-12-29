@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -277,4 +278,41 @@ func (c *Change) next(k Kind) int64 {
 	c.States[k-1] = c.Seq
 
 	return c.Seq
+}
+
+// Listen calls changed with the ID of each account that any instance changes,
+// until ctx ends. ready is called at every new connection: what happened before
+// went unnoticed.
+func (s *Store) Listen(ctx context.Context, ready func(), changed func(account int64)) error {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return wrap(err)
+	}
+
+	// The connection is of no use to anybody else.
+	own := conn.Hijack()
+
+	defer func() {
+		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+
+		_ = own.Close(end)
+	}()
+
+	if _, err := own.Exec(ctx, `LISTEN `+Channel); err != nil {
+		return wrap(err)
+	}
+
+	ready()
+
+	for {
+		n, err := own.WaitForNotification(ctx)
+		if err != nil {
+			return wrap(err)
+		}
+
+		if id, err := strconv.ParseInt(n.Payload, 10, 64); err == nil {
+			changed(id)
+		}
+	}
 }

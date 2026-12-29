@@ -205,38 +205,21 @@ func newMatcher(r *groupware.Reader, items []*store.Item, loc *time.Location) (*
 // idOf names an occurrence as a component does.
 func idOf(o jscal.Occurrence) string { return cmp.Or(o.ID, key(o.Event)) }
 
-const year = 366 * 24 * time.Hour
-
-// hits returns the occurrences in a period. If it has no end, one regular
-// occurrence of each series is enough.
+// hits returns the occurrences in a period. Of the regular ones of a series,
+// one is enough.
 func (m *matcher) hits(p period) (map[string]bool, error) {
 	found := map[string]bool{}
 
 	for _, s := range m.series {
-		for step := year; ; step *= 8 {
-			var (
-				regular bool
-				to      = p.to
-				last    = !p.to.IsZero() || step > 60*year
-			)
-
-			if !last {
-				to = p.from.Add(step)
+		if err := s.Each(p.from, p.to, func(o jscal.Occurrence) bool {
+			hit := p.touches(o.Start, o.End)
+			if hit {
+				found[idOf(o)] = true
 			}
 
-			if _, err := s.Between(p.from, to, 0, func(o jscal.Occurrence) bool {
-				if p.touches(o.Start, o.End) {
-					found[idOf(o)], regular = true, true
-				}
-
-				return false
-			}); err != nil {
-				return nil, err
-			}
-
-			if last || regular || !s.Recurs() {
-				break
-			}
+			return !hit || s.Patched(o.ID)
+		}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -374,7 +357,7 @@ func (m *matcher) alarm(p period, c, event *contentline.Component) bool {
 	hit := false
 
 	for _, s := range m.series {
-		if _, err := s.Between(from, to, 0, func(o jscal.Occurrence) bool {
+		if err := s.Each(from, to, func(o jscal.Occurrence) bool {
 			t := o.Start
 			if trigger.Param("RELATED") == "END" {
 				t = o.End
@@ -382,7 +365,7 @@ func (m *matcher) alarm(p period, c, event *contentline.Component) bool {
 
 			hit = hit || m.belongs(idOf(o), event) && goesOff(t.Add(offset))
 
-			return false
+			return !hit
 		}); err != nil {
 			m.err = err
 		}

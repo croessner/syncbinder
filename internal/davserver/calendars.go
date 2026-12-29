@@ -330,10 +330,10 @@ func limitOverrides(z *caltime.Zones, s *jscal.Series, e groupware.Object, loc *
 
 	in := map[string]bool{}
 
-	if _, err := s.Between(p.from, p.to, 0, func(o jscal.Occurrence) bool {
+	if err := s.Each(p.from, p.to, func(o jscal.Occurrence) bool {
 		in[o.ID] = p.touches(o.Start, o.End)
 
-		return false
+		return s.Patched(o.ID)
 	}); err != nil {
 		return nil, err
 	}

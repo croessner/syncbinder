@@ -9,55 +9,29 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/text/unicode/norm"
-
+	"github.com/croessner/syncbinder/internal/collate"
 	"github.com/croessner/syncbinder/internal/contentline"
 	"github.com/croessner/syncbinder/internal/davxml"
 )
 
-const (
-	asciiCasemap   = "i;ascii-casemap"
-	octet          = "i;octet"
-	unicodeCasemap = "i;unicode-casemap"
-)
-
-// collations are the ways to compare texts (RFC 4790, RFC 5051).
-var collations = map[string]func(string) string{
-	octet:        func(s string) string { return s },
-	asciiCasemap: lowerASCII,
-	unicodeCasemap: func(s string) string {
-		return norm.NFKD.String(strings.ToTitle(s))
-	},
-}
-
-func lowerASCII(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + 'a' - 'A'
-		}
-
-		return r
-	}, s)
-}
-
 func collationSet(space string) *node {
 	n := davxml.New(space, "supported-collation-set")
-	for _, c := range []string{asciiCasemap, octet, unicodeCasemap} {
+	for _, c := range collate.Names() {
 		n.Add(davxml.Text(space, "supported-collation", c))
 	}
 
 	return n
 }
 
-func collation(n *node) (string, bool) {
+// collation returns how a text-match compares, false if it wants something
+// that is not supported.
+func collation(n *node) (func(string) string, bool) {
 	c, _ := n.Attr("collation")
 	if c == "" || c == "default" {
-		c = map[bool]string{true: asciiCasemap, false: unicodeCasemap}[n.Name.Space == davxml.CalDAV]
+		c = map[bool]string{true: collate.ASCII, false: collate.Unicode}[n.Name.Space == davxml.CalDAV]
 	}
 
-	_, ok := collations[c]
-
-	return c, ok
+	return collate.Form(c)
 }
 
 // checkFilter refuses a filter that cannot be evaluated.
@@ -99,8 +73,7 @@ func invalidFilter(space, text string) error {
 
 // matchText compares values with a text-match.
 func matchText(n *node, values ...string) bool {
-	c, _ := collation(n)
-	form := collations[c]
+	form, _ := collation(n)
 	want := form(n.Text)
 	how, _ := n.Attr("match-type")
 
