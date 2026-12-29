@@ -88,11 +88,14 @@ func TestShares(t *testing.T) {
 	f.deliver()
 	eva.call("ShareNotification/get", `{"accountId":"eva","ids":null}`).
 		want(`list/0/objectId = "$c"`, `list/0/objectAccountId = "max-1"`, "list/0/oldRights = null", "list/0/newRights/mayReadItems = true", `list/0/changedBy/principalId = "max-1"`, "list/1 = -").
-		keep("n = list/0/id")
+		keep("n = list/0/id", "news = state")
+	eva.call("ShareNotification/changes", `{"accountId":"eva","sinceState":"$news"}`).want("created = []", "hasMoreChanges = false")
 	eva.call("ShareNotification/query", `{"accountId":"eva","filter":{"objectType":"AddressBook"}}`).want("ids = []")
 	eva.call("ShareNotification/query", `{"accountId":"eva","filter":{"operator":"NOT","conditions":[{"objectType":"AddressBook"}]}}`).want(`ids = ["$n"]`)
 	eva.call("ShareNotification/get", at+`"ids":null}`).want(`type = "accountNotSupportedByMethod"`)
 	eva.call("ShareNotification/set", `{"accountId":"eva","destroy":["$n"],"create":{"a":{}}}`).want(`destroyed = ["$n"]`, `notCreated/a/type = "forbidden"`)
+	eva.call("ShareNotification/changes", `{"accountId":"eva","sinceState":"$news"}`).want(`destroyed = ["$n"]`, "created = []")
+	eva.call("ShareNotification/queryChanges", `{"accountId":"eva","sinceQueryState":"$news"}`).want(`removed = ["$n"]`, "added = []")
 
 	// More rights change what she sees, so a state from before says nothing.
 	f.call("Calendar/set", `{"update":{"$c":{"shareWith/eva":{`+writing+`}}}}`).want("notUpdated = {}")
@@ -186,6 +189,7 @@ func TestPrincipals(t *testing.T) {
 	f.call("Principal/query", `{"filter":{"operator":"OR","conditions":[{"name":"1"},{"name":"2"},{"name":"3"},{"name":"4"},{"name":"5"},{"name":"6"}]}}`).want(`type = "requestTooLarge"`)
 	f.call("Principal/set", `{"create":{"a":{}},"destroy":["max-1"]}`).want(`notCreated/a/type = "forbidden"`, `notDestroyed/max-1/type = "forbidden"`)
 	f.call("Principal/changes", `{"sinceState":"0"}`).want(`type = "cannotCalculateChanges"`)
+	f.call("Principal/queryChanges", `{"sinceQueryState":"0"}`).want(`type = "cannotCalculateChanges"`)
 
 	// A group gets a share, and so do those in it.
 	f.call("Calendar/set", `{"create":{"c":{"name":"Team","shareWith":{"$g":{"mayReadFreeBusy":true}}}}}`).want("notCreated = {}").keep("c = created/c/id")

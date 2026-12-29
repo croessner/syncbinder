@@ -160,7 +160,8 @@ tenants:
       # The private key that names this server to push services (VAPID), for
       # example from: openssl ecparam -name prime256v1 -genkey -noout
       # A new key ends all subscriptions, and the programs subscribe again.
-      # Without a key there is no push.
+      # Without a key there is no push. If a Director joins the subscriptions
+      # of the mail store and of this server, both need the same key.
       key_file: /etc/syncbinder/secrets/push.pem
       # Where the people who run a push service find you.
       contact: mailto:postmaster@example.com

@@ -11,7 +11,9 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/jsobj"
@@ -438,5 +440,87 @@ func TestDelegate(t *testing.T) {
 
 	if len(owner.collections(store.Calendar)) != 1 || len(owner.items(store.Event)) != 0 {
 		t.Error("the calendar is still there")
+	}
+}
+
+// TestAvailable gives every moment one status and hides from others what they may not see.
+func TestAvailable(t *testing.T) {
+	f := newFixture(t)
+	eva := f.person("eva")
+	c := f.collections(store.Calendar)[0]
+
+	at := func(uid, start, more string) *groupware.Draft {
+		i := event(t, uid, more, c.ID)
+		i.Data["start"] = "2026-01-05T" + start
+
+		return &groupware.Draft{New: i}
+	}
+
+	me := func(status string) string {
+		return `,"organizerCalendarAddress":"mailto:boss@example.org","participants":{"1":{"@type":"Participant","calendarAddress":"mailto:MAX@example.org"` + status + `}}`
+	}
+
+	drafts := []*groupware.Draft{at("sure", "09:00:00", ""), at("maybe", "09:30:00", `,"status":"tentative"`), at("secret", "12:00:00", `,"privacy":"secret"`),
+		at("declined", "15:00:00", me(`,"participationStatus":"declined"`)), at("asked", "17:00:00", me(""))}
+	if f.apply(store.Event, drafts...); drafts[4].Err != nil {
+		t.Fatal(drafts[4].Err)
+	}
+
+	if err := f.share(c, "p:eva", groupware.MayReadFreeBusy); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, c := range map[string]struct {
+		who  *fixture
+		want string
+	}{
+		"owner":  {f, "08:00-09:00 confirmed, 09:00-09:30 tentative, 11:00-12:00 confirmed, 16:00-17:00 unavailable"},
+		"others": {eva.at(f), "08:00-09:00 confirmed, 09:00-09:30 tentative, 16:00-17:00 unavailable"},
+	} {
+		c.who.read(func(ctx context.Context, r *groupware.Reader) error {
+			all, err := r.Available(ctx, time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 6, 0, 0, 0, 0, time.UTC), false)
+
+			var got []string
+			for _, s := range all {
+				got = append(got, s.Start.UTC().Format("15:04")+"-"+s.End.UTC().Format("15:04 ")+s.Status)
+			}
+
+			if text := strings.Join(got, ", "); text != c.want {
+				t.Errorf("%s: %s", name, text)
+			}
+
+			return err
+		})
+	}
+}
+
+// TestPersonalOccurrences keeps what somebody notes for single occurrences to themselves.
+func TestPersonalOccurrences(t *testing.T) {
+	f := newFixture(t)
+	eva := f.person("eva")
+	c := f.collections(store.Calendar)[0]
+
+	f.apply(store.Event, &groupware.Draft{New: event(t, "a", `,"recurrenceRule":{"frequency":"daily","count":3},"recurrenceOverrides":{"2026-01-07T09:00:00":{"title":"Other"}}`, c.ID)})
+
+	if err := f.share(c, "p:eva", groupware.MayReadItems|groupware.MayUpdatePrivate); err != nil {
+		t.Fatal(err)
+	}
+
+	eva = eva.at(f)
+	if err := eva.edit(eva.one("a"), func(o object) {
+		o["color"] = "red"
+		o["recurrenceOverrides"] = object{"2026-01-06T09:00:00": object{"color": "green"}, "2026-01-07T09:00:00": object{"title": "Other", "color": "blue"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hers, his := eva.one("a").Data, f.one("a").Data
+	if o := jsobj.Inner(hers["recurrenceOverrides"], "2026-01-07T09:00:00"); hers["color"] != "red" || o["color"] != "blue" || o["title"] != "Other" ||
+		jsobj.Inner(hers["recurrenceOverrides"], "2026-01-06T09:00:00")["color"] != "green" {
+		t.Errorf("she sees %v", hers)
+	}
+
+	if o := his["recurrenceOverrides"].(object); his["color"] != nil || len(o) != 1 || jsobj.Inner(o, "2026-01-07T09:00:00")["color"] != nil {
+		t.Errorf("he sees %v", his)
 	}
 }

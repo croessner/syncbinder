@@ -61,6 +61,8 @@ JMAP for calendars is written so that a server can offer the same data over CalD
 
 Checked in the source of nauthilus-director 1.3.0 and its guide `docs/operations/jmap.md`. A *service* there is a product besides the mail store, the *primary*, that owns named capabilities and data types.
 
+Version 1.4.0 closed the gaps for accounts, files, CalDAV and CardDAV. The next one joins principals, notices about shares and push subscriptions of several products (`shared_types`) and sends the question for free and busy times to SyncBinder. The rest of this section is the state before.
+
 **Works through configuration alone**
 
 - Several services per listener, each with its own backends, capabilities and data types.
@@ -284,11 +286,40 @@ Technical choices that follow from the decisions. They were not confirmed one by
 - **Backup.** The whole installation with the means of PostgreSQL. A tenant, a person, a calendar or an address book can be exported and read in again as iCalendar and vCard through the administration.
 - **Language and license.** Go and GPL-3.0-only, with the layout and tools of the sister projects.
 
+### Chosen for milestone 2
+
+These are technical choices too, not confirmed one by one.
+
+**Shares**
+
+- **Rights.** A calendar and an address book can be shared with a person or a group of Nauthilus, with the rights that JMAP names. Who has `mayShare` can share further, but nobody can give a right that they lack themselves, unless the other one already had it. The owner never stands in the list. SyncBinder accepts only a person that Nauthilus knows, and only a group that one of its users belongs to.
+- **What others see.** Of a private event only when it takes place, of a secret one nothing, in searches, changes and notices too. Name, color, order, alerts and personal notes of a shared calendar belong to each person who sees it.
+- **Subscribed at once.** A new share is visible without further steps, where the draft recommends to leave that to the person. Most CalDAV programs have no way to switch it on. Who deletes a shared calendar in such a program hides it, and only a JMAP program brings it back.
+- **Notices.** The notice of a share for a group describes the right that the group got. An event that moves between two calendars makes no notices of its removal and its creation for those who see both.
+- **Delegates** have all rights to all calendars and address books of a person, except seeing details of private events and anything of secret ones. Only the administration appoints them.
+- **Free and busy times.** Over JMAP they are given to everybody who may see them in at least one calendar. Over CalDAV they come with milestone 3.
+
+**In CalDAV and CardDAV**
+
+- A shared calendar appears in the home of the person who got it, because programs look nowhere else. It is there with its rights as WebDAV privileges, and the extension of Apple's Calendar Server for shares names the owner. A share is never offered first and accepted later: it is there.
+- That extension also lets the owner share a calendar, for reading or for writing, and names persons by their exact login. Finer rights that somebody has over JMAP stay as long as the kind does not change. If one of the named persons does not exist, nothing changes.
+- Address books are shared over JMAP and the administration only, because no program was found that does it over CardDAV. The proxy extension for delegates and the method `ACL` are not offered.
+
+**Persons in JMAP**
+
+- The ID of a person is the stable identifier, or the account name where the mail store uses that (`principal_ids`). The Director can join both products only if it is the same. An account name can pass to somebody else. Then Nauthilus decides who has it now, and the former holder is named by the identifier.
+- Persons are found by their exact name or address. Nobody can read a list of all people. The number of such questions is limited.
+
+**Push**
+
+- A subscription is bound to the login that made it: to the program for a token, to the password otherwise, of which only a keyed fingerprint is kept. It lives for seven days at most, and extending it needs a login. SyncBinder asks Nauthilus at most every hour whether the person still exists. A new push key ends all subscriptions.
+- Messages go only to addresses on the internet, unless the operator names networks, and never to one that did not confirm the code. The code is sent once.
+- With the Director in front, the mail store and SyncBinder need the same push key, because a program can subscribe with one key only, and each of the two sends a code of its own.
+- `CalendarAlert` comes with milestone 3.
+
 ### Later
 
 - **Full comparison with the OAuth draft.** Before its parts are switched on, its current version is compared line by line with Nauthilus, see 5.5.
-- **Rights.** Which rights a share can give, and what a delegate may do, for example answer invitations or see private events.
-- **Sharing over CalDAV and CardDAV.** Which extensions of which vendors SyncBinder speaks, or whether shares are set up over JMAP and administration only.
 - **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
 - **Incoming invitations.** Whether they are entered into the calendar at once or only shown. How ShardPost recognizes them and hands them over, and how forged ones are refused.
 - **Sender of an invitation.** Which account and address stand in it when a delegate acts, for a room, and for a person without a mailbox.

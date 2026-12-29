@@ -207,3 +207,64 @@ func TestRename(t *testing.T) {
 		t.Errorf("a new name: %v", err)
 	}
 }
+
+// TestStill asks again for a person who has a subscription, and for one whose name somebody typed.
+func TestStill(t *testing.T) {
+	k, p, _ := newChecker(t)
+
+	u, err := k.Check(withPassword("max", "secret"), config.JMAP)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	still := func(want, fails bool) {
+		t.Helper()
+
+		if ok, err := k.Still(t.Context(), u); ok != want || (err != nil) != fails {
+			t.Errorf("still there: %v, %v", ok, err)
+		}
+	}
+
+	still(true, false)
+
+	if who, err := k.find(t.Context(), u, "max"); err != nil || who == nil || who.Subject != "u1" || who.Name != "max@example.org" {
+		t.Errorf("found %+v, %v", who, err)
+	}
+
+	if who, err := k.find(t.Context(), u, "nobody"); err != nil || who != nil {
+		t.Errorf("found %+v, %v", who, err)
+	}
+
+	// A failure is no absence.
+	p.down = true
+
+	still(false, true)
+
+	if _, err := k.find(t.Context(), u, "max"); err == nil {
+		t.Error("nobody instead of a failure")
+	}
+
+	// The name belongs to somebody else now.
+	p.down = false
+	p.people["max@example.org"].id = "u2"
+
+	still(false, false)
+	delete(p.people, "max@example.org")
+	still(false, false)
+}
+
+// TestMark tells passwords and programs apart without naming them.
+func TestMark(t *testing.T) {
+	k, _, _ := newChecker(t)
+	k.Key = []byte("key")
+
+	first := k.mark("max", "one")
+	if first != k.mark("max", "one") || first == k.mark("max", "two") || first == k.mark("eva", "one") || strings.Contains(first, "one") {
+		t.Errorf("mark %s", first)
+	}
+
+	k.Key = []byte("other")
+	if first == k.mark("max", "one") {
+		t.Error("the mark does not depend on the key")
+	}
+}
