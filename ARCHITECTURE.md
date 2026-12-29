@@ -61,7 +61,7 @@ JMAP for calendars is written so that a server can offer the same data over CalD
 
 Checked in the source of nauthilus-director 1.3.0 and its guide `docs/operations/jmap.md`. A *service* there is a product besides the mail store, the *primary*, that owns named capabilities and data types.
 
-Version 1.4.0 closed the gaps for accounts, files, CalDAV and CardDAV. The next one joins principals, notices about shares and push subscriptions of several products (`shared_types`) and sends the question for free and busy times to SyncBinder. The rest of this section is the state before.
+Version 1.4.0 closed the gaps for accounts, files, CalDAV and CardDAV. The next one joins principals, notices about shares and push subscriptions of several products (`shared_types`), sends the question for free and busy times to SyncBinder and passes the alerts of events on. The rest of this section is the state before.
 
 **Works through configuration alone**
 
@@ -268,7 +268,8 @@ Whether an event makes somebody busy at all is a property of the event, also for
 - Mail carries both directions: invitations and cancellations from outside come in and are answered, and SyncBinder's own go out and their answers come in. ShardPost passes all of these on, not only answers.
 - A message to be sent is stored in the same transaction as the event, with an ID of its own, and handed to SwitchPost afterwards. A failed instance loses none. SwitchPost must be able to recognize the ID, so that an uncertain handover is neither lost nor sent twice.
 - An answer changes only the state of the person who sent it, and only if it fits the event, its occurrence and its version. The time stamp in the answer decides between two answers to the same version, because mail can arrive in the wrong order.
-- Until milestone 3, SyncBinder does not announce to CalDAV clients that it sends invitations. A JMAP change that asks for a message to somebody is refused with `noSupportedScheduleMethods`, because the server can reach no address yet, and is not saved silently.
+- Without a connection to SwitchPost, SyncBinder does not announce to CalDAV clients that it sends invitations. A JMAP change that asks for a message to somebody is then refused with `noSupportedScheduleMethods`, because the server can reach nobody, and is not saved silently.
+- How each of these is done stands under [Chosen for milestone 3](#chosen-for-milestone-3).
 
 ## 4. Choices and open questions
 
@@ -278,8 +279,8 @@ Technical choices that follow from the decisions. They were not confirmed one by
 
 - **Tenant.** The tenant name of Nauthilus holds. Each tenant has its own listener in SyncBinder, and one of the Director in front of it. One Director listener for several tenants can follow later. ShardPost stays as it is: an operator with several tenants gives each its own.
 - **JMAP account ID.** The stable identifier, see 2.8. A person without a mailbox has one too. The Director builds a JMAP session without the mail store for it, see 5.3.
-- **Files.** The owner of a file is named by its ID: those of SyncBinder begin with a fixed prefix, by which the Director sends a download to it. An upload goes to the mail store if the login is good for mail and the person has a mailbox, otherwise to SyncBinder, because a login for calendars alone must not reach the mail store. If an object refers to a file of the mail store, SyncBinder fetches it with the login of the user, as SwitchPost fetches messages, and keeps a copy in PostgreSQL. The copy has an ID of SyncBinder's own. The object refers to that one, and the answer to the write names it, as RFC 8620, section 6, provides. An ID is good only in the account it was uploaded to. A file that belongs to an event or contact is given only to a login that is good for that kind of data and may see the object; an upload that no object refers to only to the person who uploaded it. **Known gap:** RFC 8620 lets a mail in the same account refer to a file of an event. ShardPost cannot fetch it yet and answers `blobNotFound`; a program has to download the file and upload it again. ShardPost learns this with milestone 3, when mail and calendar work together anyway.
-- **Alerts.** Milestone 1 stores alerts and delivers them to the programs, which show them. It sends no alerts by mail and no `CalendarAlert`. The draft requires the latter of every server that names the capability for calendars (section 6.4), so milestone 1 supports the draft in part, and the documentation says so. Both come with milestone 3. News about changes in calendars and address books reach programs through the event stream in milestone 1; web push for them follows with milestone 2.
+- **Files.** The owner of a file is named by its ID: those of SyncBinder begin with a fixed prefix, by which the Director sends a download to it. An upload goes to the mail store if the login is good for mail and the person has a mailbox, otherwise to SyncBinder, because a login for calendars alone must not reach the mail store. If an object refers to a file of the mail store, SyncBinder fetches it with the login of the user, as SwitchPost fetches messages, and keeps a copy in PostgreSQL. The copy has an ID of SyncBinder's own. The object refers to that one, and the answer to the write names it, as RFC 8620, section 6, provides. An ID is good only in the account it was uploaded to. A file that belongs to an event or contact is given only to a login that is good for that kind of data and may see the object; an upload that no object refers to only to the person who uploaded it. RFC 8620 also lets a mail in the same account refer to a file of an event. ShardPost then fetches it the same way (`jmap.file_service`, after 0.58.1).
+- **Alerts.** Milestone 1 stores alerts and delivers them to the programs, which show them. Alerts by mail and `CalendarAlert`, which the draft requires (section 6.4), come with milestone 3. News about changes in calendars and address books reach programs through the event stream in milestone 1; web push for them follows with milestone 2.
 - **Stored form.** JSCalendar and JSContact lead. What they cannot express stays in the object, in the properties that the conversion standards provide for it. The text that a DAV program wrote is not kept: programs get text that SyncBinder writes from the object. The answer to a write therefore carries no ETag, as RFC 4791, section 5.3.4, demands, and the program fetches the text again. When a program overwrites an object, only what differs between its text and the text it was given counts as a change, so properties that iCalendar or vCard cannot carry survive.
 - **Equal UIDs.** An event or contact can lie in several calendars or address books of an account, as JMAP provides. If a DAV program writes an object with a known UID into a second collection, it is added there if its content is the same, which also covers moving it by a copy and a deletion. Only the name of the program, the form of the text and, for events without an organizer, the time stamps of the last change do not count in the comparison. The version number (`SEQUENCE`), all data for invitations and all unknown properties do. If the content differs, the write is refused with 403 and an error element of SyncBinder's own; `no-uid-conflict` of the standard is only for a conflict within the collection. `COPY` and `MOVE` follow the same rule. An object in two collections is one object: a change in one shows in both, with a new ETag in both, and a deletion removes it from that collection only.
 - **News between instances.** An instance that commits a change tells the others through `NOTIFY` of PostgreSQL. That message is only a hint: each instance also reads the change counters regularly, so a lost one delays news and loses none.
@@ -317,12 +318,43 @@ These are technical choices too, not confirmed one by one.
 - With the Director in front, the mail store and SyncBinder need the same push key, because a program can subscribe with one key only, and each of the two sends a code of its own.
 - `CalendarAlert` comes with milestone 3.
 
+### Chosen for milestone 3
+
+These are technical choices too, not confirmed one by one.
+
+**Messages that go out**
+
+- **One way for everybody.** People of the same organization get their messages by mail too, and ShardPost hands them back. So there is one way with one set of rules, and everybody has the mail as proof. SyncBinder recognizes what it sent itself by the ID of the message.
+- **SwitchPost decides about the sender.** The sender is the calendar address of the person whose calendar it is, and SwitchPost checks that the account may use it. If a delegate acts, `SENT-BY` names them. Somebody without an address of their own sends nothing.
+- **When.** Over JMAP a message goes out only if the program asks for it, over CalDAV always, as both standards want. Nobody is told about an event that is over. What a program may tell by itself (`SCHEDULE-AGENT=CLIENT`) is left to it.
+- **The version number.** SyncBinder raises `SEQUENCE` if the program did not. Over CalDAV it does so when the time or the rule of a series changes, and then asks for new answers.
+- **Limits.** 1000 messages for one account in a day, and files up to 1 MiB in one mail. Larger ones stay out of the mail.
+
+**Messages that come in**
+
+- **ShardPost hands them over** through the administration of SyncBinder, with a token that is good for nothing else, after the mail has been delivered. What a script discarded, what lies in the junk mailbox and what goes to a public folder is not handed over. If SyncBinder does not answer, ShardPost tries again for three days, also after 401, 403 and 404, because an operator corrects those.
+- **Who is believed.** `From` is only a claim. A message from outside counts only if the mail server in front found that it passes DMARC, and the address in `From` is the organizer for an invitation, or the participant for an answer. Everything else is left to the person who reads the mail.
+- **Entered at once.** An invitation is entered into the default calendar, without an answer. The operator can switch that off (`invitations: ignore`). Changes and cancellations of events that are there are entered either way; a cancelled event stays and is marked. An older version or an older time stamp changes nothing.
+- **Answers** change the state of the person who gave them, and the other participants are not told by mail.
+
+**In CalDAV**
+
+- Scheduling is automatic (RFC 6638). The inbox exists, because programs look for it, and it is always empty: messages are already entered.
+- An attendee may change everything in their own copy, also the title or the time. The organizer hears of the answer only, and the next message of the organizer overwrites the rest. The standard would allow to refuse such changes, but programs then show errors for harmless ones.
+- Free and busy times of others are given to those who may see them, as over JMAP. For everybody else the answer is `3.8`, and people outside get no request by mail.
+
+**Alerts**
+
+- An alert rings for the owner of the calendar and for everybody with whom it is shared, each with their own alerts, and never for an event that is cancelled or that they declined.
+- It goes out as `CalendarAlert` in the event stream and by push. One with the action `email` is sent as a mail to the own address, and is then marked as acknowledged so that it goes out once.
+- Alerts ring up to 400 days before the event and up to 35 days after it. Those further away stay stored and do not ring. One that is more than twelve hours late, for example after an outage, is left out. At most 60 alerts go to one person in an hour.
+- Several instances share the work through the database, and each alert belongs to one of them.
+
 ### Later
 
 - **Full comparison with the OAuth draft.** Before its parts are switched on, its current version is compared line by line with Nauthilus, see 5.5.
 - **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
-- **Incoming invitations.** Whether they are entered into the calendar at once or only shown. How ShardPost recognizes them and hands them over, and how forged ones are refused.
-- **Sender of an invitation.** Which account and address stand in it when a delegate acts, for a room, and for a person without a mailbox.
+- **Sender of an invitation.** Which account and address stand in it for a room.
 - **Rooms.** SyncBinder manages them, but an invitation needs a mail address that arrives somewhere.
 - **People who leave.** What happens to the calendars, shares and future events of a user whom Nauthilus no longer knows.
 - **Import** of existing calendars and address books: from which systems, and by whom.

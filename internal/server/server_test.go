@@ -345,7 +345,7 @@ func TestTwoInstances(t *testing.T) {
 	p := newPeers(t)
 	one, two := p.start(), p.start()
 
-	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, two.front+"/jmap/eventsource?types=*&closeafter=no&ping=0", nil)
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, two.front+"/jmap/eventsource/?types=*&closeafter=no&ping=0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

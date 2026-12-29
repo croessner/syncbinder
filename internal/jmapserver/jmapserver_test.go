@@ -256,6 +256,8 @@ func TestSession(t *testing.T) {
 		{"POST", "/jmap/api", "{", "", 400},
 		{"POST", "/jmap/api", `{"using":["urn:x"],"methodCalls":[]}`, "", 400},
 		{"GET", "/jmap/eventsource", "", "", 400},
+		{"GET", "/jmap/eventsource/", "", "", 400},
+		{"POST", "/jmap/api/", "{", "", 400},
 		{"GET", "/jmap/download/other/x/y", "", "", 404},
 		{"GET", "/jmap/download/max-1/x/y", "", "", 404},
 		{"POST", "/jmap/upload/other/", "x", "", 404},

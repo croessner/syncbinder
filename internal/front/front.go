@@ -39,7 +39,6 @@ import (
 const (
 	wellKnown = "/.well-known/"
 	metadata  = wellKnown + "oauth-protected-resource"
-	streams   = "/jmap/eventsource"
 
 	// slotWait is the longest wait for a place.
 	slotWait   = 5 * time.Second
@@ -362,7 +361,7 @@ func (f *Front) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 
 	f.metrics.requests.Inc(f.Tenant.Name, protocol, strconv.Itoa(w.status))
 
-	if path != streams {
+	if !jmapserver.IsStream(path) {
 		f.metrics.seconds.Observe(time.Since(begin).Seconds(), f.Tenant.Name, protocol)
 	}
 }
@@ -380,7 +379,7 @@ func (f *Front) serve(w http.ResponseWriter, r *http.Request, protocol string) {
 		return
 	}
 
-	if r.URL.Path == streams {
+	if jmapserver.IsStream(r.URL.Path) {
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		defer context.AfterFunc(f.ending, cancel)()

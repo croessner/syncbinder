@@ -141,14 +141,16 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, u *groupware.User
 	}
 }
 
-// route finds what answers a path, and sets its parts.
+// route finds what answers a path, and sets its parts. A program that reads the
+// session of the mail store may ask here by the same paths, which end with a
+// slash there.
 func (s *Server) route(r *http.Request) (method string, _ userHandler) {
 	switch path := r.URL.Path; {
-	case path == pathWellKnown || path == pathSession:
+	case is(path, pathWellKnown) || is(path, pathSession):
 		return http.MethodGet, s.session
-	case path == pathAPI:
+	case is(path, pathAPI):
 		return http.MethodPost, s.api
-	case path == pathEvents:
+	case IsStream(path):
 		return http.MethodGet, s.events.serve
 	case strings.HasPrefix(path, pathUpload):
 		r.SetPathValue("account", strings.TrimSuffix(path[len(pathUpload):], "/"))
@@ -169,6 +171,11 @@ func (s *Server) route(r *http.Request) (method string, _ userHandler) {
 
 	return "", nil
 }
+
+func is(path, wanted string) bool { return strings.TrimSuffix(path, "/") == wanted }
+
+// IsStream reports whether a path is that of the event streams.
+func IsStream(path string) bool { return is(path, pathEvents) }
 
 func fail(w http.ResponseWriter, p *problem) {
 	if p.Type == "" {

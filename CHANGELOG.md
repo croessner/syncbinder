@@ -3,5 +3,7 @@
 ## Unreleased
 
 - Calendars and contacts for one person over JMAP, CalDAV and CardDAV, with passwords, app passwords and OAuth access tokens.
+- Shared calendars and address books, delegates, free and busy times of others, notices about shares and web push.
+- Invitations, changes, cancellations and answers by mail, scheduling over CalDAV, and alerts as `CalendarAlert` and by mail.
 - Management over HTTP and gRPC, and the program `syncbinderctl`.
 - First version in development, see the [milestones](docs/developers/milestones.md).
