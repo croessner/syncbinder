@@ -10,11 +10,13 @@ SyncBinder is one server for calendars and contacts. It speaks JMAP, CalDAV and 
 
 ## What it does today
 
-- A person's own calendars and address books over CalDAV, CardDAV and JMAP on the same data, with free and busy times.
+- Calendars and address books over CalDAV, CardDAV and JMAP on the same data, shared with others or not, with free and busy times. Task lists over CalDAV.
+- Invitations and alerts by mail, through the sister projects. Rooms and equipment that can be booked.
+- An address book of the organization with the people that Nauthilus knows.
 - Several organizations in one installation, each with its own address, login server and limits.
 - Login with passwords, app passwords and access tokens, all checked by Nauthilus.
 - Several instances on one PostgreSQL database.
-- Administration over an [HTTP interface](docs/api/admin-v1.yaml) and `syncbinderctl`, with export and import of whole accounts, and a read-only MCP endpoint.
+- Administration over an [HTTP interface](docs/api/admin-v1.yaml) and `syncbinderctl`, with export and import of whole accounts, and a read-only MCP endpoint. `syncbinderctl fetch` copies from other CalDAV and CardDAV servers.
 
 ## Start
 

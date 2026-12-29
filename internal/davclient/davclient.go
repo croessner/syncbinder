@@ -38,12 +38,14 @@ type Client struct {
 	http           *http.Client
 	user, password string
 	home           string // the host that was named
+	self           string // the path of the person
 }
 
 // Collection is a calendar, a task list or an address book.
 type Collection struct {
 	URL         *url.URL
 	Contacts    bool
+	Foreign     bool // it belongs to somebody else
 	Name, Color string
 }
 
@@ -302,13 +304,13 @@ func (c *Client) homesFrom(ctx context.Context, at *url.URL, s service) ([]*url.
 			}
 		}
 
-		if len(homes) > 0 {
-			return homes, nil
+		href := f.props.Get(davxml.DAV, principal).Get(davxml.DAV, "href").Value()
+		if self, err := f.at.Parse(href); err == nil && href != "" {
+			c.self = strings.TrimRight(self.Path, "/")
 		}
 
-		href := f.props.Get(davxml.DAV, principal).Get(davxml.DAV, "href").Value()
-		if href == "" {
-			return nil, nil
+		if len(homes) > 0 || href == "" {
+			return homes, nil
 		}
 
 		if at, err = f.at.Parse(href); err != nil {
@@ -320,7 +322,7 @@ func (c *Client) homesFrom(ctx context.Context, at *url.URL, s service) ([]*url.
 }
 
 func (c *Client) collectionsIn(ctx context.Context, home *url.URL, s service) (all []*Collection, _ error) {
-	names := []*davxml.Node{davxml.New(davxml.DAV, "resourcetype"), davxml.New(davxml.DAV, "displayname"), davxml.New(davxml.Apple, "calendar-color")}
+	names := []*davxml.Node{davxml.New(davxml.DAV, "resourcetype"), davxml.New(davxml.DAV, "displayname"), davxml.New(davxml.DAV, "owner"), davxml.New(davxml.Apple, "calendar-color")}
 
 	found, err := c.ask(ctx, "PROPFIND", home, "1", propfind(names...))
 	if err != nil {
@@ -332,11 +334,23 @@ func (c *Client) collectionsIn(ctx context.Context, home *url.URL, s service) (a
 		contacts := kind.Get(davxml.CardDAV, "addressbook") != nil
 
 		if s.space == davxml.CardDAV && contacts || s.space == davxml.CalDAV && kind.Get(davxml.CalDAV, "calendar") != nil {
-			all = append(all, &Collection{f.at, contacts, f.props.Get(davxml.DAV, "displayname").Value(), f.props.Get(davxml.Apple, "calendar-color").Value()})
+			all = append(all, &Collection{f.at, contacts, c.foreign(f), f.props.Get(davxml.DAV, "displayname").Value(), f.props.Get(davxml.Apple, "calendar-color").Value()})
 		}
 	}
 
 	return all, nil
+}
+
+// foreign reports whether a server says that a collection is of somebody else.
+func (c *Client) foreign(f found) bool {
+	if f.props.Get(davxml.DAV, "resourcetype").Get(davxml.Server, "shared") != nil {
+		return true
+	}
+
+	href := f.props.Get(davxml.DAV, "owner").Get(davxml.DAV, "href").Value()
+	owner, err := f.at.Parse(href)
+
+	return href != "" && err == nil && c.self != "" && strings.TrimRight(owner.Path, "/") != c.self
 }
 
 // Objects calls f with the texts of all objects of a collection, some at a time.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/croessner/syncbinder/internal/davserver"
 	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/store"
 	"github.com/croessner/syncbinder/internal/storetest"
 )
 
@@ -29,6 +30,23 @@ func (f *fixture) other() *httptest.Server {
 	}}
 
 	if err := s.Open(f.Context(), u, nil); err != nil {
+		f.Fatal(err)
+	}
+
+	// Somebody else shares a calendar.
+	more := &groupware.User{Subject: "p", Attribute: "uid", Name: "p@example.net", Calendars: true, Contacts: true, Tenant: u.Tenant}
+	if err := s.Open(f.Context(), more, nil); err != nil {
+		f.Fatal(err)
+	}
+
+	if err := s.Write(f.Context(), more, func(w *groupware.Writer) error {
+		all, err := w.Collections(f.Context(), store.Calendar)
+		if err != nil {
+			return err
+		}
+
+		return w.Share(f.Context(), all[0], map[string]groupware.Rights{"o": groupware.MayReadItems})
+	}); err != nil {
 		f.Fatal(err)
 	}
 
@@ -121,6 +139,10 @@ func TestFetch(t *testing.T) {
 	}
 
 	if got := fields(f.run("", args("--replace")...)); !strings.Contains(got, "default (calendar) 0 2 0 0") {
+		t.Error(got)
+	}
+
+	if got := f.run("", args("--list")...); strings.Count(got, "somebody else") != 1 {
 		t.Error(got)
 	}
 

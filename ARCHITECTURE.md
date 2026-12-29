@@ -118,7 +118,7 @@ Nauthilus does not name the tenant in its answer. Whoever asks must know it befo
 
 ### 2.6 Users and groups in Nauthilus
 
-Nauthilus checks a login, looks up one account and lists accounts (`api/auth/v1/auth.proto`). The answer for one account names its groups. No call lists the groups or the members of a group. Sharing with a group works with that. Searching for a group and inviting its members needs an addition to Nauthilus.
+Nauthilus checks a login, looks up one account and lists accounts (`api/auth/v1/auth.proto`). The answer for one account names its groups. Together that gives the names and addresses of all people, see [milestone 4](#chosen-for-milestone-4). No call lists the groups or the members of a group. Sharing with a group works with that. Searching for a group and inviting its members needs an addition to Nauthilus.
 
 ### 2.7 Outlook
 
@@ -350,14 +350,41 @@ These are technical choices too, not confirmed one by one.
 - Alerts ring up to 400 days before the event and up to 35 days after it. Those further away stay stored and do not ring. One that is more than twelve hours late, for example after an outage, is left out. At most 60 alerts go to one person in an hour.
 - Several instances share the work through the database, and each alert belongs to one of them.
 
+### Chosen for milestone 4
+
+These are technical choices too, not confirmed one by one.
+
+**Task lists**
+
+- **A kind of their own.** A task list holds tasks only and a calendar holds events only. CalDAV programs keep them apart the same way (`supported-calendar-component-set`), and a list that a program creates for both becomes a calendar. Every person gets a first task list.
+- **Over CalDAV only.** The draft for tasks in JMAP is not finished, so JMAP does not show them yet. They are stored as JSCalendar tasks, so nothing has to be converted when it is.
+- **Time.** A task without a start can repeat by the time it is due. A task without any time belongs to every period that a program asks for.
+- **Shares** work as for calendars, over the administration and the sharing extension in CalDAV.
+
+**Rooms and equipment**
+
+- **An account without a person.** A room has one calendar, a mail address that names it in invitations, and nobody can log in as it. The administration creates it. Everybody of the tenant sees when it is taken.
+- **Booked by invitation.** Somebody invites the address of the room. The room answers within seconds: accepted if it is free, declined if not. No mail is sent for it, so the address needs no mailbox. Only people of the same tenant can book.
+- **Series.** Conflicts are looked for up to three years ahead. A series that meets another booking in that time is declined as a whole.
+
+**Address book of the organization**
+
+- **From Nauthilus as it is.** SyncBinder asks Nauthilus for the names of all accounts and then for each of them. Both calls exist, and the answer for one person carries the attributes that Nauthilus is set up to return. The operator says which one is the name, the mail address or the telephone number. An addition to Nauthilus is not needed.
+- **An address book like others.** It belongs to an account without a person and is shared with everybody of the tenant for reading, so all programs show it over CardDAV and JMAP. It is off unless the operator switches it on, because then everybody can read the list of all people.
+- **Kept up to date** every six hours by one instance. Only what differs is written. A failure, or an answer without any person, changes nothing and is tried again after a few minutes.
+
+**Import**
+
+- **Files** in iCalendar and vCard are read in through the administration, for one calendar or address book at a time. That also covers systems that can only export, such as Exchange.
+- **Other servers.** `syncbinderctl fetch` reads everything of one person from a server with CalDAV or CardDAV, with that person's name and password there, and writes it through the administration. It changes nothing on the other server, can be repeated, and sends no invitations. The password goes only over an encrypted connection and only to the domain that was named.
+
 ### Later
 
 - **Full comparison with the OAuth draft.** Before its parts are switched on, its current version is compared line by line with Nauthilus, see 5.5.
 - **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
-- **Sender of an invitation.** Which account and address stand in it for a room.
-- **Rooms.** SyncBinder manages them, but an invitation needs a mail address that arrives somewhere.
+- **Rooms for people outside.** An invitation from another organization would need a mailbox for the room and a sender for its answers.
+- **Tasks in JMAP,** when the draft for them is finished.
 - **People who leave.** What happens to the calendars, shares and future events of a user whom Nauthilus no longer knows.
-- **Import** of existing calendars and address books: from which systems, and by whom.
 - **Gaps in the Director.** Which of them are closed there and which are solved in SyncBinder. [Section 6](#6-milestones) proposes the order.
 - **Outlook add-in.** Not tested yet, in particular with shared calendars, invitations and task lists.
 - **Large attachments.** In PostgreSQL, or later in Ceph.
@@ -427,7 +454,7 @@ One gap concerns JMAP. The Director asks once, for `jmap`. A password for the ca
 - Always asks for consent and says there that nobody has verified the program. `skip_consent` is not allowed with it.
 - Forgives a lost answer when a refresh token is renewed. Today the old token is used up at once, and a repeated request revokes the login. With this profile a repeated request with the previous token gets the same new token until the new one, or the access token issued with it, is first used. After that the old rule applies. The time for it is limited as well. All conditions of section 6.4 of the draft hold.
 
-**Later releases.** Listing groups and their members (2.6) is needed when somebody searches for a group in milestone 2. Names and addresses of all people are needed in milestone 4. Both become new calls with a scope of their own, limited to one tenant and answered in pages.
+**Later releases.** Listing groups and their members (2.6) is needed when somebody searches for a group in milestone 2. It becomes a new call with a scope of its own, limited to one tenant and answered in pages. The address book of the organization needs nothing new, see [milestone 4](#chosen-for-milestone-4).
 
 ### 5.5 Scope names
 
@@ -442,7 +469,7 @@ What the draft asks and Nauthilus has: proof keys (PKCE) with `S256`, public cli
 | 1 | Foundation: PostgreSQL, tenants, login with tokens and passwords through Nauthilus, a person's own calendars and address books over CalDAV, CardDAV and JMAP, with the free and busy times of one's own calendars, which CalDAV requires | The Director passes CalDAV and CardDAV on, serves the metadata of RFC 9728, checks scopes for each product, serves JMAP without a mailbox and finds the owner of a file, see 5.3. Nauthilus 4.4.0, see 5.4 |
 | 2 | Working together: sharing, delegation, free and busy times | Shared accounts, free and busy times, notices about shares and web push in the Director, see 2.2. A share with a person or group works by exact name through Nauthilus today; searching for them needs an addition there, see 2.6 |
 | 3 | Invitations and alerts by mail, `CalendarAlert` | `CalendarAlert` in the event stream and web push of the Director. Submission through SwitchPost. ShardPost passes incoming invitations, cancellations and answers on and fetches files of SyncBinder for a mail |
-| 4 | Rooms, address book of the organization, task lists, import of existing data | Names and addresses of all people from Nauthilus, which lists account names only today |
+| 4 | Rooms, address book of the organization, task lists, import of existing data | Nothing: Nauthilus lists the accounts and describes each of them |
 
 Free and busy times of others come over JMAP in milestone 2. The query for free and busy times within a calendar (RFC 4791, section 7.10) belongs to CalDAV itself and comes with milestone 1. CalDAV programs ask for the times of other people through the same feature that announces invitations ([RFC 6638](https://www.rfc-editor.org/rfc/rfc6638.html), section 5), so they get them with milestone 3.
 

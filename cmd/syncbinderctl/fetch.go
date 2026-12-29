@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/croessner/syncbinder/internal/credfile"
 	"github.com/croessner/syncbinder/internal/davclient"
 	"github.com/croessner/syncbinder/internal/davserver"
+	"github.com/croessner/syncbinder/internal/groupware"
 )
 
 const (
@@ -58,7 +60,8 @@ func (c *ctl) fetch() *cobra.Command {
 URL is the address of the other server. SyncBinder reads there as the person,
 and changes nothing. A collection goes into the one that has the same last part
 of its address, which is created if it is missing. Tasks among events go into a
-task list of their own. The command can be repeated: what is there already stays
+task list of their own. What belongs to somebody else, and is only shared with
+the person, is left out unless --only names it. The command can be repeated: what is there already stays
 as it is, unless --replace is set. Nobody gets an invitation.`
 
 	s := cmd.Flags()
@@ -108,9 +111,9 @@ func (f *fetching) run(cmd *cobra.Command, address string) error {
 	}
 
 	if f.list {
-		f.rows = [][]string{{"PATH", "KIND", "NAME"}}
+		f.rows = [][]string{{"PATH", "KIND", "OF", "NAME"}}
 		for _, one := range all {
-			f.rows = append(f.rows, []string{one.Path(), map[bool]string{true: kindContacts, false: kindCalendar}[one.Contacts], one.Name})
+			f.rows = append(f.rows, []string{one.Path(), generalKind(one), map[bool]string{true: "somebody else", false: "the person"}[one.Foreign], one.Name})
 		}
 
 		return f.show(cmd)
@@ -138,6 +141,12 @@ func (f *fetching) copyAll(cmd *cobra.Command, all []*davclient.Collection) erro
 	f.there, f.rows = a.Collections, [][]string{reportHead}
 
 	for _, one := range all {
+		if one.Foreign && len(f.only) == 0 {
+			f.rows = append(f.rows, reportRows(one.Path()+" (of somebody else, left out)", &davserver.Report{})...)
+
+			continue
+		}
+
 		if err := f.copy(cmd.Context(), one); err != nil {
 			return errors.Join(fmt.Errorf("%s: %w", one.Path(), err), f.show(cmd))
 		}
@@ -192,10 +201,18 @@ func (f *fetching) copy(ctx context.Context, from *davclient.Collection) error {
 	}
 
 	if len(reports) == 0 {
-		f.rows = append(f.rows, reportRows(from.Path()+" (empty)", &davserver.Report{})...)
+		f.rows = append(f.rows, reportRows(from.Path()+" ("+generalKind(from)+", empty)", &davserver.Report{})...)
 	}
 
 	return err
+}
+
+func generalKind(from *davclient.Collection) string {
+	if from.Contacts {
+		return kindContacts
+	}
+
+	return kindCalendar
 }
 
 func kindOf(from *davclient.Collection, text string) string {
@@ -266,16 +283,24 @@ func uidOf(text string) string {
 	return "without UID"
 }
 
-// place finds or creates the collection that a copy goes into.
-func (f *fetching) place(ctx context.Context, from *davclient.Collection, kind string) (string, error) {
-	path, name := from.Path(), from.Name
-	if name == "" {
-		name = path
+// newPath is the last part of the address that a copy gets.
+func newPath(from *davclient.Collection, kind string) string {
+	path := from.Path()
+
+	if _, _, hosted := groupware.ReadHostedName(path); hosted {
+		path = "from-" + path // names like this belong to SyncBinder
 	}
 
 	if kind == kindTasks {
 		path += "-tasks"
 	}
+
+	return path
+}
+
+// place finds or creates the collection that a copy goes into.
+func (f *fetching) place(ctx context.Context, from *davclient.Collection, kind string) (string, error) {
+	path, name := newPath(from, kind), cmp.Or(from.Name, from.Path())
 
 	for _, c := range f.there {
 		if c.Kind == kind && (c.ID == f.into || f.into == "" && c.Path == path) {

@@ -36,6 +36,7 @@
 |---|---|
 | `internal/davserver`, `internal/davxml` | CalDAV and CardDAV, and whole collections as files |
 | `internal/jmapserver` | JMAP for calendars and contacts |
+| `internal/davclient` | Reading from another CalDAV or CardDAV server, for `syncbinderctl fetch` |
 | `internal/collate` | Order and comparison of texts in searches |
 
 **Data**
