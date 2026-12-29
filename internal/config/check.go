@@ -5,7 +5,6 @@
 package config
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -31,10 +30,7 @@ const (
 var Protocols = []string{CalDAV, CardDAV, JMAP}
 
 // What can identify a person in JMAP.
-const (
-	PrincipalSubject = "subject"
-	PrincipalName    = "name"
-)
+const ()
 
 // Roles of a token for the administration.
 const (
@@ -213,7 +209,6 @@ func (t *Tenant) check(k *checker, at string) {
 		k.wrong(at+"name", "is no name of small letters, digits and hyphens")
 	}
 
-	k.oneOf(at+"principal_ids", cmp.Or(t.PrincipalIDs, PrincipalSubject), PrincipalSubject, PrincipalName)
 	k.needed(at, "time_zone", t.TimeZone, "calendar_name", t.CalendarName, "task_list_name", t.TaskListName, "address_book_name", t.AddressBookName, "public_url", t.PublicURL)
 
 	if t.PublicURL != "" {

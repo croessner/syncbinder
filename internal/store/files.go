@@ -44,6 +44,19 @@ func (c *Change) AddFile(ctx context.Context, f *File, by string) error {
 	return wrap(err)
 }
 
+// MakeRoom deletes files that nothing refers to, the oldest first, until those
+// that a person uploaded take at most so many bytes. One of them stays.
+func (c *Change) MakeRoom(ctx context.Context, by, but string, most int64) error {
+	const old = `SELECT id FROM (SELECT f.id, sum(f.size) OVER (ORDER BY f.uploaded DESC, f.id) AS total FROM files f
+		WHERE f.tenant = $1 AND f.account = $2 AND $3 = ANY(f.by) AND f.id <> $4
+		AND NOT EXISTS (SELECT 1 FROM file_uses u WHERE u.tenant = f.tenant AND u.account = f.account AND u.file = f.id)) waiting WHERE total > $5`
+
+	_, err := c.q.Exec(ctx, `WITH old AS (`+old+`), others AS (UPDATE files SET by = array_remove(by, $3) WHERE tenant = $1 AND account = $2 AND id IN (SELECT id FROM old) AND by <> ARRAY[$3])
+		DELETE FROM files WHERE tenant = $1 AND account = $2 AND id IN (SELECT id FROM old) AND by = ARRAY[$3]`, c.Tenant, c.ID, by, but, most)
+
+	return wrap(err)
+}
+
 // File returns a file.
 func (v *View) File(ctx context.Context, id string) (*File, error) {
 	return one(ctx, v.q, func(row pgx.CollectableRow) (*File, error) {
@@ -79,7 +92,7 @@ func (c *Change) UseFiles(ctx context.Context, item string, ids []string) error 
 	return wrap(err)
 }
 
-// Usage is what an account holds.
+// Usage is what an account holds, without files that nothing refers to.
 type Usage struct {
 	Items, ItemBytes, Files, FileBytes int64
 }
@@ -89,7 +102,8 @@ func (v *View) Usage(ctx context.Context) (u Usage, err error) {
 	err = v.q.QueryRow(ctx, `SELECT o.n, o.size + s.size, f.n, f.size FROM
 		(SELECT count(*) n, coalesce(sum(size), 0) size FROM objects WHERE tenant = $1 AND account = $2) o,
 		(SELECT coalesce(sum(size), 0) size FROM object_settings WHERE tenant = $1 AND account = $2) s,
-		(SELECT count(*) n, coalesce(sum(size), 0) size FROM files WHERE tenant = $1 AND account = $2) f`, v.Tenant, v.ID).
+		(SELECT count(*) n, coalesce(sum(size), 0) size FROM files f WHERE tenant = $1 AND account = $2
+			AND EXISTS (SELECT 1 FROM file_uses u WHERE u.tenant = f.tenant AND u.account = f.account AND u.file = f.id)) f`, v.Tenant, v.ID).
 		Scan(&u.Items, &u.ItemBytes, &u.Files, &u.FileBytes)
 
 	return u, wrap(err)

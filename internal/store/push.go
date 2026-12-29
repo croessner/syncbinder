@@ -152,6 +152,15 @@ func (s *Store) TakeSubscriptions(ctx context.Context, tenant string, lease time
 		WHERE s.tenant = t.tenant AND s.account = t.account AND s.id = t.id RETURNING `+subscriptionColumns, tenant, lease, limit)
 }
 
+// Ask notes that the address of a new subscription is about to be asked for its
+// confirmation. It reports false if that was tried before.
+func (s *Store) Ask(ctx context.Context, tenant string, n *Subscription) (bool, error) {
+	t, err := s.pool.Exec(ctx, `UPDATE subscriptions SET asked = true WHERE tenant = $1 AND account = $2 AND id = $3 AND lease = $4 AND NOT asked`,
+		tenant, n.Account, n.ID, n.Lease)
+
+	return t.RowsAffected() > 0, wrap(err)
+}
+
 // Keep prolongs the lease of a subscription and notes that the first alerts were
 // told. Without the lease it is ErrNotFound.
 func (s *Store) Keep(ctx context.Context, tenant string, n *Subscription, alerts int, lease time.Duration) error {

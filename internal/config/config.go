@@ -138,9 +138,7 @@ type Tenant struct {
 	Push            Push      `yaml:"push"`
 	Mail            Mail      `yaml:"mail"`
 	Directory       Directory `yaml:"directory"`
-	// PrincipalIDs is what identifies persons to JMAP clients: subject or name.
-	PrincipalIDs string `yaml:"principal_ids"`
-	Limits       Limits `yaml:"limits"`
+	Limits          Limits    `yaml:"limits"`
 }
 
 // Directory is the address book of the organization. Without a name there is

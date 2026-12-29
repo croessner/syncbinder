@@ -151,7 +151,7 @@ func eventGet(ctx context.Context, t *turn, args object) (any, *methodError) {
 
 	for _, s := range []*string{q.before, q.after} {
 		if s != nil {
-			if _, err := time.Parse(time.RFC3339, *s); err != nil || !strings.HasSuffix(*s, "Z") {
+			if _, err := caltime.ParseUTCSeconds(*s); err != nil {
 				return nil, invalidArguments("a time has to be in UTC")
 			}
 		}

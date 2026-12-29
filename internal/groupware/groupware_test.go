@@ -416,7 +416,7 @@ func TestQuota(t *testing.T) {
 	}
 
 	if err := f.write(func(ctx context.Context, w *groupware.Writer) error {
-		_, err := w.Upload(ctx, "text/plain", []byte("0123456789"))
+		_, err := w.Upload(ctx, "text/plain", []byte("0123456789x"))
 
 		return err
 	}); !errors.Is(err, groupware.ErrOverQuota) {

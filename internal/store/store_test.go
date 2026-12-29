@@ -596,6 +596,12 @@ func TestSubscriptionLease(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for i, want := range []bool{false, true, false} {
+		if first, err := s.Ask(t.Context(), "t", []*store.Subscription{late, next, next}[i]); err != nil || first != want {
+			t.Fatal(i, first, err)
+		}
+	}
+
 	late.Failures = 7
 	if err := s.Told(t.Context(), "t", late, 0, 0, true); err != nil {
 		t.Fatal(err)

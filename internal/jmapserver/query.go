@@ -7,6 +7,7 @@ package jmapserver
 import (
 	"cmp"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"slices"
 	"strings"
@@ -22,11 +23,30 @@ import (
 
 // comparator is one step of the order (RFC 8620, section 5.5).
 type comparator struct {
-	Property  string `json:"property"`
-	Ascending *bool  `json:"isAscending"`
-	Collation string `json:"collation"`
+	property, collation string
+	ascending           bool
 
 	form func(string) string
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (c *comparator) UnmarshalJSON(b []byte) error {
+	c.ascending = true
+
+	var o object
+	if err := json.Unmarshal(b, &o); err != nil {
+		return err
+	}
+
+	if err := o.take(map[string]any{"property": &c.property, "isAscending": &c.ascending, "collation": &c.collation}); err != nil {
+		return err
+	}
+
+	if c.property == "" {
+		return invalidArguments("a sort has no property")
+	}
+
+	return nil
 }
 
 // queryRequest has the arguments of a /query.
@@ -213,15 +233,11 @@ var sortable = map[store.Kind][]string{
 // prepare checks the filter and the order.
 func (s *search) prepare(r *groupware.Reader) error {
 	for _, c := range s.Sort {
-		if c == nil {
-			return invalidArguments("sort has a value that is no object")
+		if !slices.Contains(sortable[s.kind], c.property) {
+			return &methodError{Type: errUnsupportedSort, Description: "cannot sort by " + clip(c.property)}
 		}
 
-		if !slices.Contains(sortable[s.kind], c.Property) {
-			return &methodError{Type: errUnsupportedSort, Description: "cannot sort by " + clip(c.Property)}
-		}
-
-		form, ok := collate.Form(cmp.Or(c.Collation, collate.Unicode))
+		form, ok := collate.Form(cmp.Or(c.collation, collate.Unicode))
 		if !ok {
 			return &methodError{Type: errUnsupportedSort, Description: "unknown collation"}
 		}
@@ -282,7 +298,7 @@ func (s *search) run(ctx context.Context, r *groupware.Reader) ([]string, error)
 	slices.SortFunc(rows, func(a, b row) int {
 		for i, c := range s.Sort {
 			n := strings.Compare(a.keys[i], b.keys[i])
-			if c.Ascending != nil && !*c.Ascending {
+			if !c.ascending {
 				n = -n
 			}
 
@@ -384,17 +400,17 @@ func (s *search) keys(id string, o groupware.Object, start time.Time) []string {
 	keys := make([]string, len(s.Sort))
 
 	for i, c := range s.Sort {
-		switch part, isName := strings.CutPrefix(c.Property, "name/"); {
-		case c.Property == "id":
+		switch part, isName := strings.CutPrefix(c.property, "name/"); {
+		case c.property == "id":
 			keys[i] = id
-		case c.Property == "start":
+		case c.property == "start":
 			keys[i] = utc(start)
 		case isName:
 			keys[i] = c.form(strings.Join(nameParts(o, part), " "))
-		case c.Property == "uid":
-			keys[i] = c.form(jsobj.Text(o, c.Property))
+		case c.property == "uid":
+			keys[i] = c.form(jsobj.Text(o, c.property))
 		default:
-			keys[i] = jsobj.Text(o, c.Property)
+			keys[i] = jsobj.Text(o, c.property)
 		}
 	}
 

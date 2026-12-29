@@ -84,6 +84,10 @@ func readOperator(raw jsonFilter, depth int) (fields object, operator string, co
 		return nil, "", nil, err
 	}
 
+	if conditions == nil {
+		return nil, "", nil, invalidArguments("a filter with an operator needs conditions")
+	}
+
 	if !slices.Contains([]string{"AND", "OR", "NOT"}, operator) {
 		return nil, "", nil, invalidArguments("the operator of a filter is AND, OR or NOT")
 	}
@@ -107,7 +111,7 @@ func readCondition(fields object, k store.Kind, loc *time.Location) (*filter, er
 
 	for name, raw := range fields {
 		var v string
-		if json.Unmarshal(raw, &v) != nil {
+		if raw.Kind() != '"' || json.Unmarshal(raw, &v) != nil {
 			return nil, invalidArguments("%s is not a string", clip(name))
 		}
 
@@ -126,7 +130,9 @@ func (f *filter) add(name, v string, k store.Kind, loc *time.Location) error {
 	case name == "uid":
 		f.uid = &v
 	case name == "inCalendar" && isEvent, name == "inAddressBook" && !isEvent:
-		f.in = &v
+		if f.in = &v; !groupware.ValidID(v) {
+			return invalidArguments("%s is no ID", name)
+		}
 	case (name == "after" || name == "before") && isEvent:
 		l, err := caltime.ParseLocal(v)
 		if err != nil {
@@ -179,9 +185,9 @@ func contentTest(name, v string, isEvent bool) (func(groupware.Object) bool, err
 	case name == "hasMember":
 		return func(o groupware.Object) bool { return jsobj.Get(o, "members", v) == true }, nil
 	case name != property && (property == "created" || property == "updated"):
-		at, err := time.Parse(time.RFC3339, v)
+		at, err := caltime.ParseUTC(v)
 		if err != nil {
-			return nil, invalidArguments("%s is not a time", name)
+			return nil, invalidArguments("%s is not a time in UTC", name)
 		}
 
 		return func(o groupware.Object) bool {

@@ -34,8 +34,6 @@ type turn struct {
 	r           *http.Request
 	using       []string
 	created     map[string]string
-	met         []store.Principal // whose names are known
-	ids         map[string]string // principals by their ID in JMAP
 	done        []invocation
 	// resolved and answered are the octets of references and responses so far.
 	resolved, answered int
@@ -207,8 +205,8 @@ func (t *turn) call(ctx context.Context, c invocation) (any, *methodError) {
 
 	if c.Name != "Core/echo" && !strings.HasPrefix(c.Name, pushName+"/") {
 		var account string
-		if json.Unmarshal(args["accountId"], &account) != nil {
-			return nil, invalidArguments("accountId is missing")
+		if json.Unmarshal(args["accountId"], &account) != nil || !groupware.ValidID(account) {
+			return nil, invalidArguments("accountId is missing or no ID")
 		}
 
 		if err := t.enter(ctx, account, m.capability); err != nil {
@@ -229,7 +227,7 @@ func (t *turn) visit(ctx context.Context, account string) (*groupware.User, *gro
 	}
 
 	if t.hosts == nil {
-		all, err := t.srv.service.Hosts(ctx, t.login)
+		all, err := t.srv.hosts(ctx, t.login)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -319,6 +317,16 @@ func (t *turn) creationID(id string) string {
 	}
 
 	return id
+}
+
+// readID is creationID for an argument that has to be an ID. A reference that
+// means nothing stays as it is.
+func (t *turn) readID(id string) (string, *methodError) {
+	if !groupware.ValidID(strings.TrimPrefix(id, "#")) {
+		return "", invalidArguments("%s is no ID", clip(id))
+	}
+
+	return t.creationID(id), nil
 }
 
 // setError says why one object was not changed (RFC 8620, section 5.3).

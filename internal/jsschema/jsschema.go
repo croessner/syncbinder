@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/croessner/syncbinder/internal/caltime"
@@ -175,13 +174,21 @@ func Local(v any, at string, _ *caltime.Zones) error {
 	return nil
 }
 
-var utcForm = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d*[1-9])?Z$`)
-
-// UTC is a UTCDateTime.
+// UTC is a UTCDateTime of JSContact, which may have a fraction of a second.
 func UTC(v any, at string, _ *caltime.Zones) error {
 	s, _ := v.(string)
-	if _, err := time.Parse(time.RFC3339, s); err != nil || !utcForm.MatchString(s) {
+	if _, err := caltime.ParseUTC(s); err != nil {
 		return Wrong(at, "not a date and time in UTC")
+	}
+
+	return nil
+}
+
+// UTCSeconds is a UTCDateTime of JSCalendar, which has none.
+func UTCSeconds(v any, at string, _ *caltime.Zones) error {
+	s, _ := v.(string)
+	if _, err := caltime.ParseUTCSeconds(s); err != nil {
+		return Wrong(at, "not a date and time in UTC without a fraction")
 	}
 
 	return nil
@@ -420,11 +427,15 @@ func Under(at, name string) string {
 	return at + "/" + name
 }
 
+// NoCharacter reports whether Unicode reserves a code point for ever, so that
+// I-JSON forbids it (RFC 7493, section 2.1).
+func NoCharacter(r rune) bool { return r&0xFFFE == 0xFFFE || r >= 0xFDD0 && r <= 0xFDEF }
+
 // ValidText refuses what PostgreSQL and iCalendar cannot hold.
 func ValidText(v any, at string) error {
 	switch v := v.(type) {
 	case string:
-		if strings.ContainsRune(v, 0) || !utf8.ValidString(v) {
+		if strings.ContainsRune(v, 0) || !utf8.ValidString(v) || strings.ContainsFunc(v, NoCharacter) {
 			return Wrong(at, "contains a character that is not allowed")
 		}
 	case []any:

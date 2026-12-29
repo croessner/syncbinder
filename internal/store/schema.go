@@ -331,6 +331,7 @@ CREATE TABLE subscriptions (
 	vapid     text NOT NULL,
 	types     text[],
 	code      text NOT NULL,
+	asked     boolean NOT NULL DEFAULT false, -- the address was asked to confirm
 	verified  boolean NOT NULL DEFAULT false,
 	expires   timestamptz NOT NULL,
 	states    jsonb NOT NULL,

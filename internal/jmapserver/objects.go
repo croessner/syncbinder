@@ -5,6 +5,7 @@
 package jmapserver
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strconv"
@@ -47,7 +48,12 @@ func (t *turn) readGet(args object, known []string, more map[string]any) (*getRe
 
 		// An ID given twice is answered once.
 		for _, id := range *ids {
-			if id = t.creationID(id); !slices.Contains(q.ids, id) {
+			id, err := t.readID(id)
+			if err != nil {
+				return nil, err
+			}
+
+			if !slices.Contains(q.ids, id) {
 				q.ids = append(q.ids, id)
 			}
 		}
@@ -231,24 +237,48 @@ func (t *turn) readSet(args object, more map[string]any) (*setRequest, *methodEr
 		return nil, tooManySet()
 	}
 
+	return q, cmp.Or(checkCreated(q.create), t.readTargets(q, update, destroy))
+}
+
+func checkCreated(create map[string]groupware.Object) *methodError {
+	for name, o := range create {
+		if o == nil || !groupware.ValidID(name) {
+			return invalidArguments("%s is no object, or its name no ID", clip(name))
+		}
+	}
+
+	return nil
+}
+
+// readTargets reads what changes and what goes.
+func (t *turn) readTargets(q *setRequest, update map[string]groupware.Object, destroy []string) *methodError {
 	q.update = map[string]groupware.Object{}
+
 	for id, patch := range update {
-		q.update[t.creationID(id)] = patch
+		id, err := t.readID(id)
+		if err != nil {
+			return err
+		}
+
+		if patch == nil {
+			return invalidArguments("the change of %s is no object", clip(id))
+		}
+
+		q.update[id] = patch
 	}
 
 	for _, id := range destroy {
-		if id = t.creationID(id); !slices.Contains(q.destroy, id) {
+		id, err := t.readID(id)
+		if err != nil {
+			return err
+		}
+
+		if !slices.Contains(q.destroy, id) {
 			q.destroy = append(q.destroy, id)
 		}
 	}
 
-	for name, o := range q.create {
-		if o == nil {
-			return nil, invalidArguments("%s is no object", clip(name))
-		}
-	}
-
-	return q, nil
+	return nil
 }
 
 func tooManySet() *methodError {

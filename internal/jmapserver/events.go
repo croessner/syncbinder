@@ -114,7 +114,7 @@ func (s *itemRun) finishEvent(k *work, n *store.Item) error {
 	setDefaults(n.Data, groupware.Object{"@type": "Event", "version": jscal.Version})
 
 	if old == nil {
-		setDefaults(n.Data, groupware.Object{"uid": newUID(), "created": now, "updated": now})
+		setDefaults(n.Data, groupware.Object{"uid": newUID(), "created": now})
 	}
 
 	person := func(p groupware.Object) bool { return p["calendarAddress"] != nil }
@@ -122,8 +122,13 @@ func (s *itemRun) finishEvent(k *work, n *store.Item) error {
 		n.Data["organizerCalendarAddress"] = all[0]
 	}
 
-	if s.isOrigin(n.Data) && !jsobj.Equal(n.Data, old) {
+	// An event of somebody else keeps their time, or messages about it could not
+	// be compared any more.
+	switch origin := s.isOrigin(n.Data); {
+	case origin && !jsobj.Equal(n.Data, old):
 		s.count(n.Data, old, now)
+	case !origin && n.Data["updated"] == nil:
+		return wrongProperty("updated", "is needed for an event with another organizer")
 	}
 
 	n.UID = jsobj.Text(n.Data, "uid")
@@ -309,10 +314,8 @@ func withoutUTC(o groupware.Object) groupware.Object {
 }
 
 func readUTC(o groupware.Object, name string) (time.Time, error) {
-	v := jsobj.Text(o, name)
-
-	t, err := time.Parse(time.RFC3339, v)
-	if err != nil || !strings.HasSuffix(v, "Z") {
+	t, err := caltime.ParseUTCSeconds(jsobj.Text(o, name))
+	if err != nil {
 		return t, wrongProperty(name, "not a time in UTC")
 	}
 

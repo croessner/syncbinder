@@ -8,9 +8,9 @@ import (
 	"cmp"
 	"context"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/croessner/syncbinder/internal/caltime"
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
@@ -22,6 +22,7 @@ import (
 type noticeType struct {
 	*dataType
 
+	properties []string
 	// texts are the conditions that compare a property.
 	texts []string
 	// ids is the condition that lists values of idOf.
@@ -29,8 +30,8 @@ type noticeType struct {
 }
 
 var (
-	eventNoticeType = &noticeType{&dataType{"CalendarEventNotification", capCalendars, store.EventNotice}, []string{"type"}, "calendarEventIds", "calendarEventId"}
-	shareNoticeType = &noticeType{&dataType{"ShareNotification", capPrincipals, store.ShareNotice}, []string{"objectType", "objectAccountId"}, "", ""}
+	eventNoticeType = &noticeType{&dataType{"CalendarEventNotification", capCalendars, store.EventNotice}, []string{"id", "created", "changedBy", "comment", "type", "calendarEventId", "isDraft", "event", "eventPatch"}, []string{"type"}, "calendarEventIds", "calendarEventId"}
+	shareNoticeType = &noticeType{&dataType{"ShareNotification", capPrincipals, store.ShareNotice}, []string{"id", "created", "changedBy", "objectType", "objectAccountId", "objectId", "oldRights", "newRights", "name"}, []string{"objectType", "objectAccountId"}, "", ""}
 )
 
 func viewNotice(n *store.Notice) groupware.Object {
@@ -52,7 +53,7 @@ func viewNotice(n *store.Notice) groupware.Object {
 }
 
 func (d *noticeType) get(ctx context.Context, t *turn, args object) (any, *methodError) {
-	q, merr := t.readGet(args, nil, nil)
+	q, merr := t.readGet(args, d.properties, nil)
 	if merr != nil {
 		return nil, merr
 	}
@@ -184,12 +185,12 @@ func (s *noticeSearch) args() map[string]any {
 
 func (s *noticeSearch) prepare() *methodError {
 	for _, c := range s.Sort {
-		if c == nil || c.Property != "created" || c.Collation != "" {
+		if c.property != "created" || c.collation != "" {
 			return &methodError{Type: errUnsupportedSort, Description: "only created can be sorted by"}
 		}
 	}
 
-	s.descending = len(s.Sort) > 0 && s.Sort[0].Ascending != nil && !*s.Sort[0].Ascending
+	s.descending = len(s.Sort) > 0 && !s.Sort[0].ascending
 
 	var err *methodError
 
@@ -245,8 +246,8 @@ func utcTime(v *string) (time.Time, *methodError) {
 		return time.Time{}, nil
 	}
 
-	at, err := time.Parse(time.RFC3339, *v)
-	if err != nil || !strings.HasSuffix(*v, "Z") {
+	at, err := caltime.ParseUTC(*v)
+	if err != nil {
 		return at, invalidArguments("a time has to be in UTC")
 	}
 

@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -173,7 +174,8 @@ func escaped(id string) bool {
 	return strings.HasPrefix(id, groupID) || strings.HasPrefix(id, personID) || placed(id)
 }
 
-// PublicID is the ID of a principal in JMAP, empty if it cannot have one.
+// PublicID names a principal to clients, empty if that would be too long. JMAP
+// is stricter, see IDOf.
 func PublicID(principal string) string {
 	if name, ok := strings.CutPrefix(principal, store.GroupPrefix); ok {
 		if id := groupID + base64.RawURLEncoding.EncodeToString([]byte(name)); len(id) <= longID {
@@ -213,81 +215,20 @@ func PrincipalOf(id string) string {
 	return store.PersonPrefix + strings.TrimPrefix(id, personID)
 }
 
-// PublicID is the ID of a principal in the JMAP of a tenant, empty if it cannot
-// have one.
-func (t *Tenant) PublicID(p store.Principal) string {
-	if !t.ByName || !strings.HasPrefix(p.ID, store.PersonPrefix) {
-		return PublicID(p.ID)
+// ValidID reports whether a text can be an ID of JMAP (RFC 8620, section 1.2).
+func ValidID(id string) bool { return idForm.MatchString(id) }
+
+var idForm = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
+
+// IDOf is the ID of a principal in JMAP, empty if it cannot have one: because
+// their identifier has other characters, or is too long for the prefix.
+func IDOf(principal string) string {
+	if id := PublicID(principal); ValidID(id) {
+		return id
 	}
 
-	id := strings.ToLower(p.Name)
-	if escaped(id) {
-		id = personID + id
-	}
-
-	if len(id) > longID {
-		return ""
-	}
-
-	return id
+	return ""
 }
-
-// Identify returns the principals with these IDs of JMAP. An ID that means
-// nobody is missing. Before somebody is given a right, now has to be true: only
-// Nauthilus knows who has a name today.
-func (s *Service) Identify(ctx context.Context, u *User, ids []string, now bool) (map[string]store.Principal, error) {
-	found := map[string]store.Principal{}
-
-	var rest []string
-
-	for _, id := range ids {
-		if u.Tenant.ByName && !strings.HasPrefix(id, groupID) && !placed(id) {
-			rest = append(rest, id)
-		} else if p := PrincipalOf(id); p != "" {
-			found[id] = store.Principal{ID: p}
-		}
-	}
-
-	if len(rest) == 0 {
-		return found, nil
-	}
-
-	around, err := s.Around(ctx, u)
-	if err != nil {
-		return nil, err
-	}
-
-	asked := 0
-
-	for _, id := range rest {
-		is := func(p store.Principal) bool { return u.Tenant.PublicID(p) == id }
-
-		at := slices.IndexFunc(around, is)
-		if at >= 0 {
-			found[id] = around[at]
-
-			if !now || u.Tenant.Directory == nil {
-				continue
-			}
-		} else if asked++; asked > maxAsked {
-			return nil, &Refusal{Kind: ErrTooMany, Text: "too many principals that are not known yet in one request"}
-		}
-
-		named, err := s.Named(ctx, u, strings.TrimPrefix(id, personID))
-		if err != nil {
-			return nil, err
-		}
-
-		if at := slices.IndexFunc(named, is); at >= 0 {
-			found[id] = named[at]
-		}
-	}
-
-	return found, nil
-}
-
-// maxAsked bounds the names that Nauthilus is asked for at once.
-const maxAsked = 20
 
 // admit finds out what the user may do in the account of somebody else.
 func (r *Reader) admit(ctx context.Context) error {

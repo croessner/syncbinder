@@ -83,6 +83,10 @@ func itemCopy(d *dataType) method {
 			return nil, tooManySet()
 		}
 
+		if merr := checkCreated(wanted); merr != nil {
+			return nil, merr
+		}
+
 		u, merr := t.source(ctx, from, d.capability)
 		if merr != nil {
 			return nil, merr
@@ -244,6 +248,10 @@ func blobCopy(ctx context.Context, t *turn, args object) (any, *methodError) {
 
 	if merr := args.take(map[string]any{"fromAccountId": &from, "blobIds": &ids}); merr != nil {
 		return nil, merr
+	}
+
+	if ids == nil {
+		return nil, invalidArguments("blobIds is missing")
 	}
 
 	if len(ids) > maxFetched {

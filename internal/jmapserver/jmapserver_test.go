@@ -40,6 +40,8 @@ type fixture struct {
 	vars map[string]string
 	now  time.Time
 	db   *pgxpool.Config
+	// more are capabilities that a program names besides the usual ones.
+	more string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -123,7 +125,7 @@ func (f *fixture) call(calls ...string) *result {
 		all = append(all, fmt.Sprintf(`[%q,%s,"%d"]`, calls[i], strings.ReplaceAll(args, ",}", "}"), i/2))
 	}
 
-	body := f.fill(`{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:calendars","urn:ietf:params:jmap:calendars:parse","urn:ietf:params:jmap:contacts","urn:ietf:params:jmap:principals","urn:ietf:params:jmap:principals:availability"],"methodCalls":[` + strings.Join(all, ",") + `]}`)
+	body := f.fill(`{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:calendars","urn:ietf:params:jmap:calendars:parse","urn:ietf:params:jmap:contacts","urn:ietf:params:jmap:principals","urn:ietf:params:jmap:principals:availability"` + f.more + `],"methodCalls":[` + strings.Join(all, ",") + `]}`)
 
 	w := f.do("POST", "/jmap/api", body)
 	if w.Code != http.StatusOK {
@@ -361,7 +363,7 @@ func TestEvents(t *testing.T) {
 		"c":{"calendarIds":{},"start":"2026-01-05T09:00:00"},"d":{"calendarIds":{"$c":true},"start":"2026-01-05T09:00:00","method":"request"},
 		"e":{"calendarIds":{"$c":true},"start":"2026-01-05T09:00:00","id":"x"},
 		"f":{"calendarIds":{"$c":true},"start":"2026-01-05T09:00:00","isDraft":1}},
-		"update":{"$e":{"isDraft":true},"$e/x":{},"none":{}},"destroy":["none"]}`).
+		"update":{"$e":{"isDraft":true},"none":{}},"destroy":["none"]}`).
 		want(`notCreated/a/properties = ["timeZone"]`, `notCreated/b/type = "invalidProperties"`, `notCreated/c/properties = ["calendarIds"]`, `notCreated/d/properties = ["method"]`,
 			`notCreated/e/properties = ["id"]`, `notCreated/f/properties = ["isDraft"]`, `notUpdated/$e/properties = ["isDraft"]`, `notUpdated/none/type = "notFound"`, `notDestroyed/none/type = "notFound"`)
 

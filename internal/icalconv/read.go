@@ -490,7 +490,13 @@ var simple = map[string]func(*event, contentline.Property){
 			e.keep(p)
 		}
 	},
-	"COLOR":    func(e *event, p contentline.Property) { jsobj.Put(e.o, "color", contentline.Unescape(p.Value)) },
+	"COLOR": func(e *event, p contentline.Property) {
+		if c := contentline.Unescape(p.Value); jsschema.LongColor(c, "", nil) == nil {
+			e.o["color"] = c
+		} else {
+			e.keep(p)
+		}
+	},
 	"SEQUENCE": func(e *event, p contentline.Property) { e.integer("sequence", p, 1<<53-1) },
 	"PRIORITY": func(e *event, p contentline.Property) { e.integer("priority", p, 9) },
 	"STATUS": func(e *event, p contentline.Property) {

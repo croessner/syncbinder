@@ -12,7 +12,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
-	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +34,7 @@ const (
 
 	jsonType   = "application/json"
 	uploadWait = 5 * time.Second
+	language   = "en" // of all descriptions of errors
 )
 
 // Handles reports whether the server answers a path.
@@ -88,9 +89,15 @@ func New(service *groupware.Service, o Options) *Server {
 
 // ValidAccount reports whether an identifier can be the ID of an account
 // (RFC 8620, section 1.2).
-func ValidAccount(id string) bool { return validID.MatchString(id) && id != "_public" }
+func ValidAccount(id string) bool { return groupware.ValidID(id) && id != "_public" }
 
-var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
+// hosts are the accounts that others share with the user. One whose identifier
+// cannot be the ID of an account is there for CalDAV and CardDAV only.
+func (s *Server) hosts(ctx context.Context, u *groupware.User) ([]*groupware.Host, error) {
+	all, err := s.service.Hosts(ctx, u)
+
+	return slices.DeleteFunc(all, func(h *groupware.Host) bool { return !ValidAccount(h.Subject) }), err
+}
 
 // Changed tells the programs that an account changed.
 func (s *Server) Changed(account int64) {
@@ -185,6 +192,7 @@ func fail(w http.ResponseWriter, p *problem) {
 	raw, _ := json.Marshal(p)
 
 	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("Content-Language", language)
 	w.WriteHeader(p.Status)
 	_, _ = w.Write(raw)
 }
@@ -204,6 +212,7 @@ func (s *Server) answer(w http.ResponseWriter, status int, v any) {
 	}
 
 	w.Header().Set("Content-Type", jsonType)
+	w.Header().Set("Content-Language", language)
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
 }
@@ -237,6 +246,7 @@ func (s *Server) describe(u *groupware.User, hosts []*groupware.Host) session {
 		"maxCallsInRequest": maxCalls, "maxObjectsInGet": maxObjectsInGet, "maxObjectsInSet": maxObjectsInSet, "collationAlgorithms": collate.Names(),
 	}}}
 	if s.push != nil {
+		out.Capabilities[capJoined] = map[string]any{}
 		out.Capabilities[capVAPID] = map[string]any{"applicationServerKey": s.push.Client.Signer.Public}
 	}
 
@@ -267,13 +277,13 @@ func (s *Server) describe(u *groupware.User, hosts []*groupware.Host) session {
 // ownAccount describes the account of a user to them.
 func (s *Server) ownAccount(u *groupware.User) sessionAccount {
 	all := capabilitiesFor(u, true)
-	all[capPrincipals] = map[string]any{"currentUserPrincipalId": orNull(u.Tenant.PublicID(store.Principal{ID: store.PersonPrefix + u.Subject, Name: u.Name}))}
+	all[capPrincipals] = map[string]any{"currentUserPrincipalId": orNull(groupware.IDOf(store.PersonPrefix + u.Subject))}
 
 	if u.Calendars {
 		all[capAvailability] = map[string]any{"maxAvailabilityDuration": longest(u)}
 	}
 
-	owned(all, u, store.PersonPrefix+u.Subject, u.Name)
+	owned(all, u, store.PersonPrefix+u.Subject)
 
 	return sessionAccount{Name: u.Name, IsPersonal: true, Capabilities: all}
 }
@@ -283,13 +293,13 @@ func (s *Server) hostAccount(u *groupware.User, h *groupware.Host) sessionAccoun
 	there := *u
 	there.Calendars, there.Contacts = h.Calendars, h.Contacts
 	all := capabilitiesFor(&there, h.Delegate)
-	owned(all, u, h.PrincipalID(), h.Name)
+	owned(all, u, h.PrincipalID())
 
 	return sessionAccount{Name: h.Name, Capabilities: all}
 }
 
-func owned(all map[string]any, u *groupware.User, principal, name string) {
-	if id := u.Tenant.PublicID(store.Principal{ID: principal, Name: name}); id != "" {
+func owned(all map[string]any, u *groupware.User, principal string) {
+	if id := groupware.IDOf(principal); id != "" {
 		all[capOwner] = map[string]any{"accountIdForPrincipal": u.Subject, "principalId": id}
 	}
 }
@@ -331,7 +341,7 @@ func capabilitiesFor(u *groupware.User, mayCreate bool) map[string]any {
 }
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request, u *groupware.User) {
-	hosts, err := s.service.Hosts(r.Context(), u)
+	hosts, err := s.hosts(r.Context(), u)
 	if err != nil {
 		s.failed(w, u, err)
 
@@ -371,7 +381,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, u *groupware.User) 
 		return
 	}
 
-	t := &turn{login: u, user: u, srv: s, r: r, using: req.Using, created: map[string]string{}, ids: map[string]string{}}
+	t := &turn{login: u, user: u, srv: s, r: r, using: req.Using, created: map[string]string{}}
 	for k, v := range req.CreatedIDs {
 		t.created[k] = v
 	}
@@ -381,7 +391,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, u *groupware.User) 
 
 	t.run(ctx, req.MethodCalls)
 
-	hosts, err := s.service.Hosts(ctx, u)
+	hosts, err := s.hosts(ctx, u)
 	if err != nil {
 		s.log.Warn("shared accounts not read", "account", u.Name, "error", err)
 

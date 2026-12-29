@@ -158,12 +158,12 @@ var (
 	}}
 
 	absoluteTrigger = &jsschema.Schema{Name: "AbsoluteTrigger", NeedsType: true, Properties: map[string]jsschema.Property{
-		"when": {Check: jsschema.UTC, Required: true},
+		"when": {Check: jsschema.UTCSeconds, Required: true},
 	}}
 
 	alert = &jsschema.Schema{Name: "Alert", Properties: map[string]jsschema.Property{
 		"trigger":      {Check: trigger, Required: true},
-		"acknowledged": {Check: jsschema.UTC},
+		"acknowledged": {Check: jsschema.UTCSeconds},
 		"relatedTo":    {Check: jsschema.MapOf(jsschema.IsID, relation.Check)},
 		"action":       {Check: jsschema.OneOf("display", "email"), Standard: "display"},
 	}}
@@ -186,8 +186,8 @@ var (
 		"version":                  {Check: jsschema.Only(Version)},
 		"relatedTo":                {Check: jsschema.MapOf(jsschema.AnyKey, relation.Check)},
 		"prodId":                   {Check: jsschema.Text},
-		"created":                  {Check: jsschema.UTC},
-		"updated":                  {Check: jsschema.UTC, Required: true},
+		"created":                  {Check: jsschema.UTCSeconds},
+		"updated":                  {Check: jsschema.UTCSeconds, Required: true},
 		"sequence":                 {Check: jsschema.Unsigned, Standard: 0.0},
 		"method":                   {Check: jsschema.Filled},
 		"title":                    {Check: jsschema.Text, Standard: ""},
@@ -201,7 +201,7 @@ var (
 		"locale":                   {Check: jsschema.Filled},
 		"keywords":                 {Check: jsschema.Set(jsschema.Filled)},
 		"categories":               {Check: jsschema.Set(jsschema.URI)},
-		"color":                    {Check: jsschema.Filled},
+		"color":                    {Check: jsschema.LongColor},
 		"recurrenceId":             {Check: jsschema.Local},
 		"recurrenceIdTimeZone":     {Check: jsschema.Zone, Needs: "recurrenceId"},
 		"recurrenceRule":           {Check: rule.Check},

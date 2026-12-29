@@ -54,7 +54,7 @@ func TestValidate(t *testing.T) {
 		`"timeZone":null,"showWithoutTime":true,"duration":"P1D"`,
 		`"participants":{"a":{"calendarAddress":"mailto:a@example.org","role":"example.org:guest"}},"organizerCalendarAddress":"mailto:a@example.org"`,
 		`"participants":{"a":{"name":"Anna"}}`,
-		`"alerts":{"a":{"trigger":{"offset":"-PT5M"}},"b":{"trigger":{"@type":"AbsoluteTrigger","when":"2026-01-01T00:00:00.5Z"}},"c":{"trigger":{"@type":"Later","x":1}}}`,
+		`"alerts":{"a":{"trigger":{"offset":"-PT5M"}},"b":{"trigger":{"@type":"AbsoluteTrigger","when":"2026-01-01T00:00:05Z"}},"c":{"trigger":{"@type":"Later","x":1}}}`,
 		`"recurrenceRule":{"frequency":"weekly","byDay":[{"day":"mo","nthOfPeriod":-1}],"byMonth":["3"]},"recurrenceOverrides":{"2026-03-30T02:30:00":{"title":"x","start":"2026-03-30T04:00:00"},"2026-04-06T02:30:00":{"excluded":true}}`,
 		`"locations":{"a":{"name":"x","coordinates":"geo:1,2"}},"mainLocationId":"a"`,
 	} {

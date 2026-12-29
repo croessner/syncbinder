@@ -24,9 +24,6 @@ import (
 // maxLookups bounds the names that one request looks for.
 const maxLookups = 5
 
-// The state never changes, because nobody hears of changes in a directory.
-const noState = "0"
-
 var principalProperties = []string{"id", "type", "name", "description", "email", "timeZone", "capabilities", "accounts"}
 
 // host returns the account of a principal, if the user sees anything there.
@@ -61,7 +58,7 @@ func typeOf(p *store.Principal, h *groupware.Host) string {
 }
 
 func (t *turn) viewPrincipal(ctx context.Context, p *store.Principal) (groupware.Object, error) {
-	id := t.login.Tenant.PublicID(*p)
+	id := groupware.IDOf(p.ID)
 	if id == "" {
 		return nil, nil //nolint:nilnil // it cannot be named
 	}
@@ -143,20 +140,31 @@ func (t *turn) limited(err error) *methodError {
 
 // principals returns those with these IDs.
 func (t *turn) principals(ctx context.Context, ids []string) ([]store.Principal, error) {
-	found, err := t.srv.service.Identify(ctx, t.login, ids, false)
-	if err != nil {
-		return nil, err
-	}
-
-	var names []string
-
-	for _, id := range ids {
-		if p, ok := found[id]; ok {
-			names = append(names, p.ID)
-		}
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = groupware.PrincipalOf(id)
 	}
 
 	return t.srv.service.Principals(ctx, t.login, names)
+}
+
+// around are the principals that the user sees without asking for one, and the
+// state: it changes with what is told of them. Of others nobody hears when they
+// change in the directory.
+func (t *turn) around(ctx context.Context) ([]groupware.Object, string, *methodError) {
+	found, err := t.srv.service.Around(ctx, t.login)
+	if err != nil {
+		return nil, "", t.explain(err)
+	}
+
+	all, err := t.viewPrincipals(ctx, found)
+	if err != nil {
+		return nil, "", t.explain(err)
+	}
+
+	sorted := slices.SortedFunc(slices.Values(all), func(a, b groupware.Object) int { return strings.Compare(jsobj.Text(a, "id"), jsobj.Text(b, "id")) })
+
+	return all, short(string(asDeterministic(sorted))), nil
 }
 
 func principalGet(ctx context.Context, t *turn, args object) (any, *methodError) {
@@ -165,27 +173,23 @@ func principalGet(ctx context.Context, t *turn, args object) (any, *methodError)
 		return nil, merr
 	}
 
-	var (
-		found []store.Principal
-		err   error
-	)
-
-	if q.ids == nil {
-		found, err = t.srv.service.Around(ctx, t.login)
-	} else {
-		found, err = t.principals(ctx, q.ids)
+	all, state, merr := t.around(ctx)
+	if merr != nil {
+		return nil, merr
 	}
 
-	if err != nil {
-		return nil, t.limited(err)
+	if q.ids != nil {
+		found, err := t.principals(ctx, q.ids)
+		if err != nil {
+			return nil, t.limited(err)
+		}
+
+		if all, err = t.viewPrincipals(ctx, found); err != nil {
+			return nil, t.explain(err)
+		}
 	}
 
-	all, err := t.viewPrincipals(ctx, found)
-	if err != nil {
-		return nil, t.explain(err)
-	}
-
-	out := t.newGet(noState)
+	out := t.newGet(state)
 
 	for _, o := range all {
 		out.List = append(out.List, q.pick(o))
@@ -200,39 +204,45 @@ func principalGet(ctx context.Context, t *turn, args object) (any, *methodError)
 	return out, nil
 }
 
-func principalChanges(_ context.Context, _ *turn, args object) (any, *methodError) {
-	if _, _, merr := readChanges(args); merr != nil {
+func principalChanges(ctx context.Context, t *turn, args object) (any, *methodError) {
+	_, state, merr := t.around(ctx)
+	if merr != nil {
 		return nil, merr
 	}
 
-	return nil, &methodError{Type: errCannotCalculate}
+	return t.fixedChanges(args, state)
 }
 
 // principalSet refuses everything: principals change at Nauthilus.
 func principalSet(ctx context.Context, t *turn, args object) (any, *methodError) {
-	around, err := t.srv.service.Around(ctx, t.login)
-	if err != nil {
-		return nil, t.explain(err)
+	all, state, merr := t.around(ctx)
+	if merr != nil {
+		return nil, merr
 	}
 
-	all, err := t.viewPrincipals(ctx, around)
-	if err != nil {
-		return nil, t.explain(err)
-	}
-
-	return t.fixedSet(args, nil, all, noState)
+	return t.fixedSet(args, nil, all, state)
 }
 
 // principalSearch is the filter of a Principal/query and the names in it.
 type principalSearch struct {
-	names   []string
-	accepts func(groupware.Object) bool
+	names []string
+	// addresses says that the client knows the condition for them.
+	addresses bool
+	accepts   func(groupware.Object) bool
 }
 
 func holds(v any, part string) bool {
 	s, _ := v.(string)
 
 	return strings.Contains(strings.ToLower(s), strings.ToLower(part))
+}
+
+func hasAccount(o groupware.Object, ids *[]string) bool {
+	return ids == nil || slices.ContainsFunc(*ids, func(id string) bool { return jsobj.Inner(o["accounts"], id) != nil })
+}
+
+func hasAddress(o groupware.Object, address string) bool {
+	return strings.EqualFold(jsobj.Text(jsobj.Inner(o["capabilities"], capCalendars), "calendarAddress"), address)
 }
 
 func (s *principalSearch) condition(fields object) (func(groupware.Object) bool, *methodError) {
@@ -242,7 +252,10 @@ func (s *principalSearch) condition(fields object) (func(groupware.Object) bool,
 	)
 
 	want := map[string]any{
-		"accountIds": &accounts, "email": &email, "name": &name, "text": &text, "type": &kind, "timeZone": &zone, "calendarAddress": &calAddress,
+		"accountIds": &accounts, "email": &email, "name": &name, "text": &text, "type": &kind, "timeZone": &zone,
+	}
+	if s.addresses {
+		want["calendarAddress"] = &calAddress
 	}
 
 	if err := takeKnown(fields, want); err != nil {
@@ -258,15 +271,13 @@ func (s *principalSearch) condition(fields object) (func(groupware.Object) bool,
 	is := func(want *string, test func(string) bool) bool { return want == nil || test(*want) }
 
 	return func(o groupware.Object) bool {
-		return (accounts == nil || slices.ContainsFunc(*accounts, func(id string) bool { return jsobj.Inner(o["accounts"], id) != nil })) &&
+		return hasAccount(o, accounts) &&
 			is(email, func(v string) bool { return holds(o["email"], v) }) &&
 			is(name, func(v string) bool { return holds(o["name"], v) }) &&
 			is(text, func(v string) bool { return holds(o["name"], v) || holds(o["email"], v) }) &&
 			is(kind, func(v string) bool { return o["type"] == v }) &&
 			is(zone, func(v string) bool { return o["timeZone"] == v }) &&
-			is(calAddress, func(v string) bool {
-				return strings.EqualFold(jsobj.Text(jsobj.Inner(o["capabilities"], capCalendars), "calendarAddress"), v)
-			})
+			is(calAddress, func(v string) bool { return hasAddress(o, v) })
 	}, nil
 }
 
@@ -274,7 +285,7 @@ func principalQuery(ctx context.Context, t *turn, args object) (any, *methodErro
 	var (
 		raw  jsonFilter
 		sort []*comparator
-		s    = &principalSearch{}
+		s    = &principalSearch{addresses: slices.Contains(t.using, capAvailability)}
 	)
 
 	q, merr := readQuery(args, map[string]any{"filter": &raw, "sort": &sort})
@@ -310,7 +321,7 @@ func principalQuery(ctx context.Context, t *turn, args object) (any, *methodErro
 		ids = append(ids, jsobj.Text(o, "id"))
 	}
 
-	return q.answerFixed(t, ids, noState)
+	return q.answerFixed(t, ids, short(strings.Join(ids, " ")))
 }
 
 // findPrincipals returns those around the user and those with one of the names.
@@ -447,12 +458,7 @@ func orAll(properties *[]string) []string {
 
 // busyAccount finds the account whose owner is a principal.
 func (t *turn) busyAccount(ctx context.Context, id string) (*groupware.User, *methodError) {
-	who, err := t.srv.service.Identify(ctx, t.login, []string{id}, false)
-	if err != nil {
-		return nil, t.limited(err)
-	}
-
-	name := who[id].ID
+	name := groupware.PrincipalOf(id)
 	if name == "" {
 		return nil, &methodError{Type: errNotFound}
 	}

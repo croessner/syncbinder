@@ -34,6 +34,9 @@ const (
 // ErrLocal is a malformed or impossible local date and time.
 var ErrLocal = errors.New("not a local date and time")
 
+// ErrUTC is a malformed or impossible date and time in UTC.
+var ErrUTC = errors.New("not a date and time in UTC")
+
 // Date is the local time of the given fields, which may lie outside their
 // usual ranges, as for time.Date.
 func Date(year, month, dom, hour, minute, second int) Local {
@@ -52,6 +55,32 @@ func ParseLocal(s string) (Local, error) {
 	}
 
 	return Local(t.Unix()), nil
+}
+
+var utcForm = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d*[1-9])?Z$`)
+
+// ParseUTC reads a UTCDate (RFC 8620, section 1.4). Every time has one form
+// only.
+func ParseUTC(s string) (time.Time, error) {
+	if !utcForm.MatchString(s) {
+		return time.Time{}, ErrUTC
+	}
+
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, ErrUTC
+	}
+
+	return t, nil
+}
+
+// ParseUTCSeconds reads a UTCDateTime of JSCalendar, which has no fraction.
+func ParseUTCSeconds(s string) (time.Time, error) {
+	if len(s) != len("2006-01-02T15:04:05Z") {
+		return time.Time{}, ErrUTC
+	}
+
+	return ParseUTC(s)
 }
 
 // Fields shows l as a time.Time whose fields are those of l. Its zone, UTC,

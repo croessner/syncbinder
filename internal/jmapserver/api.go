@@ -15,6 +15,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/jsschema"
 )
 
 // The capabilities.
@@ -28,9 +31,13 @@ const (
 	capPrincipals   = "urn:ietf:params:jmap:principals"
 	capOwner        = "urn:ietf:params:jmap:principals:owner" // of an account only
 	capAvailability = "urn:ietf:params:jmap:principals:availability"
+
+	// capJoined is an extension for who joins several servers to one: with it a
+	// new push subscription may bring its ID, so that it has the same everywhere.
+	capJoined = "https://nauthilus.org/ns/jmap/joined-subscriptions"
 )
 
-var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability, capVAPID}
+var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability, capVAPID, capJoined}
 
 // The limits of the core capability (RFC 8620 §2).
 const (
@@ -118,6 +125,7 @@ func (e *methodError) Error() string { return e.Type + ": " + e.Description }
 const (
 	errServerUnavailable = "serverUnavailable"
 	errServerFail        = "serverFail"
+	errPartialFail       = "serverPartialFail"
 	errUnknownMethod     = "unknownMethod"
 	errInvalidArguments  = "invalidArguments"
 	errInvalidReference  = "invalidResultReference"
@@ -146,12 +154,12 @@ func invalidArguments(format string, a ...any) *methodError {
 
 // parseRequest reads a Request object.
 func parseRequest(body []byte) (*request, *problem) {
-	if !jsontext.Value(body).IsValid() || depth(body) > maxDepth {
+	if !jsontext.Value(body).IsValid() || !isIJSON(body) {
 		return nil, &problem{Type: problemNotJSON, Status: 400, Detail: "the body is not I-JSON"}
 	}
 
 	var r request
-	if err := json.Unmarshal(body, &r); err != nil || r.Using == nil || r.MethodCalls == nil {
+	if err := json.Unmarshal(body, &r); err != nil || r.Using == nil || r.MethodCalls == nil || !validIDs(r.CreatedIDs) {
 		return nil, &problem{Type: problemNotRequest, Status: 400, Detail: "the body is not a Request object"}
 	}
 
@@ -177,24 +185,38 @@ func clip(s string) string {
 	return s
 }
 
-// depth is the deepest nesting of valid JSON.
-func depth(b []byte) int {
-	dec, deepest := jsontext.NewDecoder(bytes.NewReader(b)), 0
+func validIDs(created map[string]string) bool {
+	for name, id := range created {
+		if !groupware.ValidID(name) || !groupware.ValidID(id) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// isIJSON checks what the decoder does not: the nesting, and the characters
+// that I-JSON forbids (RFC 7493, section 2.1).
+func isIJSON(b []byte) bool {
+	dec := jsontext.NewDecoder(bytes.NewReader(b))
 
 	for {
-		if _, err := dec.ReadToken(); err != nil {
-			return deepest
+		token, err := dec.ReadToken()
+		if err != nil {
+			return true // the end
 		}
 
-		deepest = max(deepest, dec.StackDepth())
+		if dec.StackDepth() > maxDepth || token.Kind() == '"' && strings.ContainsFunc(token.String(), jsschema.NoCharacter) {
+			return false
+		}
 	}
 }
 
 // reference is a ResultReference (RFC 8620 §3.7).
 type reference struct {
-	ResultOf string `json:"resultOf"`
-	Name     string `json:"name"`
-	Path     string `json:"path"`
+	ResultOf *string `json:"resultOf"`
+	Name     *string `json:"name"`
+	Path     *string `json:"path"`
 }
 
 // resolve replaces every "#name" argument by the value it refers to.
@@ -210,16 +232,16 @@ func (t *turn) resolve(args object) *methodError {
 		}
 
 		var ref reference
-		if err := json.Unmarshal(v, &ref); err != nil {
+		if err := json.Unmarshal(v, &ref); err != nil || ref.ResultOf == nil || ref.Name == nil || ref.Path == nil {
 			return &methodError{Type: errInvalidReference}
 		}
 
-		i := slices.IndexFunc(t.done, func(d invocation) bool { return d.ID == ref.ResultOf })
-		if i < 0 || t.done[i].Name != ref.Name {
+		i := slices.IndexFunc(t.done, func(d invocation) bool { return d.ID == *ref.ResultOf })
+		if i < 0 || t.done[i].Name != *ref.Name {
 			return &methodError{Type: errInvalidReference}
 		}
 
-		got, ok := pointer(t.done[i].Args, ref.Path)
+		got, ok := pointer(t.done[i].Args, *ref.Path)
 		if !ok {
 			return &methodError{Type: errInvalidReference}
 		}
@@ -324,10 +346,63 @@ func (o object) take(want map[string]any) *methodError {
 			return invalidArguments("unknown argument %s", clip(k))
 		}
 
-		if err := json.Unmarshal(v, dst); err != nil {
+		if !fits(v, dst) || json.Unmarshal(v, dst) != nil {
 			return invalidArguments("%s has the wrong type", clip(k))
+		}
+
+		if slices.Contains(idArguments, k) && !holdsIDs(dst) {
+			return invalidArguments("%s is no ID", clip(k))
 		}
 	}
 
 	return nil
+}
+
+// idArguments are those of the type Id that cannot be a reference to something
+// new.
+var idArguments = []string{"id", "anchor", "upToId", "fromAccountId", "blobIds", "accountIds", "calendarEventIds", "objectAccountId"}
+
+func holdsIDs(v any) bool {
+	var ids []string
+
+	switch v := v.(type) {
+	case **string:
+		if *v != nil {
+			ids = []string{**v}
+		}
+	case *[]string:
+		ids = *v
+	case **[]string:
+		if *v != nil {
+			ids = **v
+		}
+	}
+
+	return !slices.ContainsFunc(ids, func(id string) bool { return !groupware.ValidID(id) })
+}
+
+// maxInteger is the largest number that every program reads as it is meant
+// (RFC 8620, section 1.3).
+const maxInteger = 1<<53 - 1
+
+// fits looks for what the decoder would let pass: null for a value that cannot
+// be null, and numbers that are too large.
+func fits(raw jsontext.Value, dst any) bool {
+	switch raw.Kind() {
+	case 'n':
+		switch dst.(type) {
+		case *bool, *int, *string:
+			return false
+		}
+	case '0':
+		n, err := strconv.ParseInt(string(raw), 10, 64)
+
+		return err == nil && -maxInteger <= n && n <= maxInteger
+	case '[':
+		var all []jsontext.Value
+
+		return json.Unmarshal(raw, &all) == nil && !slices.ContainsFunc(all, func(v jsontext.Value) bool { return v.Kind() == 'n' })
+	}
+
+	return true
 }

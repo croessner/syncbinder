@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/jsobj"
@@ -25,7 +24,7 @@ func (t *turn) viewCollection(r *groupware.Reader, c *store.Collection, shares m
 		with := groupware.Object{}
 
 		for who, rights := range shares {
-			if id := t.login.Tenant.PublicID(t.principal(who)); id != "" {
+			if id := groupware.IDOf(who); id != "" {
 				with[id] = rights.Object(c.Kind)
 			}
 		}
@@ -42,61 +41,6 @@ func (t *turn) viewCollection(r *groupware.Reader, c *store.Collection, shares m
 	}
 
 	return o
-}
-
-// principal is one that learn or identify met.
-func (t *turn) principal(who string) store.Principal {
-	for _, p := range t.met {
-		if p.ID == who {
-			return p
-		}
-	}
-
-	return store.Principal{ID: who}
-}
-
-// learn reads the names of those with whom the account shares, if IDs need them.
-func (t *turn) learn(ctx context.Context, r *groupware.Reader) error {
-	if !t.login.Tenant.ByName {
-		return nil
-	}
-
-	all, err := r.Sharees(ctx)
-	t.met = all
-
-	return err
-}
-
-// identify finds those whom a /set names. That can take a while, so it happens
-// before the change begins.
-func (t *turn) identify(ctx context.Context, q *setRequest) error {
-	if !t.login.Tenant.ByName {
-		return nil
-	}
-
-	var ids []string
-
-	for _, all := range []map[string]groupware.Object{q.create, q.update} {
-		for _, o := range all {
-			ids = append(ids, jsobj.Keys(o["shareWith"])...)
-
-			for path := range o {
-				if key, ok := strings.CutPrefix(path, "shareWith/"); ok {
-					key, _, _ = strings.Cut(key, "/")
-					ids = append(ids, strings.NewReplacer("~1", "/", "~0", "~").Replace(key))
-				}
-			}
-		}
-	}
-
-	slices.Sort(ids)
-
-	found, err := t.srv.service.Identify(ctx, t.login, slices.Compact(ids), true)
-	for id, p := range found {
-		t.ids[id] = p.ID
-	}
-
-	return err
 }
 
 // serverSet are the properties of a collection that a client cannot set.
@@ -134,7 +78,7 @@ func stored(k store.Kind, o, before, old groupware.Object) (groupware.Object, er
 
 // sharesOf reads the property shareWith. The result has the principals whose
 // rights change.
-func (t *turn) sharesOf(k store.Kind, o, before groupware.Object) (map[string]groupware.Rights, error) {
+func sharesOf(k store.Kind, o, before groupware.Object) (map[string]groupware.Rights, error) {
 	want := map[string]groupware.Rights{}
 
 	if jsobj.Equal(o["shareWith"], before["shareWith"]) {
@@ -148,7 +92,7 @@ func (t *turn) sharesOf(k store.Kind, o, before groupware.Object) (map[string]gr
 
 	for _, id := range jsobj.Keys(before["shareWith"]) {
 		if with[id] == nil {
-			want[t.whose(id)] = 0
+			want[groupware.PrincipalOf(id)] = 0
 		}
 	}
 
@@ -162,7 +106,7 @@ func (t *turn) sharesOf(k store.Kind, o, before groupware.Object) (map[string]gr
 			return nil, wrongProperty("shareWith", err.Error())
 		}
 
-		who := t.whose(id)
+		who := groupware.PrincipalOf(id)
 		if who == "" {
 			return nil, wrongProperty("shareWith/"+jsobj.Pointer(id), "does not exist")
 		}
@@ -171,25 +115,6 @@ func (t *turn) sharesOf(k store.Kind, o, before groupware.Object) (map[string]gr
 	}
 
 	return want, nil
-}
-
-// whose is the principal with an ID, empty if there is none.
-func (t *turn) whose(id string) string {
-	if !t.login.Tenant.ByName {
-		return groupware.PrincipalOf(id)
-	}
-
-	if who := t.ids[id]; who != "" {
-		return who
-	}
-
-	for _, p := range t.met {
-		if t.login.Tenant.PublicID(p) == id {
-			return p.ID
-		}
-	}
-
-	return ""
 }
 
 func collectionProperties(k store.Kind) []string {
@@ -214,7 +139,7 @@ func collectionGet(d *dataType) method {
 			}
 
 			shares, err := r.ShareWith(ctx)
-			if err := errors.Join(err, t.learn(ctx, r)); err != nil {
+			if err != nil {
 				return err
 			}
 
@@ -255,10 +180,6 @@ func collectionSet(d *dataType) method {
 		})
 		if merr != nil {
 			return nil, merr
-		}
-
-		if err := t.identify(ctx, q); err != nil {
-			return nil, t.limited(err)
 		}
 
 		s := &collectionRun{turn: t, dataType: d, setRequest: q, contents: contents, out: t.newSet()}
@@ -310,10 +231,6 @@ func (s *collectionRun) run(ctx context.Context, w *groupware.Writer, standard *
 		return err
 	}
 
-	if err := s.learn(ctx, &w.Reader); err != nil {
-		return err
-	}
-
 	known := map[string]*store.Collection{}
 	for _, c := range all {
 		known[c.ID] = c
@@ -323,7 +240,8 @@ func (s *collectionRun) run(ctx context.Context, w *groupware.Writer, standard *
 		return err
 	}
 
-	if standard != nil && s.out.complete() {
+	// Who may not choose it changes nothing by asking for it.
+	if standard != nil && s.out.complete() && w.MayManage() {
 		if err := s.setDefault(ctx, w, s.creationID(*standard)); err != nil {
 			return err
 		}
@@ -362,7 +280,7 @@ func (s *collectionRun) make(ctx context.Context, w *groupware.Writer, name stri
 		return err
 	}
 
-	want, err := s.sharesOf(s.kind, s.create[name], nil)
+	want, err := sharesOf(s.kind, s.create[name], nil)
 	if err != nil {
 		return err
 	}
@@ -390,7 +308,6 @@ func (s *collectionRun) share(ctx context.Context, w *groupware.Writer, c *store
 	err := w.Share(ctx, c, want)
 	if err == nil {
 		s.shares, err = w.ShareWith(ctx)
-		err = errors.Join(err, s.learn(ctx, &w.Reader))
 	}
 
 	return err
@@ -426,7 +343,7 @@ func (s *collectionRun) change(ctx context.Context, w *groupware.Writer, c *stor
 		return err
 	}
 
-	want, err := s.sharesOf(s.kind, n, before)
+	want, err := sharesOf(s.kind, n, before)
 	if err != nil {
 		return err
 	}

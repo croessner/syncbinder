@@ -124,8 +124,12 @@ func DataURI(s string) (mediaType string, data []byte, ok bool) {
 	return mediaType, data, err == nil
 }
 
+// waiting is how many of the largest files each person may have in an account
+// that nothing refers to yet. They do not count for the quota of the account.
+const waiting = 20
+
 // Upload stores a file. Unless something refers to it, it goes away after some
-// time.
+// time, or before when the same person needs the space for others.
 func (w *Writer) Upload(ctx context.Context, mediaType string, data []byte) (*store.File, error) {
 	if !w.IsOwner() && !slices.ContainsFunc(jsobj.SortedKeys(w.rights), func(id string) bool { return w.rights[id]&(MayWriteAll|MayWriteOwn) != 0 }) {
 		return nil, errRights
@@ -136,29 +140,31 @@ func (w *Writer) Upload(ctx context.Context, mediaType string, data []byte) (*st
 		return nil, &Refusal{Kind: ErrTooLarge}
 	}
 
-	u, err := w.Usage(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	if u.ItemBytes+u.FileBytes+int64(len(data)) > limits.Bytes {
+	most := min(waiting*int64(limits.FileBytes), limits.Bytes)
+	if int64(len(data)) > most {
 		return nil, &Refusal{Kind: ErrOverQuota}
 	}
 
 	f := &store.File{Type: mediaType, Data: data}
+	f.Name()
+
+	if err := w.c.MakeRoom(ctx, w.User.Subject, f.ID, most-int64(len(data))); err != nil {
+		return nil, err
+	}
 
 	return f, w.c.AddFile(ctx, f, w.User.Subject)
 }
 
 // MayFetch reports whether the user may read a file: because they uploaded it,
-// or because it belongs to something that they see.
+// or because it belongs to something that they see. What nothing refers to is
+// for those who uploaded it only (RFC 8620, section 6.1).
 func (r *Reader) MayFetch(ctx context.Context, f *store.File) (bool, error) {
 	kinds, err := r.FileKinds(ctx, f.ID)
 	if err != nil || len(kinds) > 0 {
 		return slices.ContainsFunc(kinds, r.User.May), err
 	}
 
-	return r.IsOwner() || slices.Contains(f.By, r.User.Subject), nil
+	return slices.Contains(f.By, r.User.Subject), nil
 }
 
 // absorb takes the files out of an object that lie in it, and checks those that
@@ -231,6 +237,10 @@ func (w *Writer) checkFile(ctx context.Context, p place) error {
 			return err
 		} else if !ok {
 			return invalid(p.pointer+"/blobId", "no such file")
+		}
+
+		if !f.Used && !slices.Contains(w.taken, f.ID) {
+			w.taken, w.stored = append(w.taken, f.ID), w.stored+int64(f.Size)
 		}
 	}
 

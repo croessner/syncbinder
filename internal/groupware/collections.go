@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,8 +27,6 @@ const most = 1<<31 - 1
 
 // maxDAVProperties bounds the properties without a meaning, in bytes.
 const maxDAVProperties = 64 << 10
-
-var colorForm = regexp.MustCompile(`^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$|^[A-Za-z]{3,20}$`)
 
 // Properties are the properties of a collection that a user may set, with
 // their values if nobody did.
@@ -55,19 +52,13 @@ var collectionChecks = map[string]jsschema.Check{
 
 		return nil
 	},
-	"description":           jsschema.Text,
-	"sortOrder":             jsschema.Number(0, most),
-	"isSubscribed":          jsschema.Boolean,
-	"isVisible":             jsschema.Boolean,
-	"includeInAvailability": jsschema.Only("all", "attending", "none"),
-	"timeZone":              jsschema.Zone,
-	"color": func(v any, at string, _ *caltime.Zones) error {
-		if s, ok := v.(string); !ok || !colorForm.MatchString(s) {
-			return jsschema.Wrong(at, "not a color")
-		}
-
-		return nil
-	},
+	"description":              jsschema.Text,
+	"sortOrder":                jsschema.Number(0, most),
+	"isSubscribed":             jsschema.Boolean,
+	"isVisible":                jsschema.Boolean,
+	"includeInAvailability":    jsschema.Only("all", "attending", "none"),
+	"timeZone":                 jsschema.Zone,
+	"color":                    jsschema.Color,
 	"defaultAlertsWithTime":    defaultAlerts,
 	"defaultAlertsWithoutTime": defaultAlerts,
 	DAVProperties: func(v any, at string, _ *caltime.Zones) error {

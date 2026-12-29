@@ -310,12 +310,20 @@ These are technical choices too, not confirmed one by one.
 
 **Persons in JMAP**
 
-- The ID of a person is the stable identifier, or the account name where the mail store uses that (`principal_ids`). The Director can join both products only if it is the same. An account name can pass to somebody else. Then Nauthilus decides who has it now, and the former holder is named by the identifier.
+- The ID of a person is the stable identifier. A mail address cannot be one: RFC 8620 allows letters, digits, `-` and `_` only, and an address can pass to somebody else. Who has an identifier that JMAP does not allow can use CalDAV and CardDAV, and their shares do not appear in JMAP. An identifier that begins like that of a group or a room gets a prefix; if it is too long for that, the person has no ID for sharing.
+- The Director can join the persons of two products only if both use the same ID. ShardPost still uses the account name there. It has to change to the stable identifier before `Principal` becomes a shared type.
+- The state of the persons changes with what the user sees of them. Changes in the directory of persons with whom nothing is shared are not noticed.
 - Persons are found by their exact name or address. Nobody can read a list of all people. The number of such questions is limited.
+
+**Files in JMAP**
+
+- What somebody uploads is for them alone until an event or a contact refers to it, even in the account of somebody else. It does not count for the quota of the account. Each person may have twenty files of the largest size waiting in an account. For more, the oldest ones go.
 
 **Push**
 
 - A subscription is bound to the login that made it: to the program for a token, to the password otherwise, of which only a keyed fingerprint is kept. It lives for seven days at most, and extending it needs a login. SyncBinder asks Nauthilus at most every hour whether the person still exists. A new push key ends all subscriptions.
+- That is less than RFC 8620 demands (section 7.2): a subscription should end at once with the password or the token that made it. Nauthilus does not tell whether a certain password or token is still valid without showing it, and SyncBinder does not keep it. So news can go on for up to seven days after a password was revoked. They name changed types and alerts, and nothing can be read with them.
+- The ID of a subscription comes from the server. Only a request that names the extension `https://nauthilus.org/ns/jmap/joined-subscriptions` may choose it, which the Director does to join two products.
 - Messages go only to addresses on the internet, unless the operator names networks, and never to one that did not confirm the code. The code is sent once.
 - With the Director in front, the mail store and SyncBinder need the same push key, because a program can subscribe with one key only, and each of the two sends a code of its own.
 - `CalendarAlert` comes with milestone 3.

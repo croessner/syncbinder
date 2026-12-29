@@ -43,18 +43,6 @@ func (r *Reader) ShareWith(ctx context.Context) (map[string]map[string]Rights, e
 	return shares, nil
 }
 
-// Sharees returns the principals that the shares of the account name.
-func (r *Reader) Sharees(ctx context.Context) ([]store.Principal, error) {
-	all, err := r.whole.Shares(ctx)
-	out := make([]store.Principal, len(all))
-
-	for i, s := range all {
-		out[i] = s.Principal
-	}
-
-	return out, err
-}
-
 // Known returns the principals with these IDs that anybody has heard of.
 func (r *Reader) Known(ctx context.Context, ids []string) ([]store.Principal, error) {
 	return r.whole.Principals(ctx, ids)
@@ -198,7 +186,7 @@ func (u *User) entity() Object {
 		o["name"] = u.Name
 	}
 
-	if id := u.Tenant.PublicID(u.principal()); id != "" {
+	if id := IDOf(store.PersonPrefix + u.Subject); id != "" {
 		o["principalId"] = id
 	}
 

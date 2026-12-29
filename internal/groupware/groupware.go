@@ -100,9 +100,6 @@ type Tenant struct {
 	Limits                                      Limits
 	// Directory finds persons who were never here; it may be nil.
 	Directory Directory
-	// ByName makes the account name the ID of a person in JMAP, as a mail store
-	// may do that shares the entrance.
-	ByName bool
 	// Mail is how messages about events are sent, nil if they are not.
 	Mail *Mailing
 	// Enter puts invitations that arrive by mail into the calendar.
@@ -297,7 +294,9 @@ type Writer struct {
 	c      *store.Change
 	stored int64 // bytes of files that came with items
 	// files came with items that are not stored yet.
-	files  map[string]*store.File
+	files map[string]*store.File
+	// taken are files that were waiting until now.
+	taken  []string
 	sent   bool    // news for other accounts
 	mailed bool    // mails to be sent
 	quiet  bool    // no news about events

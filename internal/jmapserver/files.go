@@ -301,6 +301,10 @@ func eventParse(ctx context.Context, t *turn, args object) (any, *methodError) {
 		return nil, err
 	}
 
+	if ids == nil {
+		return nil, invalidArguments("blobIds is missing")
+	}
+
 	if len(ids) > maxParsed {
 		return nil, &methodError{Type: errRequestTooLarge, Description: "too many files"}
 	}

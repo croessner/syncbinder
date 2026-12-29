@@ -63,7 +63,7 @@ var encoding = base64.RawURLEncoding
 // CheckURL refuses what cannot be the address of a push service.
 func CheckURL(s string) error {
 	u, err := url.Parse(s)
-	if err != nil || len(s) > maxURL || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+	if err != nil || len(s) > maxURL || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.ContainsFunc(u.Host, func(r rune) bool { return r > 126 }) {
 		return ErrURL
 	}
 
@@ -196,9 +196,14 @@ func (s *Signer) Derive(purpose string) []byte {
 	return k
 }
 
+// origin is the text form of an origin (RFC 6454, section 6.2).
+func origin(u *url.URL) string {
+	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443")
+}
+
 // authorization makes the header for a push service.
 func (s *Signer) authorization(to *url.URL, now time.Time) (string, error) {
-	claims := map[string]any{"aud": to.Scheme + "://" + to.Host, "exp": now.Add(tokenLife).Unix()}
+	claims := map[string]any{"aud": origin(to), "exp": now.Add(tokenLife).Unix()}
 	if s.contact != "" {
 		claims["sub"] = s.contact
 	}

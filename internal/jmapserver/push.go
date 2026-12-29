@@ -235,6 +235,11 @@ func (p *pusher) tell(ctx context.Context, n *store.Subscription) error {
 	st := p.srv.service.Store
 
 	if !n.Verified {
+		// An address gets one request, even if this one is interrupted.
+		if first, err := st.Ask(ctx, p.tenant(), n); err != nil || !first {
+			return errors.Join(err, st.Told(ctx, p.tenant(), n, 0, 0, false))
+		}
+
 		r := p.send(ctx, n, asDeterministic(map[string]any{"@type": "PushVerification", "pushSubscriptionId": n.ID, "verificationCode": n.Code}), time.Hour, false)
 		if !r.Sent { // there must not be a second attempt
 			return p.end(ctx, n)
@@ -479,11 +484,28 @@ func pushSet(ctx context.Context, t *turn, args object) (any, *methodError) {
 
 	out := t.newSet()
 
+	if err := t.setPushes(ctx, q, out); err != nil {
+		merr := t.explain(err)
+		if len(out.Created)+len(out.Updated)+len(out.Destroyed) > 0 {
+			merr = &methodError{Type: errPartialFail, Description: "read the subscriptions again"}
+		}
+
+		return nil, merr
+	}
+
+	return map[string]any{
+		"created": out.Created, "updated": out.Updated, "destroyed": out.Destroyed,
+		"notCreated": out.NotCreated, "notUpdated": out.NotUpdated, "notDestroyed": out.NotDestroyed,
+	}, nil
+}
+
+// setPushes makes the changes one by one. An error concerns more than one.
+func (t *turn) setPushes(ctx context.Context, q *setRequest, out *setResponse) error {
 	for _, name := range slices.Sorted(maps.Keys(q.create)) {
 		n, err := t.makePush(ctx, q.create[name])
 		if err != nil {
-			if out.NotCreated[name] = refusal(err); out.NotCreated[name] == nil {
-				return nil, t.explain(err)
+			if err := noted(err, out.NotCreated, name); err != nil {
+				return err
 			}
 
 			continue
@@ -495,14 +517,14 @@ func pushSet(ctx context.Context, t *turn, args object) (any, *methodError) {
 
 	all, err := t.pushes(ctx)
 	if err != nil {
-		return nil, t.explain(err)
+		return err
 	}
 
 	for _, id := range slices.Sorted(maps.Keys(q.update)) {
 		news, err := t.changePush(ctx, pushOf(all, id), q.update[id])
 		if err != nil {
-			if out.NotUpdated[id] = refusal(err); out.NotUpdated[id] == nil {
-				return nil, t.explain(err)
+			if err := noted(err, out.NotUpdated, id); err != nil {
+				return err
 			}
 
 			continue
@@ -516,7 +538,7 @@ func pushSet(ctx context.Context, t *turn, args object) (any, *methodError) {
 		// it may be gone, and the news would go on.
 		there, err := t.srv.service.Store.RemoveSubscription(ctx, t.login.Tenant.Name, t.login.Account, id)
 		if err != nil {
-			return nil, t.explain(err)
+			return err
 		}
 
 		if there {
@@ -526,10 +548,7 @@ func pushSet(ctx context.Context, t *turn, args object) (any, *methodError) {
 		}
 	}
 
-	return map[string]any{
-		"created": out.Created, "updated": out.Updated, "destroyed": out.Destroyed,
-		"notCreated": out.NotCreated, "notUpdated": out.NotUpdated, "notDestroyed": out.NotDestroyed,
-	}, nil
+	return nil
 }
 
 // member decodes a property and removes it from o. It reports whether it was
@@ -615,15 +634,18 @@ func (t *turn) readPush(o groupware.Object) (*store.Subscription, error) {
 	_, err2 := member(o, "url", &n.URL)
 	_, err3 := member(o, "keys", &keys)
 	_, err4 := member(o, "verificationCode", &code)
-	// Who joins several servers to one gives a subscription the same ID at all of them.
-	_, err5 := member(o, "id", &n.ID)
+
+	var err5 error
+	if slices.Contains(t.using, capJoined) {
+		_, err5 = member(o, "id", &n.ID)
+	}
 
 	if err := errors.Join(err1, err2, err3, err4, err5, pushTerms(o, n), rest(o)); err != nil {
 		return nil, err
 	}
 
 	switch {
-	case !validID.MatchString(n.ID):
+	case !groupware.ValidID(n.ID):
 		return nil, wrongProperty("id", "is no ID")
 	case n.Device == "" || len(n.Device) > maxPushText:
 		return nil, wrongProperty("deviceClientId", "is needed, and not too long")

@@ -276,6 +276,16 @@ type stream struct {
 	w       http.ResponseWriter
 	control *http.ResponseController
 	states  states
+	pings   *time.Timer // nil without
+}
+
+// due is when the client has heard nothing for as long as it wants.
+func (s *stream) due() <-chan time.Time {
+	if s.pings == nil {
+		return nil
+	}
+
+	return s.pings.C
 }
 
 // states are those of the types by account.
@@ -306,7 +316,7 @@ func (s states) since(known states) states {
 // where they subscribe to something. It also returns the numbers of the
 // accounts.
 func (s *Server) states(ctx context.Context, u *groupware.User, types map[string]store.Kind) (states, []int64, error) {
-	hosts, err := s.service.Hosts(ctx, u)
+	hosts, err := s.hosts(ctx, u)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -373,13 +383,9 @@ func (s *stream) read(ctx context.Context) (states, error) {
 func (s *stream) id() string { return short(string(asDeterministic(s.states))) }
 
 func (s *stream) follow(ctx context.Context) {
-	var pings <-chan time.Time
-
 	if s.ping > 0 {
-		t := time.NewTicker(s.ping)
-		defer t.Stop()
-
-		pings = t.C
+		s.pings = time.NewTimer(s.ping)
+		defer s.pings.Stop()
 	}
 
 	again := time.NewTicker(lookAgain)
@@ -394,7 +400,7 @@ func (s *stream) follow(ctx context.Context) {
 			return
 		case <-end.C:
 			return
-		case <-pings:
+		case <-s.due():
 			if s.write(fmt.Sprintf("event: ping\ndata: {\"interval\":%d}\n\n", s.ping/time.Second)) != nil {
 				return
 			}
@@ -437,6 +443,10 @@ func (s *stream) write(text string) error {
 
 	if _, err := strings.NewReader(text).WriteTo(s.w); err != nil {
 		return err
+	}
+
+	if s.pings != nil {
+		s.pings.Reset(s.ping)
 	}
 
 	return s.control.Flush()

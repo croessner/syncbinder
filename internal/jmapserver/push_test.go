@@ -150,7 +150,10 @@ func TestPush(t *testing.T) {
 		want(`notCreated/bad/properties = ["url"]`, `notCreated/old/properties = ["expires"]`, `notCreated/code/properties = ["verificationCode"]`,
 			`notCreated/key/properties = ["keys"]`, `notCreated/more/properties = ["colour"]`)
 
+	f.call("PushSubscription/set", `{"create":{"j":{"id":"joined-1","deviceClientId":"d1","url":"`+p.URL+`/0"}}}`).want(`notCreated/j/properties = ["id"]`)
+
 	// One that another server has given an ID.
+	f.more = `,"https://nauthilus.org/ns/jmap/joined-subscriptions"`
 	f.call("PushSubscription/set", `{"create":{"j":{"id":"joined-1","deviceClientId":"d1","url":"`+p.URL+`/0"},"k":{"id":"a b","deviceClientId":"d1","url":"`+p.URL+`/0"}}}`).
 		want(`created/j/id = "joined-1"`, `notCreated/k/properties = ["id"]`)
 
@@ -159,6 +162,8 @@ func TestPush(t *testing.T) {
 	}
 
 	f.call("PushSubscription/set", `{"create":{"j":{"id":"joined-1","deviceClientId":"d1","url":"`+p.URL+`/0"}}}`).want(`notCreated/j/type = "overQuota"`)
+	f.more = ""
+
 	g.call("PushSubscription/set", `{"destroy":["joined-1","joined-1x"]}`).want(`destroyed = ["joined-1"]`, `notDestroyed/joined-1x/type = "notFound"`)
 
 	f.call("PushSubscription/set", `{"create":{"s":{"deviceClientId":"d1","url":"`+p.URL+`/1","types":["Calendar","CalendarEvent"],"expires":"2099-01-01T00:00:00Z"}}}`).
