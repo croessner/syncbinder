@@ -284,6 +284,50 @@ func toAny(m map[string]int64) object {
 	return o
 }
 
+// A refused item leaves none of its files.
+func TestFilesOfRefused(t *testing.T) {
+	f := newFixture(t)
+	book := f.collections(store.AddressBook)[0].ID
+	bad := &groupware.Draft{New: contact(t, "a", `,"nonsense":"\u0000","media":{"1":{"@type":"Media","kind":"sound","uri":"data:audio/x;base64,AAAA"}}`, book)}
+	good := &groupware.Draft{New: contact(t, "b", `,"media":{"1":{"@type":"Media","kind":"sound","uri":"data:audio/x;base64,BBBB"}}`, book)}
+	f.apply(store.Contact, bad, good)
+
+	if bad.Err == nil || good.Err != nil {
+		t.Fatalf("%v, %v", bad.Err, good.Err)
+	}
+
+	f.read(func(ctx context.Context, r *groupware.Reader) error {
+		u, err := r.Usage(ctx)
+		if err != nil || u.FileBytes != 3 {
+			t.Errorf("%+v, %v", u, err)
+		}
+
+		_, err = r.File(ctx, groupware.Files(good.New.Data)[0])
+
+		return err
+	})
+}
+
+// A transaction must not wait for a second connection.
+func TestOneConnection(t *testing.T) {
+	c := storetest.Config(t, false)
+	c.MaxConns = 1
+
+	s, err := store.Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	u := &groupware.User{Subject: "s", Attribute: "uid", Name: "x", Tenant: &groupware.Tenant{Name: "t", CalendarName: "C", AddressBookName: "A", Limits: groupware.DefaultLimits}}
+	if err := groupware.New(s).Open(ctx, u, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQuota(t *testing.T) {
 	f := newFixture(t)
 	c := f.collections(store.Calendar)[0].ID
@@ -470,7 +514,8 @@ func TestBusy(t *testing.T) {
 	f.apply(store.Event,
 		&groupware.Draft{New: event(t, "a", `,"recurrenceRule":{"frequency":"daily","count":5},"recurrenceOverrides":{"2026-01-07T09:00:00":{"freeBusyStatus":"free"},"2026-01-08T09:00:00":{"status":"tentative"}}`, c.ID)},
 		&groupware.Draft{New: event(t, "b", `,"status":"cancelled"`, c.ID)},
-		&groupware.Draft{New: &store.Item{In: []string{c.ID}, Data: parse(t, `{"@type":"Event","version":"2.0","uid":"d","updated":"2026-01-01T00:00:00Z","start":"2026-01-06T00:00:00","showWithoutTime":true,"duration":"P1D"}`)}})
+		&groupware.Draft{New: &store.Item{In: []string{c.ID}, Data: parse(t, `{"@type":"Event","version":"2.0","uid":"d","updated":"2026-01-01T00:00:00Z","start":"2026-01-06T00:00:00","showWithoutTime":true,"duration":"P1D"}`)}},
+		&groupware.Draft{New: &store.Item{In: []string{c.ID}, Data: parse(t, `{"@type":"Event","version":"2.0","uid":"moment","updated":"2026-01-01T00:00:00Z","start":"2026-01-07T12:00:00"}`)}})
 
 	f.read(func(ctx context.Context, r *groupware.Reader) error {
 		all, err := r.Busy(ctx, c, time.Date(2026, 1, 5, 8, 30, 0, 0, time.UTC), time.Date(2026, 1, 8, 12, 0, 0, 0, time.UTC))

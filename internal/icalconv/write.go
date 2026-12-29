@@ -182,7 +182,7 @@ func (c *Converter) writeSeries(e Object, zones zoneSet) ([]*contentline.Compone
 	zones.add(e["recurrenceIdTimeZone"], from, to)
 
 	if r, ok := e["recurrenceRule"].(Object); ok {
-		main.Add("RRULE", formatRule(r, c.until(e, r, f)))
+		main.Add("RRULE", formatRule(monthOf(r, jsobj.Text(e, "start")), c.until(e, r, f)))
 	}
 
 	all := []*contentline.Component{main}
@@ -333,16 +333,30 @@ func (c *Converter) writeTimes(w *out, e Object, f form) error {
 			return &ZoneError{other}
 		}
 
-		end := caltime.Of(start.Add(d, loc).In(loc), to)
-		w.property("duration", when("DTEND", end, inZone, other))
+		w.property("duration", ending(start, d, loc, to, inZone, other))
 	case d.Days != 0:
 		// Whole days follow the calendar, which only DURATION says.
 		w.property("duration", contentline.Property{Name: "DURATION", Value: d.String()})
 	case d.Seconds != 0:
-		w.property("duration", when("DTEND", start.Add(d, loc), f, e["timeZone"]))
+		w.property("duration", ending(start, d, loc, loc, f, e["timeZone"]))
 	}
 
 	return nil
+}
+
+// ending is the end of an event as a time in a zone, or its length if that time
+// occurs twice there and the second one is meant.
+func ending(start caltime.Local, d caltime.Duration, from, to *time.Location, f form, zone any) contentline.Property {
+	if from == nil || to == nil {
+		return when("DTEND", start.Add(d, from), f, zone)
+	}
+
+	at := start.After(d, from)
+	if end := caltime.Of(at, to); end.In(to).Equal(at) {
+		return when("DTEND", end, f, zone)
+	}
+
+	return contentline.Property{Name: "DURATION", Value: d.String()}
 }
 
 // words writes the properties that stand for themselves.

@@ -94,6 +94,12 @@ RDATE;VALUE=PERIOD:20260301T110000Z/PT2H`,
 			"recurrenceOverrides":{"2026-01-04T08:30:00":{"excluded":true},"2026-01-04T09:30:00":{"excluded":true},"2026-02-01T12:00:00":{},
 			"2026-03-01T12:00:00":{"duration":"PT2H"}}`,
 		},
+		"day of all months": {
+			"DTSTART;VALUE=DATE:20260115\nRRULE:FREQ=YEARLY;BYMONTHDAY=15",
+			`"start":"2026-01-15T00:00:00","duration":"P1D","showWithoutTime":true,
+			"recurrenceRule":{"frequency":"yearly","byMonthDay":[15],"byMonth":["1","2","3","4","5","6","7","8","9","10","11","12"]}`,
+		},
+		"weeks and hours": {"DTSTART:20260102T100000Z\nDURATION:P7DT1H", `"start":"2026-01-02T10:00:00","timeZone":"Etc/UTC","duration":"P7DT1H"`},
 		"yearly date": {
 			"DTSTART;VALUE=DATE:20200229\nRRULE:FREQ=YEARLY;COUNT=5;SKIP=BACKWARD;RSCALE=GREGORIAN\nEXDATE;VALUE=DATE:20210228",
 			`"start":"2020-02-29T00:00:00","duration":"P1D","showWithoutTime":true,"recurrenceRule":{"frequency":"yearly","count":5,"skip":"backward"},
@@ -571,4 +577,23 @@ func FuzzRead(f *testing.F) {
 			t.Fatalf("%v\n%s", err, text)
 		}
 	})
+}
+
+// TestWriteLines: what a simple conversion would say wrongly.
+func TestWriteLines(t *testing.T) {
+	c := converter(t)
+
+	for _, tc := range []struct{ js, line string }{
+		{`"start":"2026-10-25T02:30:00","timeZone":"Europe/Berlin","duration":"PT1H"`, "DURATION:PT1H"},
+		{`"start":"2026-10-25T01:30:00","timeZone":"Europe/Berlin","duration":"PT1H"`, "DTEND;TZID=Europe/Berlin:20261025T023000"},
+		{`"start":"2026-10-25T00:30:00","timeZone":"Etc/UTC","endTimeZone":"Europe/Berlin","duration":"PT1H"`, "DURATION:PT1H"},
+		{`"start":"2026-01-15T10:00:00","recurrenceRule":{"@type":"RecurrenceRule","frequency":"yearly","byMonthDay":[1,15]}`, "RRULE:FREQ=YEARLY;BYMONTHDAY=1,15;BYMONTH=1"},
+	} {
+		e := parse(t, `"@type":"Event","uid":"1",`+tc.js)
+
+		text, err := c.Write(e)
+		if err != nil || !strings.Contains(strings.ReplaceAll(text, "\r\n ", ""), "\r\n"+tc.line+"\r\n") {
+			t.Errorf("%s: %v\n%s", tc.line, err, text)
+		}
+	}
 }

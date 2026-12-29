@@ -5,6 +5,7 @@
 package davserver
 
 import (
+	"cmp"
 	"errors"
 	"math"
 	"net/http"
@@ -89,6 +90,11 @@ func changes(body *node) (all []change) {
 			for _, n := range p.Children {
 				switch {
 				case part.Is(davxml.DAV, "set"):
+					// The language belongs to the value (RFC 4918, section 4.3).
+					if l := cmp.Or(p.Language(), part.Language(), body.Language()); l != "" && n.Language() == "" {
+						n.With("xml:lang", l)
+					}
+
 					all = append(all, change{n.Name, n})
 				case part.Is(davxml.DAV, "remove"):
 					all = append(all, change{n.Name, nil})
@@ -201,6 +207,10 @@ func (q *request) proppatch() error {
 			}
 
 			return errNothing
+		}
+
+		if err := q.fits(true); err != nil {
+			return err
 		}
 
 		data := jsobj.Clone(s.c.Data)

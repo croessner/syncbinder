@@ -121,7 +121,7 @@ func (s *Series) at(e Object, id string) (Occurrence, error) {
 
 	loc := s.location(e)
 
-	return Occurrence{ID: id, Start: l.In(loc), End: l.Add(length(e), loc).In(loc), Event: e}, nil
+	return Occurrence{ID: id, Start: l.In(loc), End: l.After(length(e), loc), Event: e}, nil
 }
 
 func length(e Object) caltime.Duration {
@@ -162,7 +162,7 @@ func (s *Series) Each(from, to time.Time, f func(Occurrence) bool) error {
 
 	for id, patch := range s.patches {
 		if !excluded(patch) {
-			if err := visit(id, patch); err != nil {
+			if err := visit(id, patch); err != nil || !more {
 				return err
 			}
 		}

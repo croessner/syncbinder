@@ -111,6 +111,45 @@ func TestLogin(t *testing.T) {
 	}
 }
 
+// Somebody who is deleted and comes back must not see old numbers again.
+func TestNewAccountNewNumbers(t *testing.T) {
+	s := storetest.Open(t)
+	add := func(a *store.Account) (id string, state int64) {
+		change(t, s, a, func(ctx context.Context, c *store.Change) error {
+			n := &store.Collection{Kind: store.Calendar, Name: "a", Data: store.Object{}}
+			defer func() { id, state = n.ID, c.State(store.Calendar) }()
+
+			return c.AddCollection(ctx, n)
+		})
+
+		return id, state
+	}
+
+	a := account(t, s, "t", "x")
+	if !a.Empty() {
+		t.Error("a new account is not empty")
+	}
+
+	id, state := add(a)
+
+	if err := s.DeleteAccount(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+
+	b := account(t, s, "t", "x")
+	if again, _ := add(b); again == id {
+		t.Errorf("%s is used again", id)
+	}
+
+	view(t, s, b, func(ctx context.Context, v *store.View) error {
+		if _, err := v.Since(ctx, store.Calendar, state, 0); !errors.Is(err, store.ErrTooOld) || v.Empty() {
+			t.Errorf("the old state: %v", err)
+		}
+
+		return nil
+	})
+}
+
 func TestChanges(t *testing.T) {
 	s := storetest.Open(t)
 	a := account(t, s, "t", "x")
@@ -143,7 +182,7 @@ func TestChanges(t *testing.T) {
 	var state, token int64
 
 	view(t, s, a, func(ctx context.Context, v *store.View) error {
-		all, err := v.Since(ctx, store.Contact, 0, 0)
+		all, err := v.Since(ctx, store.Contact, a.Floor, 0)
 		if err != nil || len(all.Created) != 5 || all.More {
 			t.Errorf("%+v, %v", all, err)
 		}
@@ -272,7 +311,7 @@ func TestOrder(t *testing.T) {
 		})
 	}
 
-	seen, state := map[string]bool{}, int64(0)
+	seen, state := map[string]bool{}, a.Floor
 
 	for end := time.Now().Add(30 * time.Second); len(seen) < writers*each && time.Now().Before(end); {
 		view(t, s, a, func(ctx context.Context, v *store.View) error {

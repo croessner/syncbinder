@@ -175,3 +175,25 @@ func FuzzDuration(f *testing.F) {
 		}
 	})
 }
+
+// TestAfter: an end in the hour that occurs twice.
+func TestAfter(t *testing.T) {
+	for _, tc := range []struct{ zone, start, length, utc string }{
+		{"Europe/Berlin", "2026-10-25T02:30:00", "PT1H", "2026-10-25T01:30:00Z"},
+		{"Europe/Berlin", "2026-10-25T01:30:00", "PT2H", "2026-10-25T01:30:00Z"},
+		{"Europe/Berlin", "2026-10-24T02:30:00", "P1D", "2026-10-25T00:30:00Z"},
+		{"Europe/Berlin", "2026-10-24T02:30:00", "P1DT1H", "2026-10-25T01:30:00Z"},
+		{"America/New_York", "2026-11-01T01:15:00", "PT1H", "2026-11-01T06:15:00Z"},
+		{"Australia/Lord_Howe", "2027-04-04T01:45:00", "PT30M", "2027-04-03T15:15:00Z"},
+		{"Europe/Berlin", "2026-10-25T02:30:00", "-PT1H", "2026-10-24T23:30:00Z"},
+	} {
+		d, err := ParseDuration(tc.length, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := local(t, tc.start).After(d, zone(t, tc.zone)).UTC().Format(time.RFC3339); got != tc.utc {
+			t.Errorf("%s and %s in %s: %s, want %s", tc.start, tc.length, tc.zone, got, tc.utc)
+		}
+	}
+}

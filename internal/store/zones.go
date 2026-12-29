@@ -34,8 +34,17 @@ func (s *Store) AddZones(ctx context.Context, z *caltime.Zones) error {
 
 // Zones returns a version of the time zone rules.
 func (s *Store) Zones(ctx context.Context, version string) (*caltime.Zones, error) {
+	return zones(ctx, s.pool, version)
+}
+
+// ZoneRules returns a version of the time zone rules within the transaction.
+func (v *View) ZoneRules(ctx context.Context, version string) (*caltime.Zones, error) {
+	return zones(ctx, v.q, version)
+}
+
+func zones(ctx context.Context, q querier, version string) (*caltime.Zones, error) {
 	var raw []byte
-	if err := s.pool.QueryRow(ctx, `SELECT data FROM zone_rules WHERE version = $1`, version).Scan(&raw); err != nil {
+	if err := q.QueryRow(ctx, `SELECT data FROM zone_rules WHERE version = $1`, version).Scan(&raw); err != nil {
 		return nil, wrap(err)
 	}
 

@@ -568,9 +568,14 @@ func (e *event) end(p *contentline.Property, m moment) error {
 	}
 
 	if m.Date {
+		// The same day twice is wrong, but common, and can only mean this day.
 		d := caltime.DaysBetween(e.start.Local, m.Local)
-		if d.Negative || d.Days == 0 {
-			d = caltime.Duration{Days: 1}
+		if d.Days == 0 {
+			d.Days = 1
+		}
+
+		if d.Negative {
+			return invalid("DTEND", "before DTSTART")
 		}
 
 		e.o["duration"] = d.String()
@@ -588,7 +593,7 @@ func (e *event) end(p *contentline.Property, m moment) error {
 	}
 
 	if d.Negative {
-		d = caltime.Duration{}
+		return invalid("DTEND", "before DTSTART")
 	}
 
 	e.o["duration"] = d.String()

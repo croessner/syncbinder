@@ -9,6 +9,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -204,7 +205,14 @@ func (t *turn) read(ctx context.Context, f func(*groupware.Reader) error) *metho
 }
 
 func (t *turn) write(ctx context.Context, f func(*groupware.Writer) error) *methodError {
-	return t.explain(t.srv.service.Write(ctx, t.user, f))
+	before := maps.Clone(t.created)
+
+	err := t.srv.service.Write(ctx, t.user, f)
+	if err != nil {
+		t.created = before // nothing of it was kept
+	}
+
+	return t.explain(err)
 }
 
 // explain is the method error for a failed step.

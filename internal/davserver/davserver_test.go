@@ -257,6 +257,48 @@ func TestObjects(t *testing.T) {
 }
 
 // TestMerge writes through a program that forgets what it does not know.
+// TestConditions: ETags of the forms of a contact, weak ones, and collections.
+func TestConditions(t *testing.T) {
+	f := newFixture(t)
+	tag := func(path string, headers ...string) string {
+		w := f.do("GET", path, "", headers...)
+
+		return w.Header().Get("ETag")
+	}
+
+	const v4 = "Accept: text/vcard; version=4.0"
+
+	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c\r\nFN:Max\r\nN:;Max;;;\r\nEND:VCARD\r\n"
+	f.want(201, "PUT", book+"c.vcf", card, nil)
+
+	three, four := tag(book+"c.vcf"), tag(book+"c.vcf", v4)
+	if three == four || three == "" {
+		t.Fatalf("%s, %s", three, four)
+	}
+
+	f.want(304, "GET", book+"c.vcf", "", []string{"If-None-Match: W/" + three})
+	f.want(304, "GET", book+"c.vcf", "", []string{v4, "If-None-Match: " + four})
+	f.want(200, "GET", book+"c.vcf", "", []string{v4, "If-None-Match: " + three}, "VERSION:4.0")
+	f.want(412, "PUT", book+"c.vcf", card, []string{"If-None-Match: W/" + three})
+	f.want(412, "PUT", book+"c.vcf", card, []string{"If-Match: W/" + three})
+	f.want(204, "PUT", book+"c.vcf", strings.Replace(card, "FN:Max", "FN:Eva", 1), []string{"If-Match: " + four})
+
+	f.want(412, "DELETE", book, "", []string{"If-None-Match: *"})
+	f.want(412, "DELETE", book, "", []string{`If-Match: "x"`})
+	f.want(200, "GET", book+"c.vcf", "", nil, "FN:Eva")
+	f.want(204, "DELETE", book, "", []string{"If-Match: *"})
+
+	f.want(201, "PUT", cal+"a.ics", vevent("a", weekly+"SEQUENCE:2\n"), nil)
+	f.want(201, "MKCALENDAR", home+"two/", "", nil)
+	f.want(403, "PUT", home+"two/a.ics", vevent("a", weekly+"SEQUENCE:3\n"), nil)
+	f.want(403, "PUT", home+"two/a.ics", vevent("a", weekly+"SEQUENCE:1\n"), nil)
+	f.want(201, "PUT", home+"two/a.ics", vevent("a", weekly+"SEQUENCE:2\n"), nil)
+	f.want(403, "PUT", cal+"b.ics", vevent("b", "DTSTART:20261210T120000Z\nDTEND:20261210T110000Z\n"), nil, "valid-calendar-data")
+
+	f.want(207, "PROPPATCH", cal, `<propertyupdate`+xmlns+` xml:lang="de"><set><prop><x:l>Vor<x:em>wichtig</x:em>Nach</x:l></prop></set></propertyupdate>`, nil, "200")
+	f.want(207, "PROPFIND", cal, `<propfind`+xmlns+`><prop><x:l/></prop></propfind>`, depth0, `xml:lang="de">Vor<X:em`, ">wichtig</X:em>Nach<")
+}
+
 func TestMerge(t *testing.T) {
 	f := newFixture(t)
 

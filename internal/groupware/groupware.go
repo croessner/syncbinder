@@ -106,6 +106,12 @@ func New(s *store.Store) *Service {
 
 // Zones returns a version of the time zone rules.
 func (s *Service) Zones(ctx context.Context, version string) (*caltime.Zones, error) {
+	return s.zonesFrom(ctx, s.Store.Zones, version)
+}
+
+// zonesFrom reads the rules from the transaction that needs them: one that
+// waits for a second connection can wait for ever.
+func (s *Service) zonesFrom(ctx context.Context, from func(context.Context, string) (*caltime.Zones, error), version string) (*caltime.Zones, error) {
 	s.mu.Lock()
 	z := s.zones[version]
 	s.mu.Unlock()
@@ -114,7 +120,7 @@ func (s *Service) Zones(ctx context.Context, version string) (*caltime.Zones, er
 		return z, nil
 	}
 
-	z, err := s.Store.Zones(ctx, version)
+	z, err := from(ctx, version)
 	if err != nil {
 		return nil, fmt.Errorf("time zones %s: %w", version, err)
 	}
@@ -170,12 +176,12 @@ func (s *Service) Open(ctx context.Context, u *User, renamed func(before string)
 	}
 
 	u.Account = a.ID
-	if a.Seq > 0 {
+	if !a.Empty() {
 		return nil
 	}
 
 	return s.Write(ctx, u, func(w *Writer) error {
-		if w.Seq > 0 {
+		if !w.Empty() {
 			return nil // another request was first
 		}
 
@@ -197,7 +203,7 @@ type Reader struct {
 }
 
 func (s *Service) reader(ctx context.Context, u *User, v *store.View) (Reader, error) {
-	z, err := s.Zones(ctx, v.Zones)
+	z, err := s.zonesFrom(ctx, v.ZoneRules, v.Zones)
 
 	return Reader{View: v, User: u, Rules: z, Now: s.Now().UTC()}, err
 }
@@ -220,6 +226,8 @@ type Writer struct {
 
 	c      *store.Change
 	stored int64 // bytes of files that came with items
+	// files came with items that are not stored yet.
+	files map[string]*store.File
 }
 
 // Write calls f with the account of the user and keeps the changes unless f
@@ -231,7 +239,7 @@ func (s *Service) Write(ctx context.Context, u *User, f func(*Writer) error) err
 			return err
 		}
 
-		return f(&Writer{Reader: r, c: c})
+		return f(&Writer{Reader: r, c: c, files: map[string]*store.File{}})
 	})
 }
 

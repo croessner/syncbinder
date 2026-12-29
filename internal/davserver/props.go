@@ -96,7 +96,7 @@ var common = map[davxml.Name]property{
 
 		return ""
 	}),
-	name(davxml.DAV, "getetag"): only(at(atObject), text(davxml.DAV, "getetag", func(_ *request, s *resource) string { return etag(s.entry) })),
+	name(davxml.DAV, "getetag"): only(at(atObject), text(davxml.DAV, "getetag", func(q *request, s *resource) string { return etags(q.collection, s.entry)[0] })),
 	name(davxml.DAV, "getcontenttype"): only(at(atObject), text(davxml.DAV, "getcontenttype", func(q *request, _ *resource) string {
 		return q.contentType
 	})),
@@ -193,8 +193,6 @@ func supportedPrivileges(q *request) *node {
 		one("write-content", "Change contents"), one("bind", "Add"), one("unbind", "Remove")), one("read-acl", "Read the rights"),
 		one("read-current-user-privilege-set", "Read the own rights")))
 }
-
-func etag(e *store.Entry) string { return `"` + strconv.FormatInt(e.Changed, 36) + `"` }
 
 // live finds a live property.
 func (s *Server) live(n davxml.Name) property {

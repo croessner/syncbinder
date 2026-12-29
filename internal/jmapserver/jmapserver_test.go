@@ -299,6 +299,15 @@ func TestCollections(t *testing.T) {
 	f.call("CalendarEventNotification/query", `{}`).want("ids = []", `queryState = "0"`)
 }
 
+// One calendar is always the default one, whatever goes away at once.
+func TestDestroySeveral(t *testing.T) {
+	f := newFixture(t)
+	f.call("Calendar/get", `{}`).keep("a = list/0/id")
+	f.call("Calendar/set", `{"create":{"b":{"name":"B"},"c":{"name":"C"}}}`).keep("b = created/b/id", "c = created/c/id")
+	f.call("Calendar/set", `{"destroy":["$a","$b"]}`).want("destroyed/1 = \"$b\"")
+	f.call("Calendar/get", `{}`).want("list/0/id = \"$c\"", "list/0/isDefault = true", "list/1 = -")
+}
+
 func TestEvents(t *testing.T) {
 	f := newFixture(t)
 	f.call("Calendar/get", `{}`).keep("c = list/0/id")

@@ -103,6 +103,10 @@ func (c *Config) check() error {
 		"connect_timeout", c.Database.ConnectTimeout, "statement_timeout", c.Database.StatementTimeout)
 	k.client("database.tls", c.Database.TLS)
 
+	if c.Database.Port > 65535 {
+		k.wrong("database.port", "is no port")
+	}
+
 	if h := c.Database.Host; c.Database.TLS == nil && h != "" && !strings.HasPrefix(h, "/") && !loopback(h+":0") {
 		k.wrong("database.tls", "is needed for a database on another host")
 	}

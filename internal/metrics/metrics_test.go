@@ -99,6 +99,17 @@ func TestRegistrationErrors(t *testing.T) {
 
 // A gauge appears once set, keeps its last value and shares the series
 // budget, with overflow beyond it.
+func TestGaugeOnly(t *testing.T) {
+	r := New(0)
+	g := r.Gauge("info", "h", "v")
+	g.Only(1, "a")
+	g.Only(1, "b")
+
+	if len(g.f.series) != 2 || g.f.series["b"] == nil || r.used != 2 {
+		t.Errorf("%v, %d", g.f.series, r.used)
+	}
+}
+
 func TestGauge(t *testing.T) {
 	r := New(3) // two gauge overflow series + 1
 	g := r.Gauge("syncbinder_test_pending_bytes", "Pending.")

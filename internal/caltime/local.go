@@ -109,19 +109,28 @@ func (l Local) In(loc *time.Location) time.Time {
 // the clock skips it.
 func (l Local) Valid(loc *time.Location) Local { return Of(l.In(loc), loc) }
 
-// Add adds d: weeks and days on the calendar, then hours, minutes and seconds
-// on the clock in loc (JSCalendar, section 1.5.6). A nil loc has no changes.
+// After is the point in time that lies d after l in loc: weeks and days count on
+// the calendar, then hours, minutes and seconds on the clock (JSCalendar,
+// section 1.5.6). A local time cannot always say it, because it may occur twice.
+func (l Local) After(d Duration, loc *time.Location) time.Time {
+	if d.Negative {
+		return l.sub(d, loc).In(loc)
+	}
+
+	return l.AddDays(d.Days).In(loc).Add(time.Duration(d.Seconds) * time.Second)
+}
+
+// Add is After as a local time. A nil loc has no changes of the clock.
 func (l Local) Add(d Duration, loc *time.Location) Local {
 	if d.Negative {
 		return l.sub(d, loc)
 	}
 
-	l = l.AddDays(d.Days)
 	if loc == nil {
-		return l + Local(d.Seconds)
+		return l.AddDays(d.Days) + Local(d.Seconds)
 	}
 
-	return Of(l.In(loc).Add(time.Duration(d.Seconds)*time.Second), loc)
+	return Of(l.After(d, loc), loc)
 }
 
 func (l Local) sub(d Duration, loc *time.Location) Local {
@@ -167,7 +176,7 @@ func ParseDuration(s string, signed bool) (Duration, error) {
 	return d, nil
 }
 
-// String is the JSCalendar form.
+// String is the form that both JSCalendar and iCalendar know: weeks stand alone.
 func (d Duration) String() string {
 	s := "P"
 	if d.Negative {
@@ -175,7 +184,7 @@ func (d Duration) String() string {
 	}
 
 	switch {
-	case d.Days != 0 && d.Days%7 == 0:
+	case d.Days != 0 && d.Days%7 == 0 && d.Seconds == 0:
 		s += fmt.Sprintf("%dW", d.Days/7)
 	case d.Days != 0:
 		s += fmt.Sprintf("%dD", d.Days)

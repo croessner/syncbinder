@@ -33,9 +33,14 @@ func (s *Store) AddFile(ctx context.Context, a *Account, f *File) error {
 // AddFile stores a file as a part of the change.
 func (c *Change) AddFile(ctx context.Context, f *File) error { return addFile(ctx, c.q, c.Account, f) }
 
-func addFile(ctx context.Context, q querier, a *Account, f *File) error {
+// Name sets the ID and the size of a file.
+func (f *File) Name() {
 	sum := sha256.Sum256(f.Data)
 	f.ID, f.Size = FilePrefix+base64.RawURLEncoding.EncodeToString(sum[:]), len(f.Data)
+}
+
+func addFile(ctx context.Context, q querier, a *Account, f *File) error {
+	f.Name()
 
 	_, err := q.Exec(ctx, `INSERT INTO files (tenant, account, id, type, size, data) VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (tenant, account, id) DO UPDATE SET uploaded = now()`, a.Tenant, a.ID, f.ID, f.Type, f.Size, f.Data)

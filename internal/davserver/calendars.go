@@ -352,7 +352,7 @@ func limitOverrides(z *caltime.Zones, s *jscal.Series, e groupware.Object, loc *
 		}
 
 		changes, _ := patch.(groupware.Object)
-		if kept[id] = patch; changes["excluded"] != true && !in[id] && !p.touches(l.In(loc), l.Add(d, loc).In(loc)) {
+		if kept[id] = patch; changes["excluded"] != true && !in[id] && !p.touches(l.In(loc), l.After(d, loc)) {
 			kept[id] = groupware.Object{}
 		}
 	}

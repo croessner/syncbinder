@@ -33,16 +33,18 @@ CREATE TABLE zone_active (
 
 -- subject is the stable identifier from Nauthilus, name the last known name.
 -- seq is the number of the last change, floor the last one whose traces are
--- gone, states the number of the last change of each kind of object.
+-- gone, states the number of the last change of each kind of object. All begin
+-- at id << 32, so that no account ever repeats a number of another one, not
+-- even of an earlier account of the same person.
 CREATE TABLE accounts (
 	tenant    text NOT NULL,
 	id        bigint GENERATED ALWAYS AS IDENTITY,
 	subject   text NOT NULL,
 	name      text NOT NULL,
 	attribute text NOT NULL, -- that the subject comes from
-	seq       bigint NOT NULL DEFAULT 0,
-	floor     bigint NOT NULL DEFAULT 0,
-	states    bigint[] NOT NULL DEFAULT '{0,0,0,0}',
+	seq       bigint NOT NULL,
+	floor     bigint NOT NULL,
+	states    bigint[] NOT NULL,
 	zones     text NOT NULL REFERENCES zone_rules,
 	time_zone text NOT NULL DEFAULT '',
 	created   timestamptz NOT NULL DEFAULT now(),

@@ -380,7 +380,19 @@ func (b *batch) put(ctx context.Context, d *Draft) error {
 		return err
 	}
 
-	return b.w.c.UseFiles(ctx, d.New.ID, Files(d.New.Data))
+	files := Files(d.New.Data)
+
+	for _, id := range files {
+		if f := b.w.files[id]; f != nil {
+			if err := b.w.c.AddFile(ctx, f); err != nil {
+				return err
+			}
+
+			delete(b.w.files, id)
+		}
+	}
+
+	return b.w.c.UseFiles(ctx, d.New.ID, files)
 }
 
 func in(items []*store.Item, collection string) (ids []string) {

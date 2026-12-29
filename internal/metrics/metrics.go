@@ -117,6 +117,24 @@ func (g *Gauge) Set(v float64, values ...string) {
 	s.count, s.set = v, true
 }
 
+// Only sets the gauge with the label values to v and forgets all others, for a
+// value that moves from one label to the next.
+func (g *Gauge) Only(v float64, values ...string) {
+	g.r.mu.Lock()
+	for k, s := range g.f.series {
+		if k != g.f.key(overflowValues(len(g.f.labels))) {
+			g.r.used -= g.f.cost
+
+			delete(g.f.series, k)
+		} else {
+			s.set = false
+		}
+	}
+	g.r.mu.Unlock()
+
+	g.Set(v, values...)
+}
+
 // Counter registers a counter family. It panics on a programming error:
 // a duplicate or malformed name or label, or no budget for the overflow
 // series.

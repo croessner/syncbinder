@@ -17,24 +17,46 @@ import (
 	"github.com/croessner/syncbinder/internal/store"
 )
 
-// matches checks the headers If-Match and If-None-Match against a resource, nil
-// if there is none.
+// etags are those of all forms of an object: a contact has one for each version
+// of vCard, because the texts differ. The first is that of what a program gets
+// that asks for nothing special.
+func etags(k store.Kind, e *store.Entry) []string {
+	n := strconv.FormatInt(e.Changed, 36)
+	if k == store.AddressBook {
+		return []string{`"` + n + `"`, `"` + n + `-4"`}
+	}
+
+	return []string{`"` + n + `"`}
+}
+
+// matches checks the headers If-Match and If-None-Match for a change of an
+// object, nil if there is none.
 func (q *request) matches(e *store.Entry) error {
-	has := func(header string) (there, found bool) {
+	if e == nil {
+		return q.fits(false)
+	}
+
+	return q.fits(true, etags(q.collection, e)...)
+}
+
+// fits checks both headers against the ETags of a resource. If-None-Match
+// compares weakly (RFC 9110, section 13.1.2).
+func (q *request) fits(exists bool, tags ...string) error {
+	has := func(header, weak string) (there, found bool) {
 		lines := q.r.Header.Values(header)
 		for _, t := range strings.Split(strings.Join(lines, ","), ",") {
 			t = strings.TrimSpace(t)
-			found = found || e != nil && (t == "*" || t == etag(e))
+			found = found || exists && t == "*" || slices.Contains(tags, strings.TrimPrefix(t, weak))
 		}
 
 		return len(lines) > 0, found
 	}
 
-	if there, found := has("If-Match"); there && !found {
+	if there, found := has("If-Match", ""); there && !found {
 		return groupware.ErrPrecondition
 	}
 
-	if _, found := has("If-None-Match"); found {
+	if _, found := has("If-None-Match", "W/"); found {
 		return groupware.ErrPrecondition
 	}
 
@@ -50,10 +72,17 @@ func (q *request) get() error {
 			return err
 		}
 
-		q.w.Header().Set("ETag", etag(s.entry))
+		want, tags := accepted(q.r), etags(q.collection, s.entry)
+
+		tag := tags[0]
+		if want != nil {
+			tag = tags[len(tags)-1]
+		}
+
+		q.w.Header().Set("ETag", tag)
 		q.w.Header().Set("Vary", "Accept, Authorization")
 
-		if err := q.matches(s.entry); err != nil {
+		if err := q.fits(true, tag); err != nil {
 			return err
 		}
 
@@ -61,7 +90,7 @@ func (q *request) get() error {
 			return err
 		}
 
-		text, contentType, err = q.tree.write(q.ctx, r, s.c, s.items, accepted(q.r))
+		text, contentType, err = q.tree.write(q.ctx, r, s.c, s.items, want)
 
 		return err
 	}); err != nil {
@@ -164,8 +193,8 @@ func (q *request) remove() error {
 			return w.DeleteResource(q.ctx, s.c, s.entry)
 		}
 
-		if m := q.r.Header.Get("If-Match"); m != "" && m != "*" {
-			return groupware.ErrPrecondition // a collection has no ETag
+		if err := q.fits(true); err != nil { // a collection has no ETag
+			return err
 		}
 
 		return w.DeleteCollection(q.ctx, s.c, true)
@@ -321,7 +350,7 @@ func (q *request) states(r *groupware.Reader, at address) ([]string, error) {
 	case err != nil:
 		return nil, err
 	case s.entry != nil:
-		return []string{etag(s.entry)}, nil
+		return etags(q.collection, s.entry), nil
 	}
 
 	return []string{tokenOf(s).String()}, nil

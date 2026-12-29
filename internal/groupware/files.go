@@ -143,8 +143,8 @@ func (w *Writer) Upload(ctx context.Context, mediaType string, data []byte) (*st
 	return f, w.c.AddFile(ctx, f)
 }
 
-// absorb stores the files that lie in an object itself, and checks those that
-// it refers to.
+// absorb takes the files out of an object that lie in it, and checks those that
+// it refers to. The files are stored with the object.
 func (w *Writer) absorb(ctx context.Context, n *store.Item) error {
 	var own []place
 
@@ -158,7 +158,7 @@ func (w *Writer) absorb(ctx context.Context, n *store.Item) error {
 			continue
 		}
 
-		if err := w.keep(ctx, p); err != nil {
+		if err := w.keep(p); err != nil {
 			return err
 		}
 
@@ -174,8 +174,8 @@ func (w *Writer) absorb(ctx context.Context, n *store.Item) error {
 	return nil
 }
 
-// keep stores the file that lies in a data: URI.
-func (w *Writer) keep(ctx context.Context, p place) error {
+// keep takes out the file that lies in a data: URI.
+func (w *Writer) keep(p place) error {
 	kind, data, ok := DataURI(jsobj.Text(p.at, p.uri))
 	if !ok {
 		return invalid(p.pointer+"/"+p.uri, "not a data: URI")
@@ -188,10 +188,8 @@ func (w *Writer) keep(ctx context.Context, p place) error {
 	}
 
 	f := &store.File{Type: kind, Data: data}
-	if err := w.c.AddFile(ctx, f); err != nil {
-		return err
-	}
-
+	f.Name()
+	w.files[f.ID] = f
 	w.stored += int64(len(data))
 
 	delete(p.at, p.uri)
@@ -202,11 +200,14 @@ func (w *Writer) keep(ctx context.Context, p place) error {
 }
 
 func (w *Writer) checkFile(ctx context.Context, p place) error {
-	f, err := w.File(ctx, jsobj.Text(p.at, "blobId"))
-	if errors.Is(err, store.ErrNotFound) {
-		return invalid(p.pointer+"/blobId", "no such file")
-	} else if err != nil {
-		return err
+	f := w.files[jsobj.Text(p.at, "blobId")]
+	if f == nil {
+		var err error
+		if f, err = w.File(ctx, jsobj.Text(p.at, "blobId")); errors.Is(err, store.ErrNotFound) {
+			return invalid(p.pointer+"/blobId", "no such file")
+		} else if err != nil {
+			return err
+		}
 	}
 
 	if p.at[p.mediaType] == nil {

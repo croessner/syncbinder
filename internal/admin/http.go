@@ -189,7 +189,7 @@ func (a *Admin) operations() map[string]operation {
 				return nil, err
 			}
 
-			data, err := c.read(maxFile)
+			data, err := a.contents(c)
 			if err != nil {
 				return nil, err
 			}
@@ -234,7 +234,7 @@ func (a *Admin) operations() map[string]operation {
 				return nil, err
 			}
 
-			data, err := c.read(maxFile)
+			data, err := a.contents(c)
 			if err != nil {
 				return nil, err
 			}
@@ -242,6 +242,16 @@ func (a *Admin) operations() map[string]operation {
 			return a.Import(ctx, c.tenant, c.subject, c.id, string(data), replace)
 		},
 	}
+}
+
+// contents reads what goes into an account.
+func (a *Admin) contents(c *call) ([]byte, error) {
+	t, err := a.tenant(c.tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.read(most(t))
 }
 
 // addZones stores a version of the rules that syncbinderctl packed.

@@ -39,6 +39,19 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMixed(t *testing.T) {
+	const text = `<X:l xmlns:X="urn:x">Before<X:em>important</X:em>After<X:b/> </X:l>`
+
+	n, err := Parse(strings.NewReader(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.ReplaceAll(n.String(), ` xmlns:X="urn:x"`, ""); got != strings.ReplaceAll(text, ` xmlns:X="urn:x"`, "") {
+		t.Error(got)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	for name, text := range map[string]string{
 		"open": `<a>`, "document type": `<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>`, "entity": `<a>&x;</a>`, "two": `<a/><b/>`,

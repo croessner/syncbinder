@@ -12,6 +12,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,7 +112,37 @@ func parseRule(s string) (Object, *jcal.Time, error) {
 		return nil, nil, invalid("RRULE", s)
 	}
 
+	// Days of the month count in all months of the year here, but only in that of
+	// the start in JSCalendar (section 3.3.3.1).
+	if oneMonth(o) {
+		months := make([]any, 12)
+		for i := range months {
+			months[i] = strconv.Itoa(i + 1)
+		}
+
+		o["byMonth"] = months
+	}
+
 	return o, until, nil
+}
+
+// oneMonth reports whether a rule means only the month of the start, unlike the
+// same one in iCalendar.
+func oneMonth(rule Object) bool {
+	return rule["frequency"] == "yearly" && rule["byMonthDay"] != nil && rule["byMonth"] == nil && rule["byWeekNo"] == nil && rule["byYearDay"] == nil
+}
+
+// monthOf says the month of the start in a rule that means it.
+func monthOf(rule Object, start string) Object {
+	l, err := caltime.ParseLocal(start)
+	if err != nil || !oneMonth(rule) {
+		return rule
+	}
+
+	rule = maps.Clone(rule)
+	rule["byMonth"] = []any{strconv.Itoa(int(l.Fields().Month()))}
+
+	return rule
 }
 
 func rulePart(o Object, name, v string) bool {

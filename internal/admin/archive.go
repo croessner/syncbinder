@@ -26,8 +26,6 @@ import (
 const (
 	accountFile    = "account.json"
 	collectionFile = "collection.json"
-	// maxArchive bounds what an archive may unpack to.
-	maxArchive = 2 << 30
 )
 
 var contentsFile = map[string]string{"calendar": "calendar.ics", "addressbook": "contacts.vcf"}
@@ -126,7 +124,7 @@ func (a *Admin) Restore(ctx context.Context, tenant, subject string, archive []b
 		return nil, err
 	}
 
-	files, err := unpack(archive)
+	files, err := unpack(archive, most(u.Tenant))
 	if err != nil {
 		return nil, err
 	}
@@ -200,27 +198,38 @@ func (a *Admin) place(ctx context.Context, u *groupware.User, was Collection) (o
 	})
 }
 
+// most is the size of what may be read into an account at once: everything that
+// fits into one can be exported, and the text formats need more room.
+func most(t *groupware.Tenant) int64 { return 2*t.Limits.Bytes + maxFile }
+
 // ArchivedAccount returns the account that an archive was made of.
 func ArchivedAccount(archive []byte) (a Account, err error) {
-	files, err := unpack(archive)
+	z, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil {
-		return a, err
+		return a, wrong("the archive is no ZIP file")
 	}
 
-	if json.Unmarshal(files[accountFile], &a) != nil || a.Subject == "" {
+	var raw []byte
+
+	if f, err := z.Open(accountFile); err == nil {
+		raw, _ = io.ReadAll(io.LimitReader(f, maxJSON))
+		_ = f.Close()
+	}
+
+	if json.Unmarshal(raw, &a) != nil || a.Subject == "" {
 		return a, wrong("the archive has no " + accountFile)
 	}
 
 	return a, nil
 }
 
-func unpack(archive []byte) (map[string][]byte, error) {
+func unpack(archive []byte, left int64) (map[string][]byte, error) {
 	z, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil {
 		return nil, wrong("the archive is no ZIP file")
 	}
 
-	files, left := map[string][]byte{}, int64(maxArchive)
+	files := map[string][]byte{}
 
 	for _, f := range z.File {
 		r, err := f.Open()

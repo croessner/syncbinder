@@ -36,6 +36,10 @@ type Node struct {
 	Attrs    []xml.Attr
 	Text     string // all text directly in the element
 	Children []*Node
+
+	// before is the text between the element and the one before it, after the text
+	// behind the last child. Only an element that was read has them.
+	before, after string
 }
 
 // ErrSyntax is a text that is not the XML that is expected.
@@ -78,7 +82,9 @@ func Parse(r io.Reader) (*Node, error) {
 			if len(stack) == 0 {
 				root = n
 			} else {
-				stack[len(stack)-1].Add(n)
+				parent := stack[len(stack)-1]
+				n.before, parent.after = parent.after, ""
+				parent.Add(n)
 			}
 
 			stack = append(stack, n)
@@ -87,6 +93,7 @@ func Parse(r io.Reader) (*Node, error) {
 		case xml.CharData:
 			if len(stack) > 0 {
 				stack[len(stack)-1].Text += string(t)
+				stack[len(stack)-1].after += string(t)
 			}
 		}
 	}
@@ -175,6 +182,17 @@ func (n *Node) Attr(name string) (string, bool) {
 	return "", false
 }
 
+// Language is the value of xml:lang, "" without one.
+func (n *Node) Language() string {
+	for _, a := range n.Attrs {
+		if (a.Name.Space == xmlSpace || a.Name.Space == "xml") && a.Name.Local == "lang" {
+			return a.Value
+		}
+	}
+
+	return ""
+}
+
 // Value is the text without the space around it.
 func (n *Node) Value() string {
 	if n == nil {
@@ -254,25 +272,38 @@ func (n *Node) write(b *strings.Builder, top bool) {
 		}
 	}
 
-	// Space between elements means nothing.
-	text := n.Text
-	if len(n.Children) > 0 && strings.TrimSpace(text) == "" {
-		text = ""
-	}
-
-	if text == "" && len(n.Children) == 0 {
+	if n.Text == "" && len(n.Children) == 0 {
 		b.WriteString("/>")
 
 		return
 	}
 
-	b.WriteString(">" + escape(text, false))
+	b.WriteString(">")
+	n.contents(b)
+	b.WriteString("</" + name + ">")
+}
+
+// contents writes the text and the children in their order.
+func (n *Node) contents(b *strings.Builder) {
+	// Space between elements means nothing, unless there is text as well.
+	mixed := len(n.Children) == 0 || strings.TrimSpace(n.Text) != ""
+	read := n.after != "" || slices.ContainsFunc(n.Children, func(c *Node) bool { return c.before != "" })
+
+	if mixed && !read {
+		b.WriteString(escape(n.Text, false))
+	}
 
 	for _, c := range n.Children {
+		if mixed && read {
+			b.WriteString(escape(c.before, false))
+		}
+
 		c.write(b, false)
 	}
 
-	b.WriteString("</" + name + ">")
+	if mixed && read {
+		b.WriteString(escape(n.after, false))
+	}
 }
 
 var (

@@ -49,7 +49,7 @@ func (r *Reader) Busy(ctx context.Context, c *store.Collection, from, to time.Ti
 		}
 
 		found, err := s.Between(from, to, left, func(o jscal.Occurrence) bool {
-			return o.Start.Before(to) && o.End.After(from) && o.Event["freeBusyStatus"] != "free" && o.Event["status"] != "cancelled"
+			return o.Start.Before(to) && o.End.After(from) && o.End.After(o.Start) && o.Event["freeBusyStatus"] != "free" && o.Event["status"] != "cancelled"
 		})
 		if err != nil {
 			return nil, err
@@ -76,8 +76,8 @@ func (s *Service) Renew(ctx context.Context, a *store.Account) error {
 			return err
 		}
 
-		before, err1 := s.Zones(ctx, c.Zones)
-		after, err2 := s.Zones(ctx, version)
+		before, err1 := s.zonesFrom(ctx, c.ZoneRules, c.Zones)
+		after, err2 := s.zonesFrom(ctx, c.ZoneRules, version)
 
 		if err := errors.Join(err1, err2); err != nil {
 			return err

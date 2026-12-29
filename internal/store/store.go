@@ -130,6 +130,9 @@ type Account struct {
 // up to there are gone.
 func (a *Account) State(k Kind) int64 { return max(a.States[k-1], a.Floor) }
 
+// Empty reports whether nothing was ever stored in the account.
+func (a *Account) Empty() bool { return a.Seq == a.ID<<32 }
+
 const accountColumns = `tenant, id, subject, name, attribute, seq, floor, states, zones, time_zone, created, seen`
 
 func scanAccount(row pgx.CollectableRow) (*Account, error) {
@@ -183,13 +186,15 @@ func (s *Store) Login(ctx context.Context, tenant, subject, attribute, name stri
 	}
 
 	// With several logins at once, one of them creates the account.
-	a, err = one(ctx, s.pool, scanAccount, `INSERT INTO accounts (tenant, subject, name, attribute, zones) SELECT $1, $2, $3, $4, version FROM zone_active
+	a, err = one(ctx, s.pool, scanAccount, `INSERT INTO accounts (id, seq, floor, states, tenant, subject, name, attribute, zones) OVERRIDING SYSTEM VALUE
+		SELECT n.id, n.id << 32, n.id << 32, array_fill(n.id << 32, ARRAY[4]), $1, $2, $3, $4, version
+		FROM (SELECT nextval(pg_get_serial_sequence('accounts', 'id')) AS id) n, zone_active
 		ON CONFLICT (tenant, subject) DO UPDATE SET name = excluded.name, seen = now() RETURNING `+accountColumns, tenant, subject, name, attribute)
 	if errors.Is(err, ErrNotFound) {
 		return nil, false, fmt.Errorf("%w: no version of the time zone rules is active", ErrDatabase)
 	}
 
-	return a, err == nil && a.Seq == 0, err
+	return a, err == nil && a.Empty(), err
 }
 
 // Accounts returns the accounts of a tenant after the given subject.

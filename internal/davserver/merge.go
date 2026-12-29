@@ -156,7 +156,7 @@ func same(shown, sent groupware.Object) bool {
 	ignored := []string{"prodId"}
 
 	if shown["organizerCalendarAddress"] == nil {
-		ignored = append(ignored, "updated", "created", "sequence")
+		ignored = append(ignored, "updated", "created")
 	}
 
 	for _, name := range ignored {

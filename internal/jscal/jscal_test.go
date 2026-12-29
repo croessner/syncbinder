@@ -217,3 +217,17 @@ func TestSimplify(t *testing.T) {
 		t.Errorf("%v", Simplify(a))
 	}
 }
+
+func TestEachStops(t *testing.T) {
+	e := event1(t, `"start":"2026-01-01T10:00:00","recurrenceRule":{"frequency":"daily"},"recurrenceOverrides":{"2026-01-01T10:00:00":{"title":"a"},"2026-01-02T10:00:00":{"title":"b"}}`)
+
+	s, err := Open(e, zones(t), time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	if err := s.Each(time.Time{}, time.Time{}, func(Occurrence) bool { calls++; return false }); err != nil || calls != 1 {
+		t.Errorf("%d calls, %v", calls, err)
+	}
+}

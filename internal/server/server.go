@@ -55,23 +55,9 @@ func Log(c config.Logging, w io.Writer) *slog.Logger {
 
 // Open connects to the database.
 func Open(ctx context.Context, c *config.Database) (*store.Store, error) {
-	p := pgpool.Config{
-		Host: c.Host, Port: uint16(c.Port), Database: c.Name, User: c.User, ConnectTimeout: c.ConnectTimeout.Std(), //nolint:gosec // the configuration is checked
-		StatementTimeout: c.StatementTimeout.Std(), PoolSize: int32(c.PoolSize), App: "syncbinder", //nolint:gosec // likewise
-	}
-
-	var err error
-
-	if c.PasswordFile != "" {
-		if p.Password, err = credfile.Secret(c.PasswordFile, "database.password_file"); err != nil {
-			return nil, err
-		}
-	}
-
-	if c.TLS != nil {
-		if p.TLS, err = credfile.Client(c.TLS, c.Host); err != nil {
-			return nil, err
-		}
+	p, err := database(c)
+	if err != nil {
+		return nil, err
 	}
 
 	pool, err := p.Pool()
@@ -80,6 +66,28 @@ func Open(ctx context.Context, c *config.Database) (*store.Store, error) {
 	}
 
 	return store.Open(ctx, pool)
+}
+
+// database reads what a connection to the database needs.
+func database(c *config.Database) (p pgpool.Config, err error) {
+	p = pgpool.Config{
+		Host: c.Host, Port: uint16(c.Port), Database: c.Name, User: c.User, ConnectTimeout: c.ConnectTimeout.Std(), //nolint:gosec // the configuration is checked
+		StatementTimeout: c.StatementTimeout.Std(), PoolSize: int32(c.PoolSize), App: "syncbinder", //nolint:gosec // likewise
+	}
+
+	if c.PasswordFile != "" {
+		if p.Password, err = credfile.Secret(c.PasswordFile, "database.password_file"); err != nil {
+			return p, err
+		}
+	}
+
+	if c.TLS != nil {
+		if p.TLS, err = credfile.Client(c.TLS, c.Host); err != nil {
+			return p, err
+		}
+	}
+
+	return p, nil
 }
 
 // Prepare brings the database to the state that this program needs.
@@ -157,9 +165,16 @@ func Check(c *config.Config) error {
 		}
 	}
 
-	_, err = admin.Keys(c.Management.Tokens)
+	if m := c.Management; m.TLS != nil {
+		if _, err := credfile.Server(m.TLS); err != nil {
+			return fmt.Errorf("management: %w", err)
+		}
+	}
 
-	return errors.Join(err, s.prepare())
+	_, err1 := database(&c.Database)
+	_, err2 := admin.Keys(c.Management.Tokens)
+
+	return errors.Join(err1, err2, s.prepare())
 }
 
 func (s *server) prepare() error {
@@ -317,7 +332,7 @@ func (s *server) gauges() func() {
 
 		up.Set(1)
 		behind.Set(float64(n))
-		info.Set(1, strings.ReplaceAll(strings.ToLower(buildinfo.Effective()), "+", "-"), active)
+		info.Only(1, strings.ReplaceAll(strings.ToLower(buildinfo.Effective()), "+", "-"), active)
 	}
 }
 

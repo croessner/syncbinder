@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -288,12 +289,13 @@ func (w *Writer) DeleteCollection(ctx context.Context, c *store.Collection, cont
 		return err
 	}
 
-	if err := w.c.DeleteCollection(ctx, c); err != nil || !IsDefault(c) {
+	if err := w.c.DeleteCollection(ctx, c); err != nil {
 		return err
 	}
 
+	// c may be older than another change that made it the default one.
 	all, err := w.Collections(ctx, c.Kind)
-	if err != nil || len(all) == 0 {
+	if err != nil || len(all) == 0 || slices.ContainsFunc(all, IsDefault) {
 		return err
 	}
 
