@@ -205,25 +205,23 @@ func (d Duration) String() string {
 	return s
 }
 
-// Between is the duration from start to end, as an iCalendar DTEND means it:
-// whole days where both have the same time of day in the same zone, and the
-// time that passes otherwise. Nil zones mean the same clock.
+// Between is the exact time from start to end, as an iCalendar DTEND with a time
+// means it (RFC 5545, section 3.8.5.3). Nil zones mean the same clock.
 func Between(start Local, from *time.Location, end Local, to *time.Location) Duration {
-	if from == nil || to == nil {
-		n := int64(end - start)
-
-		return Duration{Negative: n < 0, Days: int(abs(n) / day), Seconds: abs(n) % day}
+	n := int64(end - start)
+	if from != nil && to != nil {
+		n = end.In(to).Unix() - start.In(from).Unix()
 	}
-
-	if from.String() == to.String() && (end-start)%day == 0 {
-		n := int64(end - start)
-
-		return Duration{Negative: n < 0, Days: int(abs(n) / day)}
-	}
-
-	n := end.In(to).Unix() - start.In(from).Unix()
 
 	return Duration{Negative: n < 0, Seconds: abs(n)}
+}
+
+// DaysBetween is the number of days between two dates, as an iCalendar DTEND
+// without a time means it.
+func DaysBetween(start, end Local) Duration {
+	n := int64(end.Midnight()-start.Midnight()) / day
+
+	return Duration{Negative: n < 0, Days: int(abs(n))}
 }
 
 func abs(n int64) int64 { return max(n, -n) }

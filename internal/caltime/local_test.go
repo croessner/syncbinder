@@ -145,8 +145,8 @@ func TestBetween(t *testing.T) {
 		from, to   *time.Location
 		want       string
 	}{
-		{"2027-03-27T00:00:00", "2027-03-29T00:00:00", nil, nil, "P2D"},
-		{"2027-03-27T12:00:00", "2027-03-28T12:00:00", berlin, berlin, "P1D"},
+		{"2027-03-27T00:00:00", "2027-03-29T00:00:00", nil, nil, "PT48H"},
+		{"2027-03-27T12:00:00", "2027-03-28T12:00:00", berlin, berlin, "PT23H"},
 		{"2027-03-28T01:00:00", "2027-03-28T04:00:00", berlin, berlin, "PT2H"},
 		// The flight of the conversion draft: 13:00 in Berlin to 4:00 in Bangkok.
 		{"2024-10-17T13:00:00", "2024-10-18T04:00:00", berlin, bangkok, "PT10H"},
@@ -154,6 +154,10 @@ func TestBetween(t *testing.T) {
 		if got := Between(local(t, tc.start), tc.from, local(t, tc.end), tc.to).String(); got != tc.want {
 			t.Errorf("%s to %s: %s, want %s", tc.start, tc.end, got, tc.want)
 		}
+	}
+
+	if got := DaysBetween(local(t, "2024-01-02T00:00:00"), local(t, "2024-01-07T00:00:00")).String(); got != "P5D" {
+		t.Error(got)
 	}
 }
 
