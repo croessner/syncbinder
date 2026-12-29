@@ -247,8 +247,19 @@ func (v *View) since(k Kind, since int64, limit int, find func(most *int) ([]cha
 	r := &Changes{To: max(v.State(k), since)}
 
 	if limit > 0 && len(found) > limit {
-		found = found[:limit]
-		r.More, r.To = true, found[limit-1].at
+		// Changes with one number stay together, or the next call would miss
+		// the rest of them.
+		end := limit
+		for end > 0 && found[end-1].at == found[limit].at {
+			end--
+		}
+
+		if end == 0 {
+			return nil, ErrTooOld
+		}
+
+		found = found[:end]
+		r.More, r.To = true, found[end-1].at
 	}
 
 	for _, c := range found {

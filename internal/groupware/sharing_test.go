@@ -524,3 +524,38 @@ func TestPersonalOccurrences(t *testing.T) {
 		t.Errorf("he sees %v", his)
 	}
 }
+
+// TestAvailableOnce counts an event in several calendars once, in one time zone.
+func TestAvailableOnce(t *testing.T) {
+	f := newFixture(t)
+	f.u.Tenant.Limits.Occurrences = 5
+
+	var in []string
+
+	for _, zone := range []string{"America/New_York", "Asia/Tokyo"} {
+		if err := f.write(func(ctx context.Context, w *groupware.Writer) error {
+			c, err := w.AddCollection(ctx, store.Calendar, "", parse(t, `{"name":"x","timeZone":"`+zone+`","includeInAvailability":"`+
+				map[bool]string{true: "attending", false: "all"}[len(in) == 0]+`"}`))
+			if err == nil {
+				in = append(in, c.ID)
+			}
+
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	i := event(t, "a", `,"recurrenceRule":{"frequency":"daily","count":4}`, in...)
+	delete(i.Data, "timeZone")
+	f.apply(store.Event, &groupware.Draft{New: i})
+
+	f.read(func(ctx context.Context, r *groupware.Reader) error {
+		all, err := r.Available(ctx, time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC), false)
+		if len(all) != 4 || !all[0].Start.Equal(time.Date(2026, 1, 5, 8, 0, 0, 0, time.UTC)) {
+			t.Errorf("got %v", all)
+		}
+
+		return err
+	})
+}

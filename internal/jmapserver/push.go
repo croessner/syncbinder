@@ -645,7 +645,10 @@ func (t *turn) changePush(ctx context.Context, n *store.Subscription, patch grou
 		n.Verified = true
 	}
 
-	if err := t.srv.service.Store.ChangeSubscription(ctx, t.login.Tenant.Name, n); err != nil {
+	_, types := patch["types"]
+	_, asked := patch["expires"]
+
+	if err := t.srv.service.Store.ChangeSubscription(ctx, t.login.Tenant.Name, n, types, asked); err != nil {
 		return nil, err
 	}
 
@@ -653,7 +656,7 @@ func (t *turn) changePush(ctx context.Context, n *store.Subscription, patch grou
 		t.srv.push.look()
 	}
 
-	if _, asked := patch["expires"]; asked && wanted != utc(n.Expires) {
+	if asked && wanted != utc(n.Expires) {
 		return groupware.Object{"expires": utc(n.Expires)}, nil
 	}
 

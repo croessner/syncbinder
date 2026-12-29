@@ -4,6 +4,8 @@ package store_test
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -487,4 +489,78 @@ func TestEach(t *testing.T) {
 
 		return nil
 	})
+}
+
+// TestNoticesTogether never splits changes with one number, as the next call
+// would miss the rest of them.
+func TestNoticesTogether(t *testing.T) {
+	s := storetest.Open(t)
+	a := account(t, s, "t", "max")
+
+	add := func(size int) {
+		change(t, s, a, func(ctx context.Context, c *store.Change) error {
+			return c.AddNotice(ctx, &store.Notice{Kind: store.ShareNotice, Data: store.Object{"text": randomText(size)}})
+		})
+	}
+
+	add(1 << 20)
+	add(1 << 20)
+
+	var known int64
+
+	view(t, s, a, func(_ context.Context, v *store.View) error {
+		known = v.State(store.ShareNotice)
+
+		return nil
+	})
+
+	add(1)
+	add(8 << 20) // the others go
+
+	view(t, s, a, func(ctx context.Context, v *store.View) error {
+		if _, err := v.NoticesSince(ctx, store.ShareNotice, "max", known, 1); !errors.Is(err, store.ErrTooOld) {
+			t.Errorf("got %v", err)
+		}
+
+		c, err := v.NoticesSince(ctx, store.ShareNotice, "max", known, 3)
+		if err != nil || c.More || len(c.Created) != 1 || len(c.Destroyed) != 2 {
+			t.Errorf("got %+v, %v", c, err)
+		}
+
+		return nil
+	})
+}
+
+func randomText(size int) string {
+	raw := make([]byte, size/2)
+	_, _ = rand.Read(raw)
+
+	return hex.EncodeToString(raw)
+}
+
+// TestSubscriptionChanges keeps what others changed in the meantime.
+func TestSubscriptionChanges(t *testing.T) {
+	s := storetest.Open(t)
+	a := account(t, s, "t", "max")
+	day := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+	n := &store.Subscription{ID: "P1", Login: "l", Account: a.ID, Device: "d", URL: "https://push.example.org/1", Code: "c", Expires: day}
+
+	if ok, err := s.AddSubscription(t.Context(), "t", n, 5); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+
+	types, expires, code := *n, *n, *n
+	types.Types, expires.Expires, code.Verified = []string{"Calendar"}, day.Add(time.Hour), true
+
+	for _, err := range []error{s.ChangeSubscription(t.Context(), "t", &code, false, false), s.ChangeSubscription(t.Context(), "t", &types, true, false),
+		s.ChangeSubscription(t.Context(), "t", &expires, false, true)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	all, err := s.Subscriptions(t.Context(), "t", a.ID, "l")
+	if err != nil || len(all) != 1 || !all[0].Verified || !all[0].Expires.Equal(expires.Expires) || !slices.Equal(all[0].Types, types.Types) {
+		t.Errorf("got %+v, %v", all, err)
+	}
 }

@@ -38,19 +38,20 @@ func (r *Reader) Available(ctx context.Context, from, to time.Time, details bool
 		return nil, err
 	}
 
-	a := &agenda{r: r, from: from, to: to, details: details, seen: map[string]bool{}, left: r.User.Tenant.Limits.Occurrences}
+	a := &agenda{r: r, from: from, to: to, details: details, calendars: calendars, attending: map[string]bool{}, left: r.User.Tenant.Limits.Occurrences}
 
 	for _, c := range calendars {
-		include := c.Data[availability]
-		if r.Rights(c)&MayReadFreeBusy == 0 || c.Data["isSubscribed"] == false || include == "none" {
-			continue
+		if include := c.Data[availability]; r.Rights(c)&MayReadFreeBusy != 0 && c.Data["isSubscribed"] != false && include != "none" {
+			a.attending[c.ID] = include == "attending"
 		}
+	}
 
-		a.loc, a.attending = r.Location([]*store.Collection{c}), include == "attending"
+	if len(a.attending) == 0 {
+		return nil, nil
+	}
 
-		if err := r.whole.Each(ctx, store.Event, store.Range{From: from, To: to, Collections: []string{c.ID}}, a.add); err != nil {
-			return nil, err
-		}
+	if err := r.whole.Each(ctx, store.Event, store.Range{From: from, To: to, Collections: jsobj.SortedKeys(a.attending)}, a.add); err != nil {
+		return nil, err
 	}
 
 	if err := r.seeSlots(ctx, a.events); err != nil {
@@ -68,10 +69,9 @@ type agenda struct {
 	r              *Reader
 	from, to       time.Time
 	details        bool
-	loc            *time.Location
-	attending      bool
+	calendars      []*store.Collection
+	attending      map[string]bool // of the calendars that count, by ID, whether only attended events do
 	left           int
-	seen           map[string]bool
 	events, hidden []*Slot
 }
 
@@ -81,7 +81,16 @@ func (a *agenda) add(items []*store.Item) error {
 			continue
 		}
 
-		found, err := a.r.slots(i, a.from, a.to, a.loc, a.attending, a.left)
+		// The event counts once, whatever number of calendars it is in.
+		attending := !slices.ContainsFunc(i.In, func(id string) bool {
+			only, counts := a.attending[id]
+
+			return counts && !only
+		})
+
+		loc := a.r.Location(slices.DeleteFunc(slices.Clone(a.calendars), func(c *store.Collection) bool { return !slices.Contains(i.In, c.ID) }))
+
+		found, err := a.r.slots(i, a.from, a.to, loc, attending, a.left)
 		if err != nil {
 			return err
 		}
@@ -91,15 +100,7 @@ func (a *agenda) add(items []*store.Item) error {
 		show := a.details && !i.Private && slices.ContainsFunc(i.In, func(id string) bool { return a.r.IsOwner() || a.r.rights[id]&MayReadItems != 0 })
 
 		for _, s := range found {
-			// It counts once, whatever number of calendars it is in.
-			key := i.ID + " " + s.Occurrence
-			if a.seen[key] {
-				continue
-			}
-
-			a.seen[key], s.Item = true, i
-
-			if show {
+			if s.Item = i; show {
 				a.events = append(a.events, s)
 			} else {
 				a.hidden = append(a.hidden, s)
