@@ -44,9 +44,9 @@ func (c *checker) wrong(path, format string, a ...any) {
 }
 
 func (c *checker) needed(path string, values ...any) {
-	for i := 0; i < len(values); i += 2 {
-		if v := values[i+1]; v == "" || v == 0 || v == Duration(0) || v == Bytes(0) {
-			c.wrong(path+values[i].(string), "is needed")
+	for pair := range slices.Chunk(values, 2) {
+		if v := pair[1]; v == "" || v == 0 || v == Duration(0) || v == Bytes(0) {
+			c.wrong(path+pair[0].(string), "is needed")
 		}
 	}
 }
@@ -252,6 +252,7 @@ func (l *Login) check(k *checker, at string) {
 	k.needed(at, "timeout", l.Timeout)
 
 	ways := 0
+
 	for _, set := range []bool{n.User != "", n.TokenFile != "", n.Client != nil} {
 		if set {
 			ways++

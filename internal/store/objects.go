@@ -228,8 +228,10 @@ func (v *View) SyncState(c *Collection) int64 { return max(c.State(), v.Floor) }
 
 // EntriesSince returns the resources of a collection that changed or went away
 // after a number, at most limit of them, and the number up to which they go.
-func (v *View) EntriesSince(ctx context.Context, c *Collection, since int64, limit int) (found []*Entry, to int64, more bool, err error) {
-	if since != 0 && since < v.Floor || since > v.Seq {
+// known is the state of the collection when the client began, 0 at its first
+// request: only what went away after it matters to the client.
+func (v *View) EntriesSince(ctx context.Context, c *Collection, since, known int64, limit int) (found []*Entry, to int64, more bool, err error) {
+	if known != 0 && known < v.Floor || known == 0 && since != 0 || since > v.Seq || known > v.Seq {
 		return nil, 0, false, ErrTooOld
 	}
 

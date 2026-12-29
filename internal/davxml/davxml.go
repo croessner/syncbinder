@@ -1,0 +1,298 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Package davxml reads and writes the XML of WebDAV, CalDAV and CardDAV.
+package davxml
+
+import (
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+)
+
+// The namespaces in use.
+const (
+	DAV        = "DAV:"
+	CalDAV     = "urn:ietf:params:xml:ns:caldav"
+	CardDAV    = "urn:ietf:params:xml:ns:carddav"
+	Server     = "http://calendarserver.org/ns/"
+	Apple      = "http://apple.com/ns/ical/"
+	SyncBinder = "urn:syncbinder:dav"
+	xmlSpace   = "http://www.w3.org/XML/1998/namespace"
+)
+
+var prefixes = map[string]string{DAV: "D", CalDAV: "C", CardDAV: "A", Server: "S", Apple: "I", SyncBinder: "B"}
+
+// Name is the name of an element or an attribute.
+type Name = xml.Name
+
+// Node is an element.
+type Node struct {
+	Name     Name
+	Attrs    []xml.Attr
+	Text     string // all text directly in the element
+	Children []*Node
+}
+
+// ErrSyntax is a text that is not the XML that is expected.
+var ErrSyntax = errors.New("invalid XML")
+
+const (
+	maxDepth = 64
+	maxNodes = 100_000
+)
+
+// Parse reads a document. An empty one is nil.
+func Parse(r io.Reader) (*Node, error) {
+	var (
+		dec   = xml.NewDecoder(r)
+		root  *Node
+		stack []*Node
+		nodes int
+	)
+
+	for {
+		t, err := dec.Token()
+
+		switch {
+		case errors.Is(err, io.EOF) && len(stack) == 0:
+			return root, nil
+		case err != nil:
+			return nil, fmt.Errorf("%w: %w", ErrSyntax, err)
+		}
+
+		switch t := t.(type) {
+		case xml.Directive:
+			return nil, fmt.Errorf("%w: a document type is not allowed", ErrSyntax)
+		case xml.StartElement:
+			if nodes++; nodes > maxNodes || len(stack) >= maxDepth || root != nil && len(stack) == 0 {
+				return nil, fmt.Errorf("%w: too many elements", ErrSyntax)
+			}
+
+			n := start(t)
+
+			if len(stack) == 0 {
+				root = n
+			} else {
+				stack[len(stack)-1].Add(n)
+			}
+
+			stack = append(stack, n)
+		case xml.EndElement:
+			stack = stack[:len(stack)-1]
+		case xml.CharData:
+			if len(stack) > 0 {
+				stack[len(stack)-1].Text += string(t)
+			}
+		}
+	}
+}
+
+func start(t xml.StartElement) *Node {
+	n := &Node{Name: t.Name}
+
+	for _, a := range t.Attr {
+		if a.Name.Space != "xmlns" && a.Name.Local != "xmlns" {
+			n.Attrs = append(n.Attrs, a)
+		}
+	}
+
+	return n
+}
+
+// New makes an element with children.
+func New(space, local string, children ...*Node) *Node {
+	return &Node{Name: Name{Space: space, Local: local}, Children: children}
+}
+
+// Text makes an element with text.
+func Text(space, local, text string) *Node {
+	return &Node{Name: Name{Space: space, Local: local}, Text: text}
+}
+
+// Href makes a DAV:href with an address that is encoded already.
+func Href(address string) *Node { return Text(DAV, "href", address) }
+
+// With returns the element with an attribute added.
+func (n *Node) With(name, value string) *Node {
+	n.Attrs = append(n.Attrs, xml.Attr{Name: Name{Local: name}, Value: value})
+
+	return n
+}
+
+// Add appends children.
+func (n *Node) Add(children ...*Node) *Node {
+	n.Children = append(n.Children, children...)
+
+	return n
+}
+
+// Is reports whether the element has this name.
+func (n *Node) Is(space, local string) bool {
+	return n != nil && n.Name.Space == space && n.Name.Local == local
+}
+
+// Get returns the first child with a name, nil without one.
+func (n *Node) Get(space, local string) *Node {
+	if n == nil {
+		return nil
+	}
+
+	if i := slices.IndexFunc(n.Children, func(c *Node) bool { return c.Is(space, local) }); i >= 0 {
+		return n.Children[i]
+	}
+
+	return nil
+}
+
+// All returns the children with a name.
+func (n *Node) All(space, local string) (found []*Node) {
+	if n == nil {
+		return nil
+	}
+
+	for _, c := range n.Children {
+		if c.Is(space, local) {
+			found = append(found, c)
+		}
+	}
+
+	return found
+}
+
+// Attr returns the value of an attribute.
+func (n *Node) Attr(name string) (string, bool) {
+	for _, a := range n.Attrs {
+		if a.Name.Space == "" && a.Name.Local == name {
+			return a.Value, true
+		}
+	}
+
+	return "", false
+}
+
+// Value is the text without the space around it.
+func (n *Node) Value() string {
+	if n == nil {
+		return ""
+	}
+
+	return strings.TrimSpace(n.Text)
+}
+
+// Document writes n as a document of its own.
+func (n *Node) Document() []byte {
+	var b strings.Builder
+
+	b.WriteString(xml.Header)
+	n.write(&b, true)
+
+	return []byte(b.String())
+}
+
+// String writes the element with the namespaces it needs, so that it can stand
+// anywhere.
+func (n *Node) String() string {
+	var b strings.Builder
+
+	n.write(&b, true)
+
+	return b.String()
+}
+
+func tag(name Name) (text, declared string) {
+	if name.Space == "" {
+		return name.Local, ` xmlns=""`
+	}
+
+	if p, ok := prefixes[name.Space]; ok {
+		return p + ":" + name.Local, ""
+	}
+
+	return "X:" + name.Local, ` xmlns:X="` + escape(name.Space, true) + `"`
+}
+
+func (n *Node) used(all map[string]bool) {
+	if _, ok := prefixes[n.Name.Space]; ok {
+		all[n.Name.Space] = true
+	}
+
+	for _, c := range n.Children {
+		c.used(all)
+	}
+}
+
+func (n *Node) write(b *strings.Builder, top bool) {
+	name, declared := tag(n.Name)
+
+	b.WriteString("<" + name + declared)
+
+	if top {
+		all := map[string]bool{}
+		n.used(all)
+
+		for _, space := range []string{DAV, CalDAV, CardDAV, Server, Apple, SyncBinder} {
+			if all[space] {
+				b.WriteString(` xmlns:` + prefixes[space] + `="` + space + `"`)
+			}
+		}
+	}
+
+	for i, a := range n.Attrs {
+		switch a.Name.Space {
+		case "":
+			b.WriteString(" " + a.Name.Local + `="` + escape(a.Value, true) + `"`)
+		case xmlSpace, "xml":
+			b.WriteString(" xml:" + a.Name.Local + `="` + escape(a.Value, true) + `"`)
+		default:
+			p := fmt.Sprintf("Y%d", i)
+			b.WriteString(" xmlns:" + p + `="` + escape(a.Name.Space, true) + `" ` + p + ":" + a.Name.Local + `="` + escape(a.Value, true) + `"`)
+		}
+	}
+
+	// Space between elements means nothing.
+	text := n.Text
+	if len(n.Children) > 0 && strings.TrimSpace(text) == "" {
+		text = ""
+	}
+
+	if text == "" && len(n.Children) == 0 {
+		b.WriteString("/>")
+
+		return
+	}
+
+	b.WriteString(">" + escape(text, false))
+
+	for _, c := range n.Children {
+		c.write(b, false)
+	}
+
+	b.WriteString("</" + name + ">")
+}
+
+var (
+	inText      = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\r", "&#13;")
+	inAttribute = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\r", "&#13;", "\n", "&#10;", "\t", "&#9;", `"`, "&quot;")
+)
+
+// escape encodes text. Characters that XML 1.0 cannot hold become U+FFFD.
+func escape(s string, attribute bool) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 && !strings.ContainsRune("\t\n\r", r) || r == 0xFFFE || r == 0xFFFF {
+			return '\uFFFD'
+		}
+
+		return r
+	}, s)
+
+	if attribute {
+		return inAttribute.Replace(s)
+	}
+
+	return inText.Replace(s)
+}

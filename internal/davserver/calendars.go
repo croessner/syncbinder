@@ -1,0 +1,469 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+package davserver
+
+import (
+	"context"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/croessner/syncbinder/internal/caltime"
+	"github.com/croessner/syncbinder/internal/contentline"
+	"github.com/croessner/syncbinder/internal/davxml"
+	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/icalconv"
+	"github.com/croessner/syncbinder/internal/jscal"
+	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/store"
+)
+
+const calendarType = "text/calendar"
+
+// calendars is the format of CalDAV.
+type calendars struct{ prodID string }
+
+func (f calendars) converter(r *groupware.Reader, c *store.Collection) *icalconv.Converter {
+	return &icalconv.Converter{Zones: r.Rules, Prefer: r.Prefer(c), Now: func() time.Time { return r.Now }, ProdID: f.prodID}
+}
+
+// key tells the events of one resource apart: "" is the series itself.
+func key(o groupware.Object) string { return jsobj.Text(o, "recurrenceId") }
+
+func (f calendars) read(ctx context.Context, w *groupware.Writer, c *store.Collection, text string) (string, func(here, elsewhere []*store.Item) ([]groupware.Incoming, error), error) {
+	conv := f.converter(&w.Reader, c)
+
+	sent, err := conv.Read(text)
+	if err != nil {
+		return "", nil, err
+	}
+
+	// shown are the events as the program can have seen them.
+	shown := func(items []*store.Item) (map[string]groupware.Object, error) {
+		if len(items) == 0 {
+			return nil, nil //nolint:nilnil // there are none
+		}
+
+		events, err := embed(ctx, &w.Reader, items)
+		if err != nil {
+			return nil, err
+		}
+
+		before, err := conv.Write(events...)
+		if err != nil {
+			return nil, err
+		}
+
+		all, err := conv.Read(seen(before, text))
+		if err != nil {
+			return nil, err
+		}
+
+		found := map[string]groupware.Object{}
+		for _, o := range all {
+			found[key(o)] = o
+		}
+
+		return found, nil
+	}
+
+	return jsobj.Text(sent[0], "uid"), func(here, elsewhere []*store.Item) ([]groupware.Incoming, error) {
+		before, err := shown(here)
+		if err != nil {
+			return nil, err
+		}
+
+		others, err := shown(elsewhere)
+		if err != nil {
+			return nil, err
+		}
+
+		all := make([]groupware.Incoming, len(sent))
+
+		for n, o := range sent {
+			all[n].Data = o
+			is := func(i *store.Item) bool { return key(i.Data) == key(o) }
+
+			if i := slices.IndexFunc(here, is); i >= 0 {
+				all[n].Item = here[i]
+				if all[n].Data, err = merge(here[i].Data, before[key(o)], o); err != nil {
+					return nil, err
+				}
+			} else if i := slices.IndexFunc(elsewhere, is); i >= 0 {
+				if !same(others[key(o)], o) {
+					return nil, groupware.ErrOtherContents
+				}
+
+				all[n] = groupware.Incoming{Data: elsewhere[i].Data, Item: elsewhere[i]}
+			}
+		}
+
+		return all, nil
+	}, nil
+}
+
+func embed(ctx context.Context, r *groupware.Reader, items []*store.Item) (all []groupware.Object, err error) {
+	for _, i := range items {
+		o, err := r.Embed(ctx, i.Data)
+		if err != nil {
+			return nil, err
+		}
+
+		all = append(all, o)
+	}
+
+	return all, nil
+}
+
+func (f calendars) write(ctx context.Context, r *groupware.Reader, c *store.Collection, items []*store.Item, want *node) (string, string, error) {
+	contentType := calendarType + "; charset=utf-8; component=VEVENT"
+
+	if len(items) == 0 {
+		return "", "", store.ErrNotFound
+	}
+
+	if err := supportedCalendarData(want); err != nil {
+		return "", "", err
+	}
+
+	events, err := embed(ctx, r, items)
+	if err != nil {
+		return "", "", err
+	}
+
+	expanded := want.Get(davxml.CalDAV, "expand")
+	limited := want.Get(davxml.CalDAV, "limit-recurrence-set")
+
+	if expanded != nil || limited != nil {
+		if events, err = f.reduce(r, c, events, expanded, limited); err != nil {
+			return "", "", err
+		}
+	}
+
+	text, err := f.converter(r, c).Write(events...)
+	if err != nil {
+		return "", "", err
+	}
+
+	if comp := want.Get(davxml.CalDAV, "comp"); comp != nil {
+		all, err := contentline.Parse(text, contentline.DefaultLimits)
+		if err != nil {
+			return "", "", err
+		}
+
+		pickComponent(all[0], comp)
+		text = all[0].String()
+	}
+
+	return text, contentType, nil
+}
+
+func supportedCalendarData(want *node) error {
+	if want == nil {
+		return nil
+	}
+
+	t, typed := want.Attr("content-type")
+	if v, ok := want.Attr("version"); typed && t != calendarType || ok && v != "2.0" {
+		return condition(http.StatusForbidden, davxml.New(davxml.CalDAV, "supported-calendar-data"), "only iCalendar 2.0 is possible")
+	}
+
+	return nil
+}
+
+// pickComponent reduces a component to what a request names (RFC 4791, section
+// 9.6.1).
+func pickComponent(c *contentline.Component, want *node) {
+	if want.Get(davxml.CalDAV, "allprop") == nil {
+		pick(c, want.All(davxml.CalDAV, "prop"))
+	}
+
+	if want.Get(davxml.CalDAV, "allcomp") != nil {
+		return
+	}
+
+	parts := want.All(davxml.CalDAV, "comp")
+
+	c.Components = slices.DeleteFunc(c.Components, func(in *contentline.Component) bool {
+		for _, p := range parts {
+			if n, _ := p.Attr("name"); strings.EqualFold(n, in.Name) {
+				pickComponent(in, p)
+
+				return false
+			}
+		}
+
+		return true
+	})
+}
+
+// period is a time-range of a request. A zero side is open.
+type period struct{ from, to time.Time }
+
+func parseRange(n *node) (p period, err error) {
+	for name, side := range map[string]*time.Time{"start": &p.from, "end": &p.to} {
+		if v, ok := n.Attr(name); ok {
+			if *side, err = time.Parse("20060102T150405Z", v); err != nil {
+				return p, invalidFilter(davxml.CalDAV, "a time has to be in UTC")
+			}
+		}
+	}
+
+	if p.from.IsZero() && p.to.IsZero() || !p.to.IsZero() && !p.to.After(p.from) {
+		return p, invalidFilter(davxml.CalDAV, "the time range is empty")
+	}
+
+	return p, nil
+}
+
+// closed reads a period that needs both sides.
+func closed(n *node) (period, error) {
+	p, err := parseRange(n)
+	if err == nil && (p.from.IsZero() || p.to.IsZero()) {
+		err = refuse(http.StatusBadRequest, "start and end are needed")
+	}
+
+	return p, err
+}
+
+func (p period) contains(t time.Time) bool {
+	return !t.Before(p.from) && (p.to.IsZero() || t.Before(p.to))
+}
+
+// touches reports whether something overlaps the period (RFC 4791, section
+// 9.9).
+func (p period) touches(start, end time.Time) bool {
+	return p.contains(start) || end.After(p.from) && (p.to.IsZero() || start.Before(p.to))
+}
+
+func (p period) within(limit time.Duration) error {
+	if p.to.Sub(p.from) > limit {
+		return condition(http.StatusForbidden, dav("number-of-matches-within-limits"), "the period is too long")
+	}
+
+	return nil
+}
+
+// reduce expands series to their occurrences in a period, or leaves out the
+// exceptions beyond it.
+func (f calendars) reduce(r *groupware.Reader, c *store.Collection, events []groupware.Object, expanded, limited *node) (all []groupware.Object, err error) {
+	which := expanded
+	if which == nil {
+		which = limited
+	}
+
+	p, err := closed(which)
+	if err != nil {
+		return nil, err
+	}
+
+	loc := r.Location([]*store.Collection{c})
+
+	for _, e := range events {
+		s, err := jscal.Open(e, r.Rules, loc)
+		if err != nil {
+			return nil, err
+		}
+
+		if expanded == nil {
+			one, err := limitOverrides(r.Rules, s, e, loc, p)
+			if err != nil {
+				return nil, err
+			}
+
+			all = append(all, one)
+
+			continue
+		}
+
+		if err := p.within(r.User.Tenant.Limits.SearchedDuration); err != nil {
+			return nil, err
+		}
+
+		found, err := s.Between(p.from, p.to, r.User.Tenant.Limits.Occurrences, func(o jscal.Occurrence) bool { return p.touches(o.Start, o.End) })
+		if err != nil {
+			return nil, err
+		}
+
+		for _, o := range found {
+			all = append(all, inUTC(r.Rules, o))
+		}
+	}
+
+	return all, nil
+}
+
+// inUTC returns an occurrence with its times in UTC, unless they have no zone.
+func inUTC(z *caltime.Zones, o jscal.Occurrence) groupware.Object {
+	e := jsobj.Clone(o.Event)
+
+	if zone, ok := z.Get(jsobj.Text(e, "recurrenceIdTimeZone")); ok {
+		if id, err := caltime.ParseLocal(key(e)); err == nil {
+			e["recurrenceId"], e["recurrenceIdTimeZone"] = caltime.Of(id.In(zone), time.UTC).String(), caltime.UTC
+		}
+	}
+
+	if e["timeZone"] == nil {
+		return e
+	}
+
+	delete(e, "endTimeZone")
+
+	e["start"], e["timeZone"] = caltime.Of(o.Start, time.UTC).String(), caltime.UTC
+	e["duration"] = caltime.Duration{Seconds: int64(o.End.Sub(o.Start) / time.Second)}.String()
+
+	return e
+}
+
+// limitOverrides leaves out the exceptions that neither lie in the period nor
+// would without the exception (RFC 4791, section 9.6.6).
+func limitOverrides(z *caltime.Zones, s *jscal.Series, e groupware.Object, loc *time.Location, p period) (groupware.Object, error) {
+	overrides, ok := e["recurrenceOverrides"].(groupware.Object)
+	if !ok {
+		return e, nil
+	}
+
+	in := map[string]bool{}
+
+	if _, err := s.Between(p.from, p.to, 0, func(o jscal.Occurrence) bool {
+		in[o.ID] = p.touches(o.Start, o.End)
+
+		return false
+	}); err != nil {
+		return nil, err
+	}
+
+	if zone, ok := z.Get(jsobj.Text(e, "timeZone")); ok {
+		loc = zone
+	}
+
+	d, _ := caltime.ParseDuration(jsobj.Text(e, "duration"), false)
+	kept := make(groupware.Object, len(overrides))
+
+	for id, patch := range overrides {
+		l, err := caltime.ParseLocal(id)
+		if err != nil {
+			return nil, err
+		}
+
+		changes, _ := patch.(groupware.Object)
+		if kept[id] = patch; changes["excluded"] != true && !in[id] && !p.touches(l.In(loc), l.Add(d, loc).In(loc)) {
+			kept[id] = groupware.Object{}
+		}
+	}
+
+	e = jsobj.Clone(e)
+	e["recurrenceOverrides"] = kept
+
+	return e, nil
+}
+
+func (f calendars) properties() map[davxml.Name]property { return calendarProperties }
+
+var calendarProperties = map[davxml.Name]property{
+	name(davxml.CalDAV, "calendar-home-set"): only(at(atPrincipal), fixed(func(q *request, _ *resource) *node {
+		return davxml.New(davxml.CalDAV, "calendar-home-set", davxml.Href(own(q, atHome)))
+	})),
+	name(davxml.CalDAV, "calendar-user-address-set"): only(at(atPrincipal), fixed(func(q *request, _ *resource) *node {
+		n := davxml.New(davxml.CalDAV, "calendar-user-address-set")
+		for _, a := range q.user.Addresses() {
+			n.Add(davxml.Href(a))
+		}
+
+		return n.Add(davxml.Href(own(q, atPrincipal)))
+	})),
+	name(davxml.CalDAV, "calendar-user-type"): only(at(atPrincipal), text(davxml.CalDAV, "calendar-user-type", func(*request, *resource) string { return "INDIVIDUAL" })),
+	name(davxml.CalDAV, "calendar-description"): only(at(atCollection), text(davxml.CalDAV, "calendar-description", func(_ *request, s *resource) string {
+		return jsobj.Text(s.c.Data, "description")
+	})),
+	name(davxml.CalDAV, "calendar-timezone"): only(at(atCollection), func(q *request, s *resource) (*node, error) {
+		zone := jsobj.Text(s.c.Data, "timeZone")
+		if zone == "" {
+			return nil, nil //nolint:nilnil // the calendar has none
+		}
+
+		text, err := calendars{q.prodID}.converter(s.r, s.c).ZoneText(zone)
+
+		return davxml.Text(davxml.CalDAV, "calendar-timezone", text), err
+	}),
+	name(davxml.CalDAV, "supported-calendar-component-set"): only(at(atCollection), fixed(func(*request, *resource) *node {
+		return davxml.New(davxml.CalDAV, "supported-calendar-component-set", davxml.New(davxml.CalDAV, "comp").With("name", "VEVENT"))
+	})),
+	name(davxml.CalDAV, "supported-calendar-data"): only(at(atCollection), fixed(func(*request, *resource) *node {
+		return davxml.New(davxml.CalDAV, "supported-calendar-data", davxml.New(davxml.CalDAV, "calendar-data").With("content-type", calendarType).With("version", "2.0"))
+	})),
+	name(davxml.CalDAV, "supported-rscale-set"): only(at(atCollection), fixed(func(*request, *resource) *node {
+		return davxml.New(davxml.CalDAV, "supported-rscale-set", davxml.Text(davxml.CalDAV, "supported-rscale", "GREGORIAN"))
+	})),
+	name(davxml.CalDAV, "supported-collation-set"): only(at(atCollection, atObject), fixed(func(*request, *resource) *node { return collationSet(davxml.CalDAV) })),
+	name(davxml.CalDAV, "max-resource-size"):       only(at(atCollection), text(davxml.CalDAV, "max-resource-size", maxResource)),
+	name(davxml.CalDAV, "max-attendees-per-instance"): only(at(atCollection), text(davxml.CalDAV, "max-attendees-per-instance", func(q *request, _ *resource) string {
+		return strconv.Itoa(q.user.Tenant.Limits.Participants)
+	})),
+	name(davxml.CalDAV, "min-date-time"): only(at(atCollection), text(davxml.CalDAV, "min-date-time", func(*request, *resource) string { return stamp(caltime.Min.In(time.UTC)) })),
+	name(davxml.CalDAV, "max-date-time"): only(at(atCollection), text(davxml.CalDAV, "max-date-time", func(*request, *resource) string { return stamp(caltime.Max.In(time.UTC)) })),
+	name(davxml.CalDAV, "schedule-calendar-transp"): only(at(atCollection), fixed(func(_ *request, s *resource) *node {
+		return davxml.New(davxml.CalDAV, "schedule-calendar-transp", davxml.New(davxml.CalDAV, map[bool]string{true: "transparent", false: "opaque"}[s.c.Data["includeInAvailability"] == "none"]))
+	})),
+	name(davxml.Apple, "calendar-color"): only(at(atCollection), text(davxml.Apple, "calendar-color", func(_ *request, s *resource) string {
+		c := jsobj.Text(s.c.Data, "color")
+		if len(c) == 4 && c[0] == '#' {
+			return "#" + strings.Repeat(c[1:2], 2) + strings.Repeat(c[2:3], 2) + strings.Repeat(c[3:4], 2)
+		} else if strings.HasPrefix(c, "#") {
+			return c
+		}
+
+		return "" // the programs know no names of colors
+	})),
+	name(davxml.Apple, "calendar-order"): only(at(atCollection), text(davxml.Apple, "calendar-order", func(_ *request, s *resource) string {
+		n, _ := s.c.Data["sortOrder"].(float64)
+
+		return strconv.Itoa(int(n))
+	})),
+}
+
+func stamp(t time.Time) string { return t.UTC().Format("20060102T150405Z") }
+
+var appleColor = regexp.MustCompile(`^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$`)
+
+func setColor(_ *request, _ *groupware.Reader, data groupware.Object, n *node) error {
+	if data["color"] = nil; n == nil {
+		return nil
+	}
+
+	c := n.Value()
+	if !appleColor.MatchString(c) {
+		return refuse(http.StatusConflict, "the color has to be #RRGGBB")
+	}
+
+	data["color"] = c[:7] // without the opacity
+
+	return nil
+}
+
+func setTransparency(_ *request, _ *groupware.Reader, data groupware.Object, n *node) error {
+	switch hidden := n.Get(davxml.CalDAV, "transparent") != nil; {
+	case hidden:
+		data["includeInAvailability"] = "none"
+	case data["includeInAvailability"] == "none":
+		data["includeInAvailability"] = nil
+	}
+
+	return nil
+}
+
+func setZone(q *request, r *groupware.Reader, data groupware.Object, n *node) error {
+	if data["timeZone"] = nil; n == nil {
+		return nil
+	}
+
+	zone, err := calendars{q.prodID}.converter(r, &store.Collection{Kind: store.Calendar, Data: data}).Zone(n.Value())
+	data["timeZone"] = zone
+
+	return err
+}

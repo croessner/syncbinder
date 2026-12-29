@@ -1,0 +1,493 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+package davserver
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/croessner/syncbinder/internal/davxml"
+	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/store"
+)
+
+// maxAnswer bounds the contents of objects in one answer, in bytes.
+const maxAnswer = 64 << 20
+
+// batch is how many objects are read at once.
+const batch = 200
+
+var (
+	davReports = map[string]func(*request) error{
+		"expand-property": (*request).expand, "principal-match": (*request).match, "principal-property-search": (*request).search,
+		"principal-search-property-set": (*request).searchable, "acl-principal-prop-set": (*request).aclPrincipals, "sync-collection": (*request).sync,
+	}
+	protocolReports = map[store.Kind][]string{
+		store.Calendar: {"calendar-query", "calendar-multiget", "free-busy-query"}, store.AddressBook: {"addressbook-query", "addressbook-multiget"},
+	}
+)
+
+// reports are the reports that a resource knows.
+func (t *tree) reports(l level) []davxml.Name {
+	all := []davxml.Name{name(davxml.DAV, "expand-property"), name(davxml.DAV, "principal-match"), name(davxml.DAV, "principal-property-search"), name(davxml.DAV, "principal-search-property-set")}
+
+	if l >= atHome {
+		all = append(all, name(davxml.DAV, "acl-principal-prop-set"))
+	}
+
+	if l == atCollection {
+		all = append(all, name(davxml.DAV, "sync-collection"))
+	}
+
+	if l >= atCollection {
+		for _, r := range protocolReports[t.collection] {
+			if l == atCollection || r != "free-busy-query" {
+				all = append(all, name(t.space, r))
+			}
+		}
+	}
+
+	return all
+}
+
+func (q *request) report() error {
+	if q.body == nil {
+		return refuse(http.StatusBadRequest, "the body is missing")
+	}
+
+	if !slices.Contains(q.reports(q.at.level), q.body.Name) {
+		return condition(http.StatusForbidden, dav("supported-report"), "the report is not possible here")
+	}
+
+	if q.body.Name.Space == davxml.DAV {
+		return davReports[q.body.Name.Local](q)
+	}
+
+	return q.tree.report(q.ctx, q, q.body.Name.Local)
+}
+
+// each calls f with resources of one collection that have their contents, until
+// f returns false.
+func (q *request) each(all []*resource, f func(*resource) (bool, error)) error {
+	for part := range slices.Chunk(all, batch) {
+		var (
+			uids []string
+			with = map[string][]*resource{}
+		)
+
+		if q.wantsData() {
+			for _, s := range part {
+				if s.items == nil && !s.entry.Gone {
+					uids, with[s.entry.UID] = append(uids, s.entry.UID), append(with[s.entry.UID], s)
+				}
+			}
+		}
+
+		if len(uids) > 0 {
+			items, err := part[0].r.ItemsWith(q.ctx, q.collection.Of(), uids...)
+			if err != nil {
+				return err
+			}
+
+			for _, i := range items {
+				for _, s := range with[i.UID] {
+					if slices.Contains(i.In, s.c.ID) {
+						s.items = append(s.items, i)
+					}
+				}
+			}
+		}
+
+		for _, s := range part {
+			more, err := f(s)
+			if !more || err != nil {
+				return err
+			}
+
+			s.items = nil
+		}
+	}
+
+	return nil
+}
+
+// wantsData reports whether the client asked for the contents of objects.
+func (q *request) wantsData() bool {
+	p := q.body.Get(davxml.DAV, "prop")
+
+	return p.Get(davxml.CalDAV, "calendar-data") != nil || p.Get(davxml.CardDAV, "address-data") != nil
+}
+
+// candidates are the objects at or in the place of the request.
+func (q *request) candidates(r *groupware.Reader) (*resource, []*resource, error) {
+	s, err := q.open(r, q.at)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if s.at.level == atObject {
+		return s, []*resource{s}, nil
+	}
+
+	// Without a header the depth is 0, and at a collection nothing matches.
+	if d := q.r.Header.Get("Depth"); d != "1" && d != "infinity" {
+		return s, nil, nil
+	}
+
+	all, err := q.members(s)
+
+	return s, all, err
+}
+
+// named returns the name of the object that an address in a request means, ""
+// if it does not lie where the request goes.
+func (q *request) named(ref *node) string {
+	a := q.place(ref.Value())
+	if a.level != atObject || a.account != q.user.Account || a.collection != q.at.collection || q.at.level == atObject && a != q.at {
+		return ""
+	}
+
+	return a.name
+}
+
+// multiget returns the objects that the client names.
+func (q *request) multiget() error {
+	out := dav("multistatus")
+	refs := q.body.All(davxml.DAV, "href")
+	names := []string{}
+
+	for _, ref := range refs {
+		if n := q.named(ref); n != "" {
+			names = append(names, n)
+		}
+	}
+
+	if err := q.read(func(r *groupware.Reader) error {
+		found, err := q.fetch(r, names)
+		if err != nil {
+			return err
+		}
+
+		for _, ref := range refs {
+			n := found[q.named(ref)]
+			if n == nil {
+				n = dav("response", davxml.Href(ref.Value()), statusLine(http.StatusNotFound))
+			}
+
+			out.Add(n)
+		}
+
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	q.xml(http.StatusMultiStatus, out)
+
+	return nil
+}
+
+// fetch describes the objects with these names.
+func (q *request) fetch(r *groupware.Reader, names []string) (map[string]*node, error) {
+	in, err := q.open(r, q.at)
+	if err != nil {
+		return nil, err
+	}
+
+	entries, err := r.Entries(q.ctx, in.c.ID, names)
+	if err != nil {
+		return nil, err
+	}
+
+	all := make([]*resource, len(entries))
+	for i, e := range entries {
+		all[i] = q.object(in, e)
+	}
+
+	found := map[string]*node{}
+
+	return found, q.each(all, func(s *resource) (bool, error) {
+		if q.size >= maxAnswer {
+			found[s.at.name] = dav("response", davxml.Href(q.href(s.at)), statusLine(http.StatusInsufficientStorage))
+
+			return true, nil
+		}
+
+		n, err := q.describe(s, q.body)
+		found[s.at.name] = n
+
+		return true, err
+	})
+}
+
+// answerQuery describes the objects for which keep is true.
+func (q *request) answerQuery(all []*resource, most int, keep func(*resource) (bool, error)) (*node, error) {
+	out := dav("multistatus")
+
+	for _, s := range all {
+		ok, err := keep(s)
+		if err != nil {
+			return nil, err
+		}
+
+		if !ok {
+			s.items = nil
+
+			continue
+		}
+
+		if len(out.Children) >= most {
+			return out.Add(q.cut()), nil
+		}
+
+		n, err := q.describe(s, q.body)
+		if err != nil {
+			return nil, err
+		}
+
+		s.items = nil
+
+		if out.Add(n); q.size >= maxAnswer {
+			return nil, condition(http.StatusForbidden, dav("number-of-matches-within-limits"), "the answer is too large, ask for less")
+		}
+	}
+
+	return out, nil
+}
+
+// attach gives the resources their items.
+func attach(all []*resource, items []*store.Item) []*resource {
+	with := map[string][]*store.Item{}
+	for _, i := range items {
+		with[i.UID] = append(with[i.UID], i)
+	}
+
+	return slices.DeleteFunc(all, func(s *resource) bool {
+		s.items = with[s.entry.UID]
+
+		return len(s.items) == 0
+	})
+}
+
+// expand answers expand-property (RFC 3253, section 3.8).
+func (q *request) expand() error {
+	out := dav("multistatus")
+
+	if err := q.read(func(r *groupware.Reader) error {
+		n, err := q.follow(r, q.at, q.body)
+		out.Add(n)
+
+		return err
+	}); err != nil {
+		return err
+	}
+
+	q.xml(http.StatusMultiStatus, out)
+
+	return nil
+}
+
+func (q *request) follow(r *groupware.Reader, at address, want *node) (*node, error) {
+	s, err := q.open(r, at)
+	if err != nil {
+		return nil, err
+	}
+
+	var found, missing []*node
+
+	for _, w := range want.All(davxml.DAV, "property") {
+		local, _ := w.Attr("name")
+
+		space, ok := w.Attr("namespace")
+		if !ok {
+			space = davxml.DAV
+		}
+
+		p, err := q.property(s, name(space, local))
+		if err != nil {
+			return nil, err
+		}
+
+		if p == nil {
+			missing = append(missing, davxml.New(space, local))
+
+			continue
+		}
+
+		if len(w.Children) > 0 {
+			for i, ref := range p.Children {
+				if a := q.place(ref.Value()); ref.Is(davxml.DAV, "href") && a.level != nowhere {
+					if p.Children[i], err = q.follow(r, a, w); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+
+		found = append(found, p)
+	}
+
+	return response(q.href(at), found, missing), nil
+}
+
+// principal answers with the principal of the user, if wanted says so. There
+// are no others that the user may see.
+func (q *request) principal(wanted func(*resource) (bool, error)) error {
+	out := dav("multistatus")
+
+	if err := q.read(func(r *groupware.Reader) error {
+		s, err := q.open(r, address{level: atPrincipal, account: q.user.Account})
+		if err != nil {
+			return err
+		}
+
+		if ok, err := wanted(s); !ok || err != nil {
+			return err
+		}
+
+		n, err := q.describe(s, dav("propfind", orEmpty(q.body.Get(davxml.DAV, "prop"))))
+		out.Add(n)
+
+		return err
+	}); err != nil {
+		return err
+	}
+
+	q.xml(http.StatusMultiStatus, out)
+
+	return nil
+}
+
+// match answers principal-match (RFC 3744, section 9.3).
+func (q *request) match() error {
+	by := q.body.Get(davxml.DAV, "principal-property")
+	if by == nil {
+		return q.principal(func(*resource) (bool, error) { return q.at.level <= atPrincipal, nil })
+	}
+
+	if len(by.Children) != 1 {
+		return refuse(http.StatusBadRequest, "one property is needed")
+	}
+
+	out := dav("multistatus")
+	want := dav("propfind", orEmpty(q.body.Get(davxml.DAV, "prop")))
+
+	var walk func(s *resource) error
+
+	walk = func(s *resource) error {
+		all, err := q.members(s)
+		if err != nil {
+			return err
+		}
+
+		for _, m := range all {
+			p, err := q.property(m, by.Children[0].Name)
+			if err != nil {
+				return err
+			}
+
+			if p != nil && slices.ContainsFunc(p.All(davxml.DAV, "href"), func(h *node) bool { return h.Value() == own(q, atPrincipal) }) {
+				n, err := q.describe(m, want)
+				if err != nil {
+					return err
+				}
+
+				out.Add(n)
+			}
+
+			if m.at.level < atObject {
+				if err := walk(m); err != nil {
+					return err
+				}
+			}
+		}
+
+		return nil
+	}
+
+	if err := q.read(func(r *groupware.Reader) error {
+		s, err := q.open(r, q.at)
+		if err != nil {
+			return err
+		}
+
+		return walk(s)
+	}); err != nil {
+		return err
+	}
+
+	q.xml(http.StatusMultiStatus, out)
+
+	return nil
+}
+
+// search answers principal-property-search (RFC 3744, section 9.4).
+func (q *request) search() error {
+	test, _ := q.body.Attr("test")
+
+	return q.principal(func(s *resource) (bool, error) {
+		if q.at.level > atPrincipals && q.body.Get(davxml.DAV, "apply-to-principal-collection-set") == nil {
+			return false, nil
+		}
+
+		all := q.body.All(davxml.DAV, "property-search")
+
+		for _, one := range all {
+			hit, err := q.holds(s, one)
+			if err != nil {
+				return false, err
+			}
+
+			if hit == (test == "anyof") {
+				return hit, nil
+			}
+		}
+
+		return test != "anyof" && len(all) > 0, nil
+	})
+}
+
+// holds reports whether all properties of a part of a search contain the text.
+func (q *request) holds(s *resource, one *node) (bool, error) {
+	text := strings.ToLower(one.Get(davxml.DAV, "match").Value())
+
+	for _, want := range orEmpty(one.Get(davxml.DAV, "prop")).Children {
+		p, err := q.property(s, want.Name)
+		if err != nil {
+			return false, err
+		}
+
+		if p == nil || !slices.ContainsFunc(append([]*node{p}, p.Children...), func(n *node) bool { return strings.Contains(strings.ToLower(n.Text), text) }) {
+			return false, nil
+		}
+	}
+
+	return true, nil
+}
+
+func (q *request) searchable() error {
+	out := dav("principal-search-property-set")
+	add := func(space, local, text string) {
+		out.Add(dav("principal-search-property", dav("prop", davxml.New(space, local)), davxml.Text(davxml.DAV, "description", text).With("xml:lang", "en")))
+	}
+
+	if add(davxml.DAV, "displayname", "Name"); q.collection == store.Calendar {
+		add(davxml.CalDAV, "calendar-user-address-set", "Address")
+	}
+
+	q.xml(http.StatusOK, out)
+
+	return nil
+}
+
+// aclPrincipals answers acl-principal-prop-set: all rights belong to the owner.
+func (q *request) aclPrincipals() error {
+	return q.principal(func(s *resource) (bool, error) {
+		_, err := q.open(s.r, q.at)
+
+		return err == nil, err
+	})
+}

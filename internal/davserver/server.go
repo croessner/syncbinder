@@ -1,0 +1,352 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Package davserver answers CalDAV (RFC 4791) and CardDAV (RFC 6352). Each has
+// a tree of addresses of its own, with its own principals.
+package davserver
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/croessner/syncbinder/internal/davxml"
+	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/store"
+)
+
+type node = davxml.Node
+
+// maxBody bounds a request in XML.
+const maxBody = 8 << 20
+
+// Server answers the requests of one of the two protocols.
+type Server struct {
+	tree
+
+	service *groupware.Service
+	log     *slog.Logger
+	prodID  string
+}
+
+// tree is what differs between the two protocols.
+type tree struct {
+	root        string // the first part of the path
+	homes       string
+	space       string // the namespace of the protocol
+	collection  store.Kind
+	features    string
+	contentType string
+	format
+}
+
+// format converts between what is stored and the text of a program.
+type format interface {
+	// read converts the text that a program wrote. here and elsewhere are the
+	// items with the same UID in this collection and only in others.
+	read(ctx context.Context, w *groupware.Writer, c *store.Collection, text string) (uid string, convert func(here, elsewhere []*store.Item) ([]groupware.Incoming, error), err error)
+	// write converts items to the text of a resource. want may ask for a part or
+	// a form of it.
+	write(ctx context.Context, r *groupware.Reader, c *store.Collection, items []*store.Item, want *node) (text, contentType string, err error)
+	// properties are the live properties of the protocol.
+	properties() map[davxml.Name]property
+	// report answers a report of the protocol.
+	report(ctx context.Context, q *request, name string) error
+}
+
+// NewCalDAV returns the server for calendars.
+func NewCalDAV(s *groupware.Service, prodID string, log *slog.Logger) *Server {
+	return &Server{service: s, log: log, prodID: prodID, tree: tree{
+		root: "caldav", homes: "calendars", space: davxml.CalDAV, collection: store.Calendar, contentType: calendarType,
+		features: "1, 3, access-control, extended-mkcol, calendar-access", format: calendars{prodID},
+	}}
+}
+
+// NewCardDAV returns the server for address books.
+func NewCardDAV(s *groupware.Service, prodID string, log *slog.Logger) *Server {
+	return &Server{service: s, log: log, prodID: prodID, tree: tree{
+		root: "carddav", homes: "addressbooks", space: davxml.CardDAV, collection: store.AddressBook, contentType: cardType,
+		features: "1, 3, access-control, extended-mkcol, addressbook", format: contacts{prodID},
+	}}
+}
+
+// level is the kind of an address.
+type level int
+
+const (
+	nowhere level = iota
+	atRoot
+	atPrincipals // the collection of all principals
+	atPrincipal
+	atHomes // the collection of all homes
+	atHome
+	atCollection
+	atObject
+)
+
+// address is a place in the tree.
+type address struct {
+	level            level
+	account          int64
+	collection, name string
+}
+
+// href is the path of an address, encoded.
+func (t *tree) href(a address) string {
+	id := strconv.FormatInt(a.account, 10)
+
+	switch a.level {
+	case atPrincipals:
+		return "/" + t.root + "/principals/"
+	case atPrincipal:
+		return "/" + t.root + "/principals/" + id + "/"
+	case atHomes:
+		return "/" + t.root + "/" + t.homes + "/"
+	case atHome:
+		return "/" + t.root + "/" + t.homes + "/" + id + "/"
+	case atCollection:
+		return "/" + t.root + "/" + t.homes + "/" + id + "/" + url.PathEscape(a.collection) + "/"
+	case atObject:
+		return "/" + t.root + "/" + t.homes + "/" + id + "/" + url.PathEscape(a.collection) + "/" + url.PathEscape(a.name)
+	}
+
+	return "/" + t.root + "/"
+}
+
+// place finds the address of an encoded path or of a whole URL.
+func (t *tree) place(ref string) address {
+	u, err := url.Parse(ref)
+	if err != nil {
+		return address{}
+	}
+
+	rest, ok := strings.CutPrefix(u.EscapedPath(), "/"+t.root)
+	if !ok || rest != "" && rest[0] != '/' {
+		return address{}
+	}
+
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if parts[0] == "" {
+		return address{level: atRoot}
+	}
+
+	for i, p := range parts {
+		if parts[i], err = url.PathUnescape(p); err != nil || !validName(parts[i]) {
+			return address{}
+		}
+	}
+
+	return t.inside(parts)
+}
+
+// inside finds the address of a path below the root.
+func (t *tree) inside(parts []string) address {
+	below := map[string][]level{"principals": {atPrincipals, atPrincipal}, t.homes: {atHomes, atHome, atCollection, atObject}}[parts[0]]
+	if len(parts) > len(below) {
+		return address{}
+	}
+
+	a := address{level: below[len(parts)-1]}
+
+	if len(parts) > 1 {
+		var err error
+		if a.account, err = strconv.ParseInt(parts[1], 10, 64); err != nil || strconv.FormatInt(a.account, 10) != parts[1] {
+			return address{}
+		}
+	}
+
+	if len(parts) > 2 {
+		a.collection = parts[2]
+	}
+
+	if len(parts) > 3 {
+		a.name = parts[3]
+	}
+
+	return a
+}
+
+// validName reports whether a part of an address can be the name of something.
+func validName(s string) bool {
+	return s != "" && s != "." && s != ".." && len(s) <= 255 && utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f || r == '/' })
+}
+
+// failure is an answer that says what is wrong.
+type failure struct {
+	status int
+	cond   *node // the precondition that failed
+	text   string
+}
+
+func (f *failure) Error() string { return strconv.Itoa(f.status) + " " + f.text }
+
+func refuse(status int, text string) *failure { return &failure{status: status, text: text} }
+
+func condition(status int, cond *node, text string) *failure { return &failure{status, cond, text} }
+
+// request is a request while it is answered.
+type request struct {
+	*Server
+
+	ctx  context.Context //nolint:containedctx // it lives as long as the request
+	w    http.ResponseWriter
+	r    *http.Request
+	user *groupware.User
+	at   address
+	body *node
+	// quota is what the account holds, once somebody asked.
+	quota *store.Usage
+	// size counts the contents of objects in the answer.
+	size int
+}
+
+var methods = map[string]func(*request) error{
+	"PROPFIND": (*request).propfind, "PROPPATCH": (*request).proppatch, "REPORT": (*request).report,
+	"MKCOL": (*request).makeCollection, "MKCALENDAR": (*request).makeCollection,
+	http.MethodGet: (*request).get, http.MethodHead: (*request).get, http.MethodPut: (*request).put, http.MethodDelete: (*request).remove,
+	"COPY": (*request).transfer, "MOVE": (*request).transfer,
+}
+
+func (t *tree) allow(l level) string {
+	all := "OPTIONS, PROPFIND, PROPPATCH, REPORT"
+
+	switch l {
+	case nowhere:
+		return "OPTIONS"
+	case atCollection:
+		if all += ", DELETE, MKCOL"; t.collection == store.Calendar {
+			all += ", MKCALENDAR"
+		}
+	case atObject:
+		all += ", GET, HEAD, PUT, DELETE, COPY, MOVE"
+	}
+
+	return all
+}
+
+// Options answers the method OPTIONS, which needs no login.
+func (s *Server) Options(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("DAV", s.features)
+	w.Header().Set("Allow", s.allow(s.place(r.URL.EscapedPath()).level))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Serve answers a request of a user.
+func (s *Server) Serve(w http.ResponseWriter, r *http.Request, u *groupware.User) {
+	q := &request{Server: s, ctx: r.Context(), w: w, r: r, user: u, at: s.place(r.URL.EscapedPath())}
+
+	w.Header().Set("DAV", s.features)
+
+	if err := q.answer(); err != nil {
+		q.fail(err)
+	}
+}
+
+func (q *request) answer() error {
+	run := methods[q.r.Method]
+
+	switch {
+	case q.at.level == nowhere || q.at.level > atPrincipals && q.at.level != atHomes && q.at.account != q.user.Account:
+		return refuse(http.StatusNotFound, "there is nothing at this address")
+	case run == nil || !strings.Contains(", "+q.allow(q.at.level)+",", ", "+q.r.Method+","):
+		q.w.Header().Set("Allow", q.allow(q.at.level))
+
+		return refuse(http.StatusMethodNotAllowed, "the method is not possible here")
+	}
+
+	if q.r.Method != http.MethodPut {
+		body, err := davxml.Parse(http.MaxBytesReader(q.w, q.r.Body, maxBody))
+
+		var large *http.MaxBytesError
+
+		switch {
+		case errors.As(err, &large):
+			return refuse(http.StatusRequestEntityTooLarge, "the request is too large")
+		case err != nil:
+			return refuse(http.StatusBadRequest, "the body is not the XML that is expected")
+		}
+
+		q.body = body
+	}
+
+	return run(q)
+}
+
+func (q *request) fail(err error) {
+	f := q.explain(err)
+
+	if f.status >= http.StatusInternalServerError && f.status != http.StatusInsufficientStorage {
+		q.log.Error("request failed", "protocol", q.root, "method", q.r.Method, "account", q.user.Name, "error", err)
+	} else {
+		q.log.Debug("request refused", "protocol", q.root, "method", q.r.Method, "account", q.user.Name, "status", f.status, "reason", f.text)
+	}
+
+	if f.status == http.StatusServiceUnavailable {
+		q.w.Header().Set("Retry-After", "10")
+	}
+
+	e := davxml.New(davxml.DAV, "error")
+	if f.cond != nil {
+		e.Add(f.cond)
+	}
+
+	if f.text != "" {
+		e.Add(davxml.Text(davxml.SyncBinder, "reason", f.text))
+	}
+
+	q.xml(f.status, e)
+}
+
+func (q *request) xml(status int, n *node) {
+	q.w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
+	q.w.WriteHeader(status)
+
+	if q.r.Method != http.MethodHead {
+		_, _ = q.w.Write(n.Document())
+	}
+}
+
+// read calls f with the account as it is.
+func (q *request) read(f func(*groupware.Reader) error) error {
+	return q.service.Read(q.ctx, q.user, f)
+}
+
+// write calls f if the header If holds.
+func (q *request) write(f func(*groupware.Writer) error) error {
+	return q.service.Write(q.ctx, q.user, func(w *groupware.Writer) error {
+		if err := q.condition(&w.Reader); err != nil {
+			return err
+		}
+
+		return f(w)
+	})
+}
+
+func (q *request) readBody(limit int64) (string, error) {
+	raw, err := io.ReadAll(http.MaxBytesReader(q.w, q.r.Body, limit))
+
+	var large *http.MaxBytesError
+
+	switch {
+	case errors.As(err, &large):
+		return "", &groupware.Refusal{Kind: groupware.ErrTooLarge}
+	case err != nil:
+		return "", refuse(http.StatusBadRequest, "the request is incomplete")
+	case !utf8.Valid(raw):
+		return "", condition(http.StatusForbidden, q.valid(), "the text is not UTF-8")
+	}
+
+	return string(raw), nil
+}
+
+// valid is the precondition that data has to be valid.
+func (t *tree) valid() *node {
+	return davxml.New(t.space, map[store.Kind]string{store.Calendar: "valid-calendar-data", store.AddressBook: "valid-address-data"}[t.collection])
+}

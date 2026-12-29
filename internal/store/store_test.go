@@ -155,7 +155,7 @@ func TestChanges(t *testing.T) {
 			return err
 		}
 
-		found, to, more, err := v.EntriesSince(ctx, c, 0, 10)
+		found, to, more, err := v.EntriesSince(ctx, c, 0, 0, 10)
 		if err != nil || len(found) != 5 || more {
 			t.Errorf("%v, %v, %v", found, more, err)
 		}
@@ -200,7 +200,7 @@ func TestChanges(t *testing.T) {
 
 		c, _ := v.CollectionNamed(ctx, store.AddressBook, "a")
 
-		found, _, _, err := v.EntriesSince(ctx, c, token, 10)
+		found, _, _, err := v.EntriesSince(ctx, c, token, token, 10)
 		if err != nil || len(found) != 3 || found[0].Name != "1.vcf" || found[0].Gone || !found[1].Gone || !found[2].Gone {
 			t.Errorf("%v, %v", found, err)
 		}
