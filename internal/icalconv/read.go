@@ -600,7 +600,7 @@ func (e *event) times() error {
 	case !e.task:
 		return invalid("DTSTART", "missing")
 	case due == nil:
-		return nil
+		return e.due(nil, true)
 	default:
 		name, p = "due", due
 	}
@@ -645,7 +645,15 @@ func (e *event) times() error {
 
 // due reads until when a task has to be done, unless that is known.
 func (e *event) due(p *contentline.Property, known bool) error {
-	if known {
+	long := e.comp.Get("DURATION")
+
+	// RFC 5545, section 3.6.2.
+	switch {
+	case long != nil && p != nil:
+		return invalid("DURATION", "stands beside DUE")
+	case long != nil && e.o["start"] == nil:
+		return invalid("DURATION", "stands without DTSTART")
+	case known:
 		return nil
 	}
 
@@ -655,23 +663,56 @@ func (e *event) due(p *contentline.Property, known bool) error {
 			return err
 		}
 
-		l, _ := e.here(m)
+		l, same := e.here(m)
+		if !same {
+			l = e.inUTC(m.at())
+		}
+
+		// Later than the start, says the standard, but programs also write the
+		// same time.
+		if l < e.start.Local {
+			return invalid("DUE", "lies before DTSTART")
+		}
+
 		e.o["due"] = l.String()
 		e.rest("due", *p)
 
 		return nil
 	}
 
-	if p := e.comp.Get("DURATION"); p != nil {
-		d, err := caltime.ParseDuration(strings.TrimPrefix(p.Value, "+"), false)
+	if long != nil {
+		d, err := caltime.ParseDuration(strings.TrimPrefix(long.Value, "+"), false)
 		if err != nil {
-			return invalid("DURATION", p.Value)
+			return invalid("DURATION", long.Value)
 		}
 
-		e.o["due"] = e.start.Local.Add(d, e.zone.loc).String()
+		at := e.start.Local.After(d, e.zone.loc)
+
+		l := caltime.Of(at, e.zone.loc)
+		if !l.In(e.zone.loc).Equal(at) {
+			l = e.inUTC(at)
+		}
+
+		e.o["due"] = l.String()
 	}
 
 	return nil
+}
+
+// inUTC returns a time that the clock of the task shows twice. If the task does
+// not recur it is kept in UTC, so that the time stays the right one.
+func (e *event) inUTC(at time.Time) caltime.Local {
+	for _, name := range []string{"RRULE", "RDATE", "RECURRENCE-ID"} {
+		if e.comp.Get(name) != nil {
+			return caltime.Of(at, e.zone.loc)
+		}
+	}
+
+	e.start.Local = caltime.Of(e.start.Local.In(e.zone.loc), time.UTC)
+	e.zone = e.conv.place(caltime.UTC)
+	e.o["start"], e.o["timeZone"] = e.start.Local.String(), e.zone.name
+
+	return caltime.Of(at, time.UTC)
 }
 
 func (e *event) length() error {

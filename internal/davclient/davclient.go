@@ -39,6 +39,9 @@ type Client struct {
 	user, password string
 	home           string // the host that was named
 	self           string // the path of the person
+
+	// Missing says which of the two protocols the server does not offer.
+	Missing []string
 }
 
 // Collection is a calendar, a task list or an address book.
@@ -177,7 +180,7 @@ func (c *Client) ask(ctx context.Context, method string, at *url.URL, depth stri
 
 	n, err := davxml.ParseUpTo(bytes.NewReader(raw), maxNodes)
 	if err != nil || !n.Is(davxml.DAV, "multistatus") {
-		return nil, fmt.Errorf("%s does not answer like a calendar or contacts server", at.Redacted())
+		return nil, fmt.Errorf("%s %w", at.Redacted(), errNotDAV)
 	}
 
 	var all []found
@@ -204,16 +207,18 @@ func (c *Client) ask(ctx context.Context, method string, at *url.URL, depth stri
 	return all, nil
 }
 
+var errNotDAV = errors.New("does not answer like a calendar or contacts server")
+
 func propfind(names ...*davxml.Node) *davxml.Node {
 	return davxml.New(davxml.DAV, "propfind", davxml.New(davxml.DAV, "prop", names...))
 }
 
 // service is one of the two protocols.
-type service struct{ space, home, wellKnown, multiget, data string }
+type service struct{ name, space, home, wellKnown, multiget, data string }
 
 var services = []service{
-	{davxml.CalDAV, "calendar-home-set", "/.well-known/caldav", "calendar-multiget", "calendar-data"},
-	{davxml.CardDAV, "addressbook-home-set", "/.well-known/carddav", "addressbook-multiget", "address-data"},
+	{"CalDAV", davxml.CalDAV, "calendar-home-set", "/.well-known/caldav", "calendar-multiget", "calendar-data"},
+	{"CardDAV", davxml.CardDAV, "addressbook-home-set", "/.well-known/carddav", "addressbook-multiget", "address-data"},
 }
 
 // Collections finds the calendars and address books of the person. The address
@@ -225,35 +230,53 @@ func (c *Client) Collections(ctx context.Context, address string) ([]*Collection
 	}
 
 	var (
-		all  []*Collection
-		errs []error
+		all   []*Collection
+		first error
 	)
 
 	for _, s := range services {
 		homes, err := c.homes(ctx, at, s)
-		if err != nil {
-			errs = append(errs, err)
+
+		switch {
+		case errors.Is(err, errNotOffered):
+			c.Missing, first = append(c.Missing, s.name), cmp.Or(first, err)
 
 			continue
+		case err != nil:
+			return nil, fmt.Errorf("%s: %w", s.name, err)
 		}
+
+		f := &finder{c: c, s: s, seen: map[string]bool{}}
 
 		for _, home := range homes {
-			some, err := c.collectionsIn(ctx, home, s)
-			if err != nil {
-				return nil, err
+			if err := f.in(ctx, home, 0); err != nil {
+				return nil, fmt.Errorf("%s: %w", s.name, err)
 			}
-
-			all = append(all, some...)
 		}
+
+		all = append(all, f.all...)
 	}
 
-	if len(errs) == len(services) {
-		return nil, errs[0]
+	if len(c.Missing) == len(services) {
+		return nil, first
 	}
 
 	slices.SortStableFunc(all, func(a, b *Collection) int { return cmp.Compare(a.URL.Path, b.URL.Path) })
 
 	return all, nil
+}
+
+// errNotOffered means that the server answers, but not in this protocol.
+var errNotOffered = errors.New("not offered")
+
+// notOffered reports whether an answer means that, and not a failure that will
+// pass.
+func notOffered(err error) bool {
+	var status *ErrStatus
+
+	return err == nil || errors.Is(err, errNotDAV) || errors.As(err, &status) && slices.Contains([]int{
+		http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusGone, http.StatusNotImplemented,
+	}, status.Status)
 }
 
 // homes finds where the collections of the person lie (RFC 6764).
@@ -274,15 +297,14 @@ func (c *Client) homes(ctx context.Context, at *url.URL, s service) ([]*url.URL,
 			return homes, nil
 		}
 
-		var status *ErrStatus
-		if errors.As(err, &status) && status.Status == http.StatusUnauthorized {
-			return nil, err // asking again could lock the account
+		if !notOffered(err) {
+			return nil, err // asking again with a wrong password could lock the account
 		}
 
 		first = cmp.Or(first, err)
 	}
 
-	return nil, cmp.Or(first, fmt.Errorf("%s names no home for the collections", at.Redacted()))
+	return nil, errors.Join(errNotOffered, cmp.Or(first, fmt.Errorf("%s names no home for the collections", at.Redacted())))
 }
 
 func (c *Client) homesFrom(ctx context.Context, at *url.URL, s service) ([]*url.URL, error) {
@@ -321,25 +343,71 @@ func (c *Client) homesFrom(ctx context.Context, at *url.URL, s service) ([]*url.
 	return nil, nil
 }
 
-func (c *Client) collectionsIn(ctx context.Context, home *url.URL, s service) (all []*Collection, _ error) {
-	names := []*davxml.Node{davxml.New(davxml.DAV, "resourcetype"), davxml.New(davxml.DAV, "displayname"), davxml.New(davxml.DAV, "owner"), davxml.New(davxml.Apple, "calendar-color")}
+const (
+	maxDepth   = 4
+	maxFolders = 1000
+)
 
-	found, err := c.ask(ctx, "PROPFIND", home, "1", propfind(names...))
-	if err != nil {
-		return nil, err
+// finder looks for collections, which may also lie in folders (RFC 4791, section
+// 6.2.1; RFC 6352, section 7.1.1).
+type finder struct {
+	c    *Client
+	s    service
+	seen map[string]bool
+	all  []*Collection
+}
+
+func (f *finder) in(ctx context.Context, folder *url.URL, depth int) error {
+	if f.seen[keyOf(folder)] {
+		return nil
 	}
 
-	for _, f := range found {
-		kind := f.props.Get(davxml.DAV, "resourcetype")
-		contacts := kind.Get(davxml.CardDAV, "addressbook") != nil
+	if f.seen[keyOf(folder)] = true; depth > maxDepth || len(f.seen) > maxFolders {
+		return fmt.Errorf("%s has too many folders", folder.Redacted())
+	}
 
-		if s.space == davxml.CardDAV && contacts || s.space == davxml.CalDAV && kind.Get(davxml.CalDAV, "calendar") != nil {
-			all = append(all, &Collection{f.at, contacts, c.foreign(f), f.props.Get(davxml.DAV, "displayname").Value(), f.props.Get(davxml.Apple, "calendar-color").Value()})
+	names := []*davxml.Node{davxml.New(davxml.DAV, "resourcetype"), davxml.New(davxml.DAV, "displayname"), davxml.New(davxml.DAV, "owner"), davxml.New(davxml.Apple, "calendar-color")}
+
+	found, err := f.c.ask(ctx, "PROPFIND", folder, "1", propfind(names...))
+	if err != nil {
+		return err
+	}
+
+	for _, o := range found {
+		if f.take(o) || keyOf(o.at) == keyOf(folder) || !isFolder(o) {
+			continue
+		}
+
+		if err := f.in(ctx, o.at, depth+1); err != nil && !notOffered(err) {
+			return err
 		}
 	}
 
-	return all, nil
+	return nil
 }
+
+// take notes a collection, and reports whether it is one of either protocol.
+func (f *finder) take(o found) bool {
+	kind := o.props.Get(davxml.DAV, "resourcetype")
+	contacts, calendar := kind.Get(davxml.CardDAV, "addressbook") != nil, kind.Get(davxml.CalDAV, "calendar") != nil
+
+	if (contacts && f.s.space == davxml.CardDAV || calendar && f.s.space == davxml.CalDAV) &&
+		!slices.ContainsFunc(f.all, func(c *Collection) bool { return keyOf(c.URL) == keyOf(o.at) }) {
+		f.all = append(f.all, &Collection{o.at, contacts, f.c.foreign(o), o.props.Get(davxml.DAV, "displayname").Value(), o.props.Get(davxml.Apple, "calendar-color").Value()})
+	}
+
+	return contacts || calendar
+}
+
+// isFolder reports a collection without another purpose, such as an inbox.
+func isFolder(o found) bool {
+	kind := o.props.Get(davxml.DAV, "resourcetype")
+
+	return kind != nil && len(kind.Children) == 1 && kind.Get(davxml.DAV, "collection") != nil
+}
+
+// keyOf tells resources of a server apart, however their addresses are written.
+func keyOf(u *url.URL) string { return strings.TrimRight(u.Path, "/") + "?" + u.RawQuery }
 
 // foreign reports whether a server says that a collection is of somebody else.
 func (c *Client) foreign(f found) bool {
@@ -369,7 +437,7 @@ func (c *Client) Objects(ctx context.Context, from *Collection, f func(texts []s
 	var hrefs []*url.URL
 
 	for _, o := range found {
-		if o.props.Get(davxml.DAV, "resourcetype").Get(davxml.DAV, "collection") == nil && strings.TrimRight(o.at.Path, "/") != strings.TrimRight(from.URL.Path, "/") {
+		if o.props.Get(davxml.DAV, "resourcetype").Get(davxml.DAV, "collection") == nil && keyOf(o.at) != keyOf(from.URL) {
 			hrefs = append(hrefs, o.at)
 		}
 	}
@@ -393,16 +461,20 @@ func (c *Client) Objects(ctx context.Context, from *Collection, f func(texts []s
 func (c *Client) read(ctx context.Context, from *Collection, s service, hrefs []*url.URL) (texts []string, _ error) {
 	body := davxml.New(s.space, s.multiget, davxml.New(davxml.DAV, "prop", davxml.New(s.space, s.data)))
 	for _, h := range hrefs {
-		body.Add(davxml.Href(h.EscapedPath()))
+		body.Add(davxml.Href(h.RequestURI()))
 	}
 
-	have := map[string]bool{}
+	missing := map[string]bool{}
+	for _, h := range hrefs {
+		missing[keyOf(h)] = true
+	}
 
 	if found, err := c.ask(ctx, "REPORT", from.URL, "0", body); err == nil {
 		for _, o := range found {
-			if text := o.props.Get(s.space, s.data); text.Value() != "" {
+			if text := o.props.Get(s.space, s.data); text.Value() != "" && missing[keyOf(o.at)] {
+				delete(missing, keyOf(o.at))
+
 				texts = append(texts, text.Text)
-				have[o.at.Path] = true
 			}
 		}
 	} else if ctx.Err() != nil {
@@ -411,7 +483,7 @@ func (c *Client) read(ctx context.Context, from *Collection, s service, hrefs []
 
 	// What a server does not give away together is read alone.
 	for _, h := range hrefs {
-		if have[h.Path] {
+		if !missing[keyOf(h)] {
 			continue
 		}
 

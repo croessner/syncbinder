@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ func (k *Checker) People(ctx context.Context, names config.DirectoryAttributes) 
 
 	people := make([]groupware.Contact, 0, len(accounts))
 	seen := map[string]bool{}
+	unknown := 0
 
 	for _, account := range accounts {
 		v, attributes, err := k.person(ctx, account)
@@ -42,12 +44,23 @@ func (k *Checker) People(ctx context.Context, names config.DirectoryAttributes) 
 			return nil, err
 		}
 
-		if v.Result != nauthilus.OK || seen[v.UniqueID] {
-			continue // gone in the meantime, or a second name
+		if v.Result != nauthilus.OK {
+			unknown++ // gone in the meantime, or without an identifier
+
+			continue
+		}
+
+		if seen[v.UniqueID] {
+			continue // a second name
 		}
 
 		seen[v.UniqueID] = true
 		people = append(people, contact(v, attributes, names))
+	}
+
+	// Such a list says more about the login server than about the people.
+	if unknown > len(accounts)/2 {
+		return nil, fmt.Errorf("the login server lists %d accounts and does not know %d of them", len(accounts), unknown)
 	}
 
 	return people, nil
@@ -120,7 +133,7 @@ func contact(v nauthilus.Verdict, attributes map[string][]string, names config.D
 	}
 
 	c := groupware.Contact{
-		Subject: v.UniqueID, Account: v.Account, Name: v.DisplayName, Given: first(names.GivenName), Surname: first(names.Surname), Phones: all(names.Phone), Mobiles: all(names.Mobile),
+		Subject: v.UniqueID, Account: v.Account, Name: v.DisplayName, Given: first(names.GivenName), Surname: first(names.Surname), Phones: sorted(all(names.Phone)), Mobiles: sorted(all(names.Mobile)),
 		Organization: first(names.Organization), Department: first(names.Department), Title: first(names.Title),
 	}
 
@@ -139,5 +152,18 @@ func contact(v nauthilus.Verdict, attributes map[string][]string, names config.D
 		}
 	}
 
+	// A directory gives several values in any order. The address that is the name
+	// of the account comes first.
+	c.Mails = sorted(c.Mails)
+	if i := slices.IndexFunc(c.Mails, func(m string) bool { return strings.EqualFold(m, v.Account) }); i > 0 {
+		c.Mails = slices.Insert(slices.Delete(c.Mails, i, i+1), 0, v.Account)
+	}
+
 	return c
+}
+
+func sorted(all []string) []string {
+	slices.Sort(all)
+
+	return slices.Compact(all)
 }

@@ -171,6 +171,10 @@ func (w *Writer) book(ctx context.Context, calendar, from string, organizer *Use
 		return err
 	}
 
+	if old, err := w.outdated(ctx, m, organizer); err != nil || old {
+		return err
+	}
+
 	w.quiet = true
 	drafts := draftsOf(m.edits, m.items, m.home)
 
@@ -189,14 +193,8 @@ func (w *Writer) book(ctx context.Context, calendar, from string, organizer *Use
 	}
 
 	drafts = slices.DeleteFunc(drafts, func(d *Draft) bool { return d.Old == nil && d.New == nil })
-	if err := w.Apply(ctx, store.Event, drafts); err != nil {
+	if err := w.all(ctx, drafts); err != nil {
 		return err
-	}
-
-	for _, d := range drafts {
-		if d.Err != nil {
-			return d.Err
-		}
 	}
 
 	p := &postman{w: w}
@@ -210,6 +208,41 @@ func (w *Writer) book(ctx context.Context, calendar, from string, organizer *Use
 	w.mailed = w.mailed || len(answers) > 0
 
 	return nil
+}
+
+// outdated reports whether m is a request, and the organizer cancelled or changed the event since
+// the message. The room forgets what it does not take part in, and a message can
+// arrive late or twice.
+func (w *Writer) outdated(ctx context.Context, m *understood, organizer *User) (bool, error) {
+	if m.method != itip.Request {
+		return false, nil
+	}
+
+	v, err := w.whole.Beside(ctx, organizer.Account)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+
+	now, err := v.ItemsWith(ctx, store.Event, jsobj.Text(m.event, "uid"))
+	if err != nil {
+		return false, err
+	}
+
+	i := slices.IndexFunc(now, func(i *store.Item) bool { return i.Occurrence == jsobj.Text(m.event, "recurrenceId") })
+	if i < 0 {
+		i = slices.IndexFunc(now, func(i *store.Item) bool { return i.Occurrence == "" })
+	}
+
+	if i < 0 || now[i].Data["status"] == "cancelled" {
+		return true, nil
+	}
+
+	then, _ := m.event["sequence"].(float64)
+	current, _ := now[i].Data["sequence"].(float64)
+
+	return current > then, nil
 }
 
 // decide accepts or declines the events of a request, all or none, and returns

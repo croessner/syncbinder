@@ -32,6 +32,7 @@ type Config struct {
 	TimeZones  TimeZones  `yaml:"time_zones"`
 	Logging    Logging    `yaml:"logging"`
 	Metrics    Metrics    `yaml:"metrics"`
+	Telemetry  Telemetry  `yaml:"telemetry"`
 	Management Management `yaml:"management"`
 	Retention  Retention  `yaml:"retention"`
 	Tenants    []Tenant   `yaml:"tenants"`
@@ -81,6 +82,24 @@ type Logging struct {
 // Metrics is the listener for Prometheus.
 type Metrics struct {
 	Listen string `yaml:"listen"`
+}
+
+// Telemetry sends metrics, traces and the log to a collector of OpenTelemetry
+// over OTLP with HTTP.
+type Telemetry struct {
+	// Endpoint is where the collector listens, without /v1/traces.
+	Endpoint  string     `yaml:"endpoint"`
+	TLS       *ClientTLS `yaml:"tls"`
+	TokenFile string     `yaml:"token_file"`
+	Metrics   bool       `yaml:"metrics"`
+	Traces    bool       `yaml:"traces"`
+	Logs      bool       `yaml:"logs"`
+	// Share of the requests that are followed, from 0 to 1. Where a Director
+	// is in front, its decision counts.
+	Share    float64           `yaml:"share"`
+	Interval Duration          `yaml:"interval"`
+	Service  string            `yaml:"service"`
+	Resource map[string]string `yaml:"resource"`
 }
 
 // Management is the administration.
@@ -286,6 +305,7 @@ func defaults() *Config {
 		Database:  Database{Port: 5432, Name: "syncbinder", User: "syncbinder", PoolSize: 20, ConnectTimeout: Duration(5 * time.Second), StatementTimeout: Duration(30 * time.Second)},
 		TimeZones: TimeZones{Activate: true},
 		Logging:   Logging{Level: "info", Format: "json"},
+		Telemetry: Telemetry{Metrics: true, Traces: true, Share: 0.01, Interval: Duration(30 * time.Second), Service: "syncbinder"},
 		Retention: Retention{Changes: 90 * day, Uploads: day},
 	}
 }

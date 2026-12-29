@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/croessner/syncbinder/internal/nauthilus/authv1"
+	"github.com/croessner/syncbinder/internal/trace"
 )
 
 // PasswordConfig configures the gRPC password path.
@@ -80,7 +81,7 @@ func NewPassword(c PasswordConfig) (*Password, error) {
 		grpc.WithTransportCredentials(credentials.NewTLS(c.TLS.Clone())),
 		grpc.WithPerRPCCredentials(auth),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxResponseBytes)),
-		grpc.WithUserAgent("syncbinder"),
+		grpc.WithUserAgent("syncbinder"), grpc.WithUnaryInterceptor(trace.Unary),
 		// No proxy from the environment; a silently vanished peer is
 		// noticed by keepalive, not by the kernel minutes later.
 		grpc.WithNoProxy(),

@@ -113,3 +113,32 @@ func TestSharedTaskList(t *testing.T) {
 		t.Errorf("%+v, %v", hosts, err)
 	}
 }
+
+// A task stays due at the same moment when the clock changes meanwhile.
+func TestTaskClock(t *testing.T) {
+	f := newFixture(t)
+
+	const berlin = "DTSTART;TZID=Europe/Berlin:"
+
+	f.want(201, "PUT", tasks+"twice", vtodo("twice", berlin+"20261025T013000\nDUE:20261025T013000Z\n"), nil)
+	f.want(200, "GET", tasks+"twice", "", nil, "DTSTART:20261024T233000Z", "DUE:20261025T013000Z")
+	f.want(201, "PUT", tasks+"long", vtodo("long", berlin+"20261025T013000\nDURATION:PT2H\n"), nil)
+	f.want(200, "GET", tasks+"long", "", nil, "DTSTART:20261024T233000Z", "DUE:20261025T013000Z")
+
+	f.want(201, "PUT", tasks+"spring", vtodo("spring", berlin+"20260329T013000\nDUE;TZID=Europe/Berlin:20260329T033000\n"), nil)
+	f.want(201, "PUT", tasks+"autumn", vtodo("autumn", berlin+"20251026T013000\nDUE;TZID=Europe/Berlin:20251026T033000\n"), nil)
+
+	between := func(from, to string) string {
+		return `<C:calendar-query` + xmlns + `><prop><getetag/></prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO"><C:time-range start="` + from + `" end="` + to + `"/>` +
+			`</C:comp-filter></C:comp-filter></C:filter></C:calendar-query>`
+	}
+
+	f.query(tasks, between("20260329T014500Z", "20260329T020000Z"))
+	f.query(tasks, between("20251026T014500Z", "20251026T020000Z"), "autumn")
+
+	for name, more := range map[string]string{
+		"both ends": "DTSTART:20260310T090000Z\nDURATION:PT1H\nDUE:20260310T100000Z\n", "no start": "DURATION:PT1H\n", "backwards": "DTSTART:20260310T090000Z\nDUE:20260310T080000Z\n",
+	} {
+		t.Run(name, func(*testing.T) { f.want(403, "PUT", tasks+"bad", vtodo("bad", more), nil, "valid-calendar-data") })
+	}
+}

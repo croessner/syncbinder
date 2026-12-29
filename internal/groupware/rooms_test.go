@@ -105,6 +105,28 @@ func TestRooms(t *testing.T) {
 	eva.book("after", `,"start":"2026-01-12T10:00:00","timeZone":"Europe/Berlin","duration":"PT1H"`, "accepted")
 	eva.book("other", `,"start":"2026-01-11T10:00:00","timeZone":"Europe/Berlin","duration":"PT1H","recurrenceRule":{"@type":"RecurrenceRule","frequency":"daily"}`, "declined")
 
+	// A request that arrives after the cancellation books nothing.
+	if err := eva.send(&groupware.Draft{New: event(eva, "late", strings.ReplaceAll(booking, "%me%", eva.u.Name)+`,"start":"2026-03-10T10:00:00","duration":"PT1H"`, eva.collections(store.Calendar)[0].ID)}); err != nil {
+		t.Fatal(err)
+	}
+
+	late, err := max.s.Store.TakeMails(t.Context(), "t", time.Hour, 10)
+	if err != nil || len(late) != 1 {
+		t.Fatal(late, err)
+	}
+
+	if err := eva.send(&groupware.Draft{Old: eva.one("late")}); err != nil {
+		t.Fatal(err)
+	}
+
+	eva.carry()
+
+	if ok, err := max.s.Hand(t.Context(), max.u.Tenant, late[0]); err != nil || !ok {
+		t.Error(ok, err)
+	}
+
+	eva.carry()
+
 	if got := len(room.items(store.Event)); got != 2 {
 		t.Error(got, "bookings")
 	}

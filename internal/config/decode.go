@@ -50,6 +50,20 @@ func (d *decoder) value(n *yamlsrc.Node, v reflect.Value, path string) {
 		for i, item := range n.Items {
 			d.value(item, v.Index(i), path+"["+strconv.Itoa(i)+"]")
 		}
+	case reflect.Map: // of texts
+		if n.Kind != yamlsrc.Mapping {
+			d.wrong(n, path, "is not a group of values")
+
+			return
+		}
+
+		v.Set(reflect.MakeMap(v.Type()))
+
+		for i, key := range n.Keys {
+			text := reflect.New(v.Type().Elem()).Elem()
+			d.value(n.Values[i], text, path+"."+clip(key.Value))
+			v.SetMapIndex(reflect.ValueOf(key.Value), text)
+		}
 	default:
 		if n.Kind != yamlsrc.Scalar {
 			d.wrong(n, path, "is not a single value")
@@ -77,12 +91,28 @@ func scalar(n *yamlsrc.Node, v reflect.Value) string {
 		v.SetInt(size)
 	case v.Kind() == reflect.String:
 		v.SetString(n.Value)
-	case v.Kind() == reflect.Bool:
+	default:
+		return plain(n, v)
+	}
+
+	return ""
+}
+
+func plain(n *yamlsrc.Node, v reflect.Value) string {
+	switch v.Kind() {
+	case reflect.Bool:
 		if !n.Plain || n.Value != "true" && n.Value != "false" {
 			return "is neither true nor false"
 		}
 
 		v.SetBool(n.Value == "true")
+	case reflect.Float64:
+		f, err := strconv.ParseFloat(n.Value, 64)
+		if err != nil || !n.Plain || !(f >= 0 && f <= 1) {
+			return "is not a number from 0 to 1"
+		}
+
+		v.SetFloat(f)
 	default:
 		i, err := strconv.ParseInt(n.Value, 10, 32)
 		if err != nil || !n.Plain || i < 0 {

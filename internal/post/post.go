@@ -16,6 +16,7 @@ import (
 
 	"github.com/croessner/syncbinder/internal/store"
 	"github.com/croessner/syncbinder/internal/submission"
+	"github.com/croessner/syncbinder/internal/trace"
 )
 
 const (
@@ -62,6 +63,8 @@ type Office struct {
 
 	once sync.Once
 	wake chan struct{}
+	// Tracer follows the work; nil follows none.
+	Tracer *trace.Tracer
 }
 
 func (o *Office) bell() chan struct{} {
@@ -143,6 +146,9 @@ func pause(attempt int, first, most time.Duration) time.Duration {
 }
 
 func (o *Office) step(ctx context.Context, m *store.Mail) {
+	ctx, span := o.Tracer.Root(ctx, "", "mail "+m.Method, trace.Internal, trace.Attr{Key: "syncbinder.tenant", Value: o.Tenant}, trace.Attr{Key: "syncbinder.mail", Value: m.ID})
+	defer func() { span.End(m.Status == Failed) }()
+
 	before, again := m.Status, time.Duration(0)
 
 	switch {

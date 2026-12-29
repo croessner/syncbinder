@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/trace"
 )
 
 // Object is a JSON object.
@@ -78,6 +79,8 @@ type Store struct{ pool *pgxpool.Pool }
 
 // Open prepares the connections. It does not connect yet.
 func Open(ctx context.Context, c *pgxpool.Config) (*Store, error) {
+	c.ConnConfig.Tracer = trace.Queries{}
+
 	pool, err := pgxpool.NewWithConfig(ctx, c)
 	if err != nil {
 		return nil, wrap(err)
@@ -260,6 +263,34 @@ func (s *Store) ClaimPlace(ctx context.Context, tenant, subject string, after ti
 	return false, err
 }
 
+// Alone does something unless another instance is just doing the same. ran
+// reports whether it was done.
+func (s *Store) Alone(ctx context.Context, tenant, what string, f func() error) (ran bool, err error) {
+	c, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return false, wrap(err)
+	}
+	defer c.Release()
+
+	name := "syncbinder\x1f" + tenant + "\x1f" + what
+	if err := c.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, name).Scan(&ran); err != nil || !ran {
+		return false, wrap(err)
+	}
+
+	defer func() {
+		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTime)
+		defer cancel()
+
+		if _, err := c.Exec(end, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, name); err != nil {
+			_ = c.Conn().Close(end) // the lock ends with the connection
+		}
+	}()
+
+	return true, f()
+}
+
+const unlockTime = 5 * time.Second
+
 // ReturnPlace makes it time to look after a place again in a while.
 func (s *Store) ReturnPlace(ctx context.Context, tenant, subject string, every, in time.Duration) error {
 	_, err := s.pool.Exec(ctx, `UPDATE accounts SET seen = now() - $3::interval WHERE tenant = $1 AND subject = $2 AND kind > 0`, tenant, subject, every-in)
@@ -394,6 +425,17 @@ func (v *View) Only(collections map[string]int64) *View {
 	}
 
 	return n
+}
+
+// Beside reads another account of the tenant within the same transaction. It
+// takes no lock.
+func (v *View) Beside(ctx context.Context, id int64) (*View, error) {
+	a, err := one(ctx, v.q, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND id = $2`, v.Tenant, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return &View{Account: a, q: v.q}, nil
 }
 
 // View calls f with an account as it is now.

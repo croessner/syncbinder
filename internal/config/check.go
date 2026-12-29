@@ -130,6 +130,7 @@ func (c *Config) check() error {
 		k.address("metrics.listen", c.Metrics.Listen)
 	}
 
+	c.Telemetry.check(k)
 	c.Management.check(k)
 
 	if len(c.Tenants) == 0 {
@@ -160,6 +161,24 @@ func (c *Config) check() error {
 	}
 
 	return errors.Join(k.errs...)
+}
+
+func (t *Telemetry) check(k *checker) {
+	if t.Endpoint == "" {
+		return
+	}
+
+	// A collector on the same host needs no TLS.
+	if u, err := url.Parse(t.Endpoint); err != nil || u.Scheme != "http" || !loopback(u.Host) || u.User != nil || u.RawQuery != "" {
+		k.https("telemetry.endpoint", t.Endpoint, false)
+	}
+
+	k.needed("telemetry.", "service", t.Service)
+	k.client("telemetry.tls", t.TLS)
+
+	if t.Interval.Std() < time.Second {
+		k.wrong("telemetry.interval", "is less than 1s")
+	}
 }
 
 func (m *Management) check(k *checker) {

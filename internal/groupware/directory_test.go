@@ -68,6 +68,26 @@ func TestDirectory(t *testing.T) {
 		t.Fatal(len(before), "contacts")
 	}
 
+	// Only one at a time.
+	if err := max.s.DirectoryAlone(t.Context(), max.u.Tenant, func() error {
+		return max.s.DirectoryAlone(t.Context(), max.u.Tenant, func() error {
+			t.Error("two at once")
+
+			return nil
+		})
+	}); err != nil {
+		t.Error(err)
+	}
+
+	again := false
+	if err := max.s.DirectoryAlone(t.Context(), max.u.Tenant, func() error {
+		again = true
+
+		return nil
+	}); err != nil || !again {
+		t.Error("the lock stays", err)
+	}
+
 	// The names of the store come and go with the people.
 	people = people[1:]
 	people[0].Name = "Renamed"

@@ -209,8 +209,14 @@ func (s *Series) at(e Object, id string) (Occurrence, error) {
 	}
 
 	loc := s.location(e)
+	o := Occurrence{ID: id, Start: l.In(loc), End: l.After(Length(e), loc), Event: e}
 
-	return Occurrence{ID: id, Start: l.In(loc), End: l.After(Length(e), loc), Event: e}, nil
+	// A task is due at a time of the clock, however long it is until then.
+	if due, err := caltime.ParseLocal(jsobj.Text(e, "due")); err == nil && IsTask(e) {
+		o.End = due.In(loc)
+	}
+
+	return o, nil
 }
 
 // Length is how long an event takes, or how much time there is for a task.

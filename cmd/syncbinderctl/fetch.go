@@ -40,7 +40,7 @@ type fetching struct {
 	tenant, subject           string
 	user, passwordFile, trust string
 	only                      []string
-	into                      string
+	into, intoKind            string
 	list, replace             bool
 	there                     []admin.Collection
 	rows                      [][]string
@@ -110,6 +110,10 @@ func (f *fetching) run(cmd *cobra.Command, address string) error {
 		return err
 	}
 
+	for _, name := range f.from.Missing {
+		fmt.Fprintln(cmd.ErrOrStderr(), "the other server does not offer "+name)
+	}
+
 	if f.list {
 		f.rows = [][]string{{"PATH", "KIND", "OF", "NAME"}}
 		for _, one := range all {
@@ -139,6 +143,20 @@ func (f *fetching) copyAll(cmd *cobra.Command, all []*davclient.Collection) erro
 	}
 
 	f.there, f.rows = a.Collections, [][]string{reportHead}
+
+	if f.into != "" {
+		i := slices.IndexFunc(f.there, func(c admin.Collection) bool { return c.ID == f.into })
+		if i < 0 {
+			return errors.New("the account has no collection with the ID of --into")
+		}
+
+		// A calendar and an address book may have the same path there.
+		f.intoKind = f.there[i].Kind
+
+		if all = slices.DeleteFunc(all, func(one *davclient.Collection) bool { return one.Contacts != (f.intoKind == kindContacts) }); len(all) == 0 {
+			return errors.New("what --only names does not fit into the collection of --into")
+		}
+	}
 
 	for _, one := range all {
 		if one.Foreign && len(f.only) == 0 {
@@ -303,13 +321,9 @@ func (f *fetching) place(ctx context.Context, from *davclient.Collection, kind s
 	path, name := newPath(from, kind), cmp.Or(from.Name, from.Path())
 
 	for _, c := range f.there {
-		if c.Kind == kind && (c.ID == f.into || f.into == "" && c.Path == path) {
+		if c.Kind == kind && (c.ID == f.into || f.intoKind != kind && c.Path == path) {
 			return c.ID, nil
 		}
-	}
-
-	if f.into != "" && kind != kindTasks {
-		return "", errors.New("the account has no " + kind + " with the ID of --into")
 	}
 
 	settings := map[string]any{"name": name}

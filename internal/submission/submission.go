@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/croessner/syncbinder/internal/submission/submissionv1"
+	"github.com/croessner/syncbinder/internal/trace"
 )
 
 const (
@@ -55,7 +56,7 @@ func New(c Config) (*Client, error) {
 	}
 
 	conn, err := grpc.NewClient("dns:///"+c.Endpoint,
-		grpc.WithTransportCredentials(credentials.NewTLS(c.TLS.Clone())), grpc.WithUserAgent("syncbinder"),
+		grpc.WithTransportCredentials(credentials.NewTLS(c.TLS.Clone())), grpc.WithUserAgent("syncbinder"), grpc.WithUnaryInterceptor(trace.Unary),
 		// Only the outbox decides about a repetition.
 		grpc.WithDisableRetry(), grpc.WithDisableServiceConfig(), grpc.WithNoProxy(),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxAnswer)),

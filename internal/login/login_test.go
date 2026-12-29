@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -305,6 +306,14 @@ func TestPeople(t *testing.T) {
 
 	if got, err = k.People(t.Context(), config.DirectoryAttributes{}); err != nil || !slices.Equal(got[0].Mails, []string{"max@example.org"}) {
 		t.Errorf("%+v %v", got, err)
+	}
+
+	for i := range 10 {
+		p.people[strconv.Itoa(i)] = nil
+	}
+
+	if _, err := k.People(t.Context(), config.DirectoryAttributes{}); err == nil {
+		t.Error("a list of unknown people counts")
 	}
 
 	p.people = nil

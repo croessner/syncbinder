@@ -17,6 +17,7 @@ import (
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
+	"github.com/croessner/syncbinder/internal/trace"
 )
 
 // turn is one request of a user while it is answered.
@@ -141,7 +142,7 @@ func (t *turn) run(ctx context.Context, calls []invocation) {
 			name = "unknown"
 		}
 
-		answer, err := t.call(ctx, c)
+		answer, err := t.follow(ctx, name, c)
 
 		body := answer
 		if err != nil {
@@ -173,6 +174,20 @@ func (t *turn) run(ctx context.Context, calls []invocation) {
 			t.run(ctx, next)
 		}
 	}
+}
+
+// follow is call within a span.
+func (t *turn) follow(ctx context.Context, name string, c invocation) (any, *methodError) {
+	ctx, span := trace.Start(ctx, name, trace.Internal)
+
+	answer, err := t.call(ctx, c)
+	if err != nil {
+		span.Set("jmap.error", err.Type)
+	}
+
+	span.End(err != nil && err.Type == errServerFail)
+
+	return answer, err
 }
 
 func (t *turn) call(ctx context.Context, c invocation) (any, *methodError) {

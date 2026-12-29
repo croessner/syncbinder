@@ -33,6 +33,7 @@ import (
 	"github.com/croessner/syncbinder/internal/post"
 	"github.com/croessner/syncbinder/internal/store"
 	"github.com/croessner/syncbinder/internal/submission"
+	"github.com/croessner/syncbinder/internal/trace"
 	"github.com/croessner/syncbinder/internal/webpush"
 )
 
@@ -55,6 +56,9 @@ const (
 type Metrics struct {
 	requests, logins, methods, pushes, mails, alerts *metrics.Counter
 	seconds                                          *metrics.Histogram
+
+	// Tracer follows requests; nil follows none.
+	Tracer *trace.Tracer
 }
 
 // NewMetrics registers the counters.
@@ -230,6 +234,7 @@ func (f *Front) openOffice() error {
 		Store: f.service.Store, Tenant: f.Tenant.Name, Mailer: f.mailer, Timeout: c.Timeout.Std(), Log: f.log,
 		Inside:  func(ctx context.Context, m *store.Mail) (bool, error) { return f.service.Hand(ctx, f.Tenant, m) },
 		Changed: func(ctx context.Context, m *store.Mail) error { return f.service.Noted(ctx, f.Tenant.Name, m) },
+		Tracer:  f.metrics.Tracer,
 		Count:   func(result string) { f.metrics.mails.Inc(f.Tenant.Name, result) },
 	}
 
@@ -271,7 +276,7 @@ func (f *Front) KeepDirectory(ctx context.Context) error {
 				return nil
 			}
 		} else {
-			err = f.renewDirectory(ctx, c, every)
+			err = f.service.DirectoryAlone(ctx, f.Tenant, func() error { return f.renewDirectory(ctx, c, every) })
 			every = c.Refresh.Std()
 		}
 
@@ -287,21 +292,28 @@ func (f *Front) KeepDirectory(ctx context.Context) error {
 	}
 }
 
-func (f *Front) renewDirectory(ctx context.Context, c config.Directory, every time.Duration) error {
+func (f *Front) renewDirectory(ctx context.Context, c config.Directory, every time.Duration) (err error) {
 	due, err := f.service.DirectoryDue(ctx, f.Tenant, every)
 	if err != nil || !due {
 		return err
 	}
 
+	ctx, span := f.metrics.Tracer.Root(ctx, "", "directory", trace.Internal, trace.Attr{Key: "syncbinder.tenant", Value: f.Tenant.Name})
+	defer func() { span.End(err != nil) }()
+
 	people, err := f.login.People(ctx, c.Attributes)
+	if err == nil {
+		var n groupware.Changed
+
+		n, err = f.service.PutDirectory(ctx, f.Tenant, c.Name, people)
+		f.log.Info("address book of the organization", "people", len(people), "written", n.Written, "removed", n.Removed, "refused", n.Refused, "complete", err == nil)
+	}
+
 	if err != nil {
 		return errors.Join(err, f.service.DirectoryFailed(ctx, f.Tenant, c.Refresh.Std(), directoryAgain))
 	}
 
-	n, err := f.service.PutDirectory(ctx, f.Tenant, c.Name, people)
-	f.log.Info("address book of the organization", "people", len(people), "written", n.Written, "removed", n.Removed, "refused", n.Refused, "complete", err == nil)
-
-	return err
+	return nil
 }
 
 // Changed says that an account changed, or anything if it is 0.
@@ -410,17 +422,46 @@ func (f *Front) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	begin, w := time.Now(), &written{ResponseWriter: rw}
+
+	ctx, span := f.follow(r, protocol)
+	if span != nil {
+		r = r.WithContext(ctx)
+	}
+
+	defer func() { span.End(w.status >= http.StatusInternalServerError || w.status == 0) }()
+
 	f.serve(w, r, protocol)
 
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
 
+	span.Set("http.response.status_code", strconv.Itoa(w.status))
 	f.metrics.requests.Inc(f.Tenant.Name, protocol, strconv.Itoa(w.status))
 
 	if !jmapserver.IsStream(path) {
 		f.metrics.seconds.Observe(time.Since(begin).Seconds(), f.Tenant.Name, protocol)
 	}
+}
+
+// follow starts the span of a request. A stream stays open too long for one.
+func (f *Front) follow(r *http.Request, protocol string) (context.Context, *trace.Span) {
+	if jmapserver.IsStream(r.URL.Path) {
+		return r.Context(), nil
+	}
+
+	return f.metrics.Tracer.Root(r.Context(), r.Header.Get(trace.Header), protocol+" "+methodOf(r), trace.Server,
+		trace.Attr{Key: "syncbinder.tenant", Value: f.Tenant.Name}, trace.Attr{Key: "syncbinder.protocol", Value: protocol}, trace.Attr{Key: "http.request.method", Value: methodOf(r)})
+}
+
+// methodOf is the method, if it is one that is known here: a client may write
+// anything there.
+func methodOf(r *http.Request) string {
+	if slices.Contains([]string{"GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PROPFIND", "PROPPATCH", "REPORT", "MKCOL", "MKCALENDAR", "COPY", "MOVE"}, r.Method) {
+		return r.Method
+	}
+
+	return "_OTHER"
 }
 
 // serve checks the login and hands the request on.
@@ -431,7 +472,11 @@ func (f *Front) serve(w http.ResponseWriter, r *http.Request, protocol string) {
 		return
 	}
 
-	u := f.user(w, r, protocol)
+	ctx, span := trace.Start(r.Context(), "login", trace.Internal)
+	u := f.user(w, r.WithContext(ctx), protocol)
+
+	span.End(false)
+
 	if u == nil {
 		return
 	}

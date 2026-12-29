@@ -142,6 +142,15 @@ func TestFetch(t *testing.T) {
 		t.Error(got)
 	}
 
+	// Into one calendar, whose path the address book has as well, and again.
+	for _, want := range []string{"default (calendar) 0 0 2 0", "tasks (tasklist) 0 0 1 0"} {
+		into, _ := f.ids("one", "anna")
+
+		if got := fields(f.run("", args("--only", strings.Fields(want)[0], "--into", into)...)); !strings.Contains(got, want) || strings.Contains(got, "addressbook") {
+			t.Errorf("%q is not in %s", want, got)
+		}
+	}
+
 	if got := f.run("", args("--list")...); strings.Count(got, "somebody else") != 1 {
 		t.Error(got)
 	}

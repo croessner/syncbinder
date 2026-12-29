@@ -20,6 +20,7 @@ import (
 	"github.com/croessner/syncbinder/internal/config"
 	"github.com/croessner/syncbinder/internal/credfile"
 	"github.com/croessner/syncbinder/internal/proxyproto"
+	"github.com/croessner/syncbinder/internal/trace"
 )
 
 const (
@@ -59,6 +60,12 @@ func Listen(ctx context.Context, c config.Listen, h http.Handler, log *slog.Logg
 	}
 
 	if c.Proxy == "" {
+		// Only a proxy in front may say what belongs together.
+		l.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Del(trace.Header)
+			h.ServeHTTP(w, r)
+		})
+
 		return l, nil
 	}
 

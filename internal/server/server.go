@@ -28,6 +28,7 @@ import (
 	"github.com/croessner/syncbinder/internal/metrics"
 	"github.com/croessner/syncbinder/internal/pgpool"
 	"github.com/croessner/syncbinder/internal/store"
+	"github.com/croessner/syncbinder/internal/trace"
 )
 
 const (
@@ -138,6 +139,8 @@ type server struct {
 	log      *slog.Logger
 	service  *groupware.Service
 	registry *metrics.Registry
+	tracer   *trace.Tracer
+	current  func() // sets the gauges
 	fronts   []*front.Front
 	admin    *admin.Admin
 	sent     chan struct{} // news waits for its receivers
@@ -174,6 +177,18 @@ func Check(c *config.Config) error {
 		}
 	}
 
+	if t := c.Telemetry; t.Endpoint != "" {
+		if _, err := credfile.Client(t.TLS, ""); err != nil {
+			return fmt.Errorf("telemetry: %w", err)
+		}
+
+		if t.TokenFile != "" {
+			if _, err := credfile.Secret(t.TokenFile, "telemetry.token_file"); err != nil {
+				return err
+			}
+		}
+	}
+
 	_, err1 := database(&c.Database)
 	_, err2 := admin.Keys(c.Management.Tokens)
 
@@ -182,6 +197,7 @@ func Check(c *config.Config) error {
 
 func (s *server) prepare() error {
 	m := front.NewMetrics(s.registry)
+	m.Tracer, s.current = s.tracer, s.gauges()
 	s.admin = &admin.Admin{Service: s.service, Files: davserver.Files{Service: s.service, ProdID: front.ProdID()}, Log: s.log, Started: time.Now()}
 
 	for i := range s.c.Tenants {
@@ -222,7 +238,14 @@ func run(ctx context.Context, st *store.Store, c *config.Config, log *slog.Logge
 		return err
 	}
 
-	s := &server{c: c, log: log, service: groupware.New(st), registry: metrics.New(0), sent: make(chan struct{}, 1)}
+	registry := metrics.New(0)
+
+	told := observe(&c.Telemetry, log, registry)
+	defer told.close()
+
+	log = told.log
+
+	s := &server{c: c, log: log, service: groupware.New(st), registry: registry, tracer: told.tracer, sent: make(chan struct{}, 1)}
 	defer s.close()
 
 	if err := s.prepare(); err != nil {
@@ -275,6 +298,11 @@ func run(ctx context.Context, st *store.Store, c *config.Config, log *slog.Logge
 		g.Go(func() error { return f.KeepDirectory(ctx) })
 	}
 
+	g.Go(func() error {
+		told.send(ctx, registry, s.current)
+
+		return nil
+	})
 	g.Go(func() error { return s.deliver(ctx) })
 	g.Go(func() error { return s.repeat(ctx, forgetEvery, s.forget) })
 	g.Go(func() error { return s.repeat(ctx, renewEvery, s.renew) })
@@ -316,7 +344,7 @@ func (s *server) listen(ctx context.Context) (all []*httpserve.Listener, err err
 	}
 
 	if m := s.c.Metrics; m.Listen != "" {
-		l, err := httpserve.Listen(ctx, config.Listen{Address: m.Listen}, s.registry.Handler(s.gauges()), s.log)
+		l, err := httpserve.Listen(ctx, config.Listen{Address: m.Listen}, s.registry.Handler(s.current), s.log)
 		if err != nil {
 			return all, fmt.Errorf("metrics: %w", err)
 		}

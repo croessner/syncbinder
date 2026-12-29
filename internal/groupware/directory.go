@@ -230,6 +230,14 @@ func (w *Writer) applyCards(ctx context.Context, drafts []*Draft, done, refused 
 	return nil
 }
 
+// DirectoryAlone does something with the address book of the organization that
+// only one instance may do at a time.
+func (s *Service) DirectoryAlone(ctx context.Context, t *Tenant, f func() error) error {
+	_, err := s.Store.Alone(ctx, t.Name, directorySubject, f)
+
+	return err
+}
+
 // DirectoryDue reports whether this server has to renew the address book of the
 // organization now. Several servers take turns.
 func (s *Service) DirectoryDue(ctx context.Context, t *Tenant, every time.Duration) (bool, error) {

@@ -31,6 +31,29 @@ metrics:
   # Prometheus reads /metrics here. There is no login, so keep it internal.
   listen: 127.0.0.1:9464
 
+# Metrics, traces and the log go to a collector of OpenTelemetry, over OTLP with
+# HTTP. Without an endpoint nothing is sent. A collector that does not answer
+# never holds up a request.
+telemetry:
+  # /v1/metrics, /v1/traces and /v1/logs are appended. Without TLS only for a
+  # collector on this host.
+  endpoint: https://collector.example.com:4318
+  # tls:
+  #   ca_file: /etc/syncbinder/tls/ca.pem
+  # token_file: /etc/syncbinder/secrets/collector
+  # metrics: true # do not read the same ones with Prometheus as well
+  # traces: true
+  # The log has account names in it.
+  # logs: false
+  # The share of the requests that are followed, from 0 to 1. For requests that
+  # come through a Director that follows them itself, its decision counts.
+  # share: 0.01
+  # interval: 30s # between two deliveries of the metrics
+  # service: syncbinder
+  # More about this installation, for example:
+  # resource:
+  #   deployment.environment.name: production
+
 management:
   # The administration, also for syncbinderctl.
   listen: 127.0.0.1:8444

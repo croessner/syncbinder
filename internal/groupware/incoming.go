@@ -204,14 +204,8 @@ func (w *Writer) understand(ctx context.Context, calendar, from string) (*unders
 func (w *Writer) enter(ctx context.Context, edits []itip.Edit, items []*store.Item, home *store.Collection) (*Outcome, error) {
 	drafts := draftsOf(edits, items, home)
 
-	if err := w.Apply(ctx, store.Event, drafts); err != nil {
+	if err := w.all(ctx, drafts); err != nil {
 		return nil, err
-	}
-
-	for _, d := range drafts {
-		if d.Err != nil {
-			return nil, d.Err // all or nothing
-		}
 	}
 
 	if len(items) == 0 {
@@ -219,6 +213,21 @@ func (w *Writer) enter(ctx context.Context, edits []itip.Edit, items []*store.It
 	}
 
 	return &Outcome{Result: Updated}, nil
+}
+
+// all changes events, or none of them.
+func (w *Writer) all(ctx context.Context, drafts []*Draft) error {
+	if err := w.Apply(ctx, store.Event, drafts); err != nil {
+		return err
+	}
+
+	for _, d := range drafts {
+		if d.Err != nil {
+			return d.Err
+		}
+	}
+
+	return nil
 }
 
 // draftsOf turns what a message changes into drafts.

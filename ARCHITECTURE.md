@@ -358,6 +358,7 @@ These are technical choices too, not confirmed one by one.
 
 - **A kind of their own.** A task list holds tasks only and a calendar holds events only. CalDAV programs keep them apart the same way (`supported-calendar-component-set`), and a list that a program creates for both becomes a calendar. Every person gets a first task list.
 - **Over CalDAV only.** The draft for tasks in JMAP is not finished, so JMAP does not show them yet. They are stored as JSCalendar tasks, so nothing has to be converted when it is.
+- **Strictness.** A task with both a length and a due time, with a length and no start, or due before it starts is refused, as RFC 5545 demands. One that is due at its start is accepted, against the letter of the standard, because common programs write that.
 - **Time.** A task without a start can repeat by the time it is due. A task without any time belongs to every period that a program asks for.
 - **Shares** work as for calendars, over the administration and the sharing extension in CalDAV.
 
@@ -371,12 +372,17 @@ These are technical choices too, not confirmed one by one.
 
 - **From Nauthilus as it is.** SyncBinder asks Nauthilus for the names of all accounts and then for each of them. Both calls exist, and the answer for one person carries the attributes that Nauthilus is set up to return. The operator says which one is the name, the mail address or the telephone number. An addition to Nauthilus is not needed.
 - **An address book like others.** It belongs to an account without a person and is shared with everybody of the tenant for reading, so all programs show it over CardDAV and JMAP. It is off unless the operator switches it on, because then everybody can read the list of all people.
-- **Kept up to date** every six hours by one instance. Only what differs is written. A failure, or an answer without any person, changes nothing and is tried again after a few minutes.
+- **Kept up to date** every six hours by one instance. Only what differs is written. A failure, or an answer that knows less than half of the people it lists, changes nothing and is tried again after a few minutes.
 
 **Import**
 
 - **Files** in iCalendar and vCard are read in through the administration, for one calendar or address book at a time. That also covers systems that can only export, such as Exchange.
 - **Other servers.** `syncbinderctl fetch` reads everything of one person from a server with CalDAV or CardDAV, with that person's name and password there, and writes it through the administration. It changes nothing on the other server, can be repeated, and sends no invitations. The password goes only over an encrypted connection and only to the domain that was named.
+
+**Telemetry**
+
+- **OpenTelemetry** over OTLP with HTTP, as in SwitchPost: metrics, traces and, if wanted, a copy of the log. It is off without an address of a collector. What waits is bounded, and what does not fit is dropped and counted, so a collector never holds up a request.
+- **Traces** follow a request through the login, each JMAP method, the questions to PostgreSQL and the calls to Nauthilus and SwitchPost, which learn the trace. They name operations, tenants and results, never people or contents. Only a Director in front may continue a trace of its own; what a client sends is ignored.
 
 ### Later
 

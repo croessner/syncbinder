@@ -18,6 +18,7 @@
 | `internal/credfile` | Files with secrets and certificates, and the change of a certificate while running |
 | `internal/httpserve`, `internal/proxyproto` | Listeners, and the PROXY header of a Director |
 | `internal/metrics` | Metrics for Prometheus |
+| `internal/trace`, `internal/otlp` | Traces, and the delivery of metrics, traces and logs to OpenTelemetry |
 | `internal/admin` | The administration over HTTP, and its reading part for assistants (MCP) |
 
 **Login**
