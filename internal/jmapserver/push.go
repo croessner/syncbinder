@@ -45,6 +45,7 @@ const (
 	pushMostly  = time.Hour // between attempts
 	pushCheck   = time.Hour // that a person may still log in
 	pushWaits   = 24 * time.Hour
+	alertWaits  = time.Hour
 )
 
 // Push is what web push needs.
@@ -201,8 +202,8 @@ func (p *pusher) stir(ctx context.Context) error {
 }
 
 // send returns whether the push service took a message.
-func (p *pusher) send(ctx context.Context, n *store.Subscription, body []byte, life time.Duration) webpush.Result {
-	r := p.Client.Send(ctx, n.URL, webpush.Keys{Public: n.Public, Auth: n.Auth}, body, min(life, time.Until(n.Expires)))
+func (p *pusher) send(ctx context.Context, n *store.Subscription, body []byte, life time.Duration, urgent bool) webpush.Result {
+	r := p.Client.Send(ctx, n.URL, webpush.Keys{Public: n.Public, Auth: n.Auth}, body, min(life, time.Until(n.Expires)), urgent)
 
 	result := "sent"
 
@@ -234,12 +235,12 @@ func (p *pusher) tell(ctx context.Context, n *store.Subscription) error {
 	st := p.srv.service.Store
 
 	if !n.Verified {
-		r := p.send(ctx, n, asDeterministic(map[string]any{"@type": "PushVerification", "pushSubscriptionId": n.ID, "verificationCode": n.Code}), time.Hour)
+		r := p.send(ctx, n, asDeterministic(map[string]any{"@type": "PushVerification", "pushSubscriptionId": n.ID, "verificationCode": n.Code}), time.Hour, false)
 		if !r.Sent { // there must not be a second attempt
 			return p.end(ctx, n)
 		}
 
-		return st.Told(ctx, p.tenant(), n, 0, false)
+		return st.Told(ctx, p.tenant(), n, 0, 0, false)
 	}
 
 	u, err := p.person(ctx, n)
@@ -248,36 +249,65 @@ func (p *pusher) tell(ctx context.Context, n *store.Subscription) error {
 	case errors.Is(err, store.ErrNotFound) || err == nil && u == nil:
 		return p.end(ctx, n)
 	case err != nil:
-		return errors.Join(err, st.Told(ctx, p.tenant(), n, time.Minute, true))
+		return errors.Join(err, st.Told(ctx, p.tenant(), n, 0, time.Minute, true))
 	}
 
 	now, _, err := p.srv.states(ctx, u, typesOf(u))
 	if err != nil {
-		return errors.Join(err, st.Told(ctx, p.tenant(), n, time.Minute, true))
+		return errors.Join(err, st.Told(ctx, p.tenant(), n, 0, time.Minute, true))
 	}
 
-	for _, body := range messages(now.since(n.States).only(n.Types)) {
-		switch r := p.send(ctx, n, body, pushWaits); {
+	told := 0
+
+	for _, m := range p.news(n, now) {
+		switch r := p.send(ctx, n, m.body, m.life, m.alert); {
 		case r.Gone:
 			return p.end(ctx, n)
 		case !r.Sent:
 			n.Failures++
 			rest := min(pushAgain<<min(n.Failures-1, 10), pushMostly)
 
-			return st.Told(ctx, p.tenant(), n, max(rest, min(r.After, pushWaits)), true)
+			return st.Told(ctx, p.tenant(), n, told, max(rest, min(r.After, pushWaits)), true)
 		}
 
 		n.Failures = 0
+
+		if m.alert {
+			told++
+		}
 	}
 
 	rest := pushRest
-	if n.Failures == 0 && len(now.since(n.States)) == 0 {
+	if n.Failures == 0 && told == 0 && len(now.since(n.States)) == 0 {
 		rest = 0
 	}
 
 	n.States = now
 
-	return st.Told(ctx, p.tenant(), n, rest, false)
+	return st.Told(ctx, p.tenant(), n, len(n.Alerts), rest, false)
+}
+
+// message is one that a program gets.
+type message struct {
+	body  []byte
+	life  time.Duration
+	alert bool
+}
+
+// news are the messages for a program: the alerts first, because they are in a
+// hurry.
+func (p *pusher) news(n *store.Subscription, now states) (all []message) {
+	if n.Types == nil || slices.Contains(n.Types, store.CalendarAlert) {
+		for _, a := range n.Alerts {
+			all = append(all, message{[]byte(a), alertWaits, true})
+		}
+	}
+
+	for _, body := range messages(now.since(n.States).only(n.Types)) {
+		all = append(all, message{body, pushWaits, false})
+	}
+
+	return all
 }
 
 // person returns whom a subscription belongs to, nil if they may not log in any

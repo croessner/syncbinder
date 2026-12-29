@@ -271,6 +271,7 @@ func run(ctx context.Context, st *store.Store, c *config.Config, log *slog.Logge
 	for _, f := range s.fronts {
 		g.Go(func() error { return f.JMAP.RunPush(ctx) })
 		g.Go(func() error { return f.SendMails(ctx) })
+		g.Go(func() error { return f.RingAlerts(ctx) })
 	}
 
 	g.Go(func() error { return s.deliver(ctx) })
@@ -376,11 +377,15 @@ func (s *server) hear(ctx context.Context) error {
 	for {
 		err := s.service.Store.Listen(ctx, func() {
 			for _, f := range s.fronts {
-				f.JMAP.ChangedAll()
+				f.Changed(0)
 			}
 		}, func(account int64) {
 			for _, f := range s.fronts {
-				f.JMAP.Changed(account)
+				f.Changed(account)
+			}
+		}, func(account int64, alert string) {
+			for _, f := range s.fronts {
+				f.JMAP.Rung(account, alert)
 			}
 		})
 		if ctx.Err() != nil {

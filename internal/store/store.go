@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -356,9 +357,9 @@ func (c *Change) next(k Kind) int64 {
 }
 
 // Listen calls changed with the ID of each account that any instance changes,
-// until ctx ends. ready is called at every new connection: what happened before
+// and rung with each alert that a person has to hear of, until ctx ends. ready is called at every new connection: what happened before
 // went unnoticed.
-func (s *Store) Listen(ctx context.Context, ready func(), changed func(account int64)) error {
+func (s *Store) Listen(ctx context.Context, ready func(), changed func(account int64), rung func(account int64, alert string)) error {
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return wrap(err)
@@ -386,7 +387,13 @@ func (s *Store) Listen(ctx context.Context, ready func(), changed func(account i
 			return wrap(err)
 		}
 
-		if id, err := strconv.ParseInt(n.Payload, 10, 64); err == nil {
+		account, alert, rings := strings.Cut(n.Payload, " ")
+
+		switch id, err := strconv.ParseInt(account, 10, 64); {
+		case err != nil:
+		case rings:
+			rung(id, alert)
+		default:
 			changed(id)
 		}
 	}

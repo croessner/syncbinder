@@ -28,15 +28,17 @@ type Subscription struct {
 	States   map[string]map[string]string
 	Checked  time.Time
 	Failures int
+	// Alerts are CalendarAlert objects that the program has to hear of.
+	Alerts []string
 }
 
-const subscriptionColumns = `s.id, s.login, s.account, s.calendars, s.contacts, s.device, s.url, s.public, s.auth, s.vapid, s.types, s.code, s.verified, s.expires, s.states, s.checked, s.failures`
+const subscriptionColumns = `s.id, s.login, s.account, s.calendars, s.contacts, s.device, s.url, s.public, s.auth, s.vapid, s.types, s.code, s.verified, s.expires, s.states, s.checked, s.failures, s.alerts`
 
 func scanSubscription(row pgx.CollectableRow) (*Subscription, error) {
 	s := &Subscription{}
 
 	return s, row.Scan(&s.ID, &s.Login, &s.Account, &s.Calendars, &s.Contacts, &s.Device, &s.URL, &s.Public, &s.Auth, &s.VAPID, &s.Types, &s.Code, &s.Verified,
-		&s.Expires, &s.States, &s.Checked, &s.Failures)
+		&s.Expires, &s.States, &s.Checked, &s.Failures, &s.Alerts)
 }
 
 // Subscriptions returns those that a person made with the same login.
@@ -115,14 +117,7 @@ func (s *Store) Stir(ctx context.Context, tenant string, accounts []int64) error
 		return wrap(err)
 	}
 
-	_, err := s.pool.Exec(ctx, `WITH given AS (
-			SELECT grantee FROM shares WHERE tenant = $1 AND account = ANY($2) UNION SELECT grantee FROM delegates WHERE tenant = $1 AND account = ANY($2)
-		), seeing AS (
-			SELECT unnest($2::bigint[]) AS id
-			UNION SELECT a.id FROM accounts a JOIN given g ON g.grantee = '`+PersonPrefix+`' || a.subject WHERE a.tenant = $1
-			UNION SELECT a.id FROM accounts a WHERE a.tenant = $1 AND a.groups && ARRAY(SELECT substr(grantee, 3) FROM given WHERE grantee LIKE '`+GroupPrefix+`%')
-		)
-		UPDATE subscriptions s SET due = now() FROM seeing WHERE s.tenant = $1 AND s.account = seeing.id AND s.verified`, tenant, accounts)
+	_, err := s.pool.Exec(ctx, seeing+`UPDATE subscriptions s SET due = now() FROM seeing WHERE s.tenant = $1 AND s.account = seeing.id AND s.verified`, tenant, accounts)
 
 	return wrap(err)
 }
@@ -137,11 +132,12 @@ func (s *Store) TakeSubscriptions(ctx context.Context, tenant string, lease time
 }
 
 // Told ends the work on a subscription. Nobody is told for the time of the
-// rest; if something is left to tell, again is true.
-func (s *Store) Told(ctx context.Context, tenant string, n *Subscription, rest time.Duration, again bool) error {
+// rest; if something is left to tell, again is true. alerts is how many of the
+// alerts were told.
+func (s *Store) Told(ctx context.Context, tenant string, n *Subscription, alerts int, rest time.Duration, again bool) error {
 	_, err := s.pool.Exec(ctx, `UPDATE subscriptions SET lease = NULL, states = $4, failures = $5, checked = $6, rest = now() + $7::interval,
-		due = CASE WHEN $8 THEN now() ELSE due END WHERE tenant = $1 AND account = $2 AND id = $3`,
-		tenant, n.Account, n.ID, n.States, n.Failures, n.Checked, rest, again)
+		due = CASE WHEN $8 THEN now() ELSE due END, alerts = alerts[$9 + 1:] WHERE tenant = $1 AND account = $2 AND id = $3`,
+		tenant, n.Account, n.ID, n.States, n.Failures, n.Checked, rest, again, alerts)
 
 	return wrap(err)
 }

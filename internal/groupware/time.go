@@ -87,7 +87,7 @@ func (r *Reader) Busy(ctx context.Context, c *store.Collection, from, to time.Ti
 // Renew moves an account to the active version of the time zone rules. The
 // resources of DAV whose zones differ get new ETags.
 func (s *Service) Renew(ctx context.Context, a *store.Account) error {
-	return s.Store.Change(ctx, a.Tenant, a.ID, func(c *store.Change) error {
+	err := s.Store.Change(ctx, a.Tenant, a.ID, func(c *store.Change) error {
 		version, err := c.ActiveZones(ctx)
 		if err != nil || version == c.Zones {
 			return err
@@ -140,6 +140,11 @@ func (s *Service) Renew(ctx context.Context, a *store.Account) error {
 
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	return s.Store.StirClocks(ctx, a.Tenant, []int64{a.ID}) // the alerts may ring at other times
 }
 
 // RenewAll moves some of the accounts that are behind to the active version. It

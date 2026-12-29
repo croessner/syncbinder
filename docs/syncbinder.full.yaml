@@ -192,7 +192,8 @@ tenants:
           ca_file: /etc/syncbinder/tls/ca.pem
         # timeout: 30s
       # The language of the text for people whose mail program knows no
-      # calendar: en or de.
+      # calendar, and of the mails that remind people of their own events: en
+      # or de.
       language: en
       # How many of them one account may cause in 24 hours.
       # messages_per_day: 1000

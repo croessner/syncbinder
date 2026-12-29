@@ -330,6 +330,7 @@ CREATE TABLE subscriptions (
 	states    jsonb NOT NULL,
 	checked   timestamptz NOT NULL DEFAULT now(), -- that the person may still log in
 	failures  integer NOT NULL DEFAULT 0,
+	alerts    text[] NOT NULL DEFAULT '{}', -- that the program has to hear of
 	due       timestamptz,
 	rest      timestamptz NOT NULL DEFAULT now(),
 	lease     timestamptz,
@@ -337,6 +338,25 @@ CREATE TABLE subscriptions (
 	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE);
 CREATE INDEX subscriptions_due ON subscriptions (tenant, due) WHERE due IS NOT NULL;
 CREATE INDEX subscriptions_lease ON subscriptions (tenant, lease) WHERE lease IS NOT NULL;
+
+-- When the next alert of a person is. All alerts before since have rung. next is
+-- the time up to which there was none when somebody looked last, stale that
+-- something changed after that. due is when somebody has to look, and lease
+-- until when an instance is at work. rung counts the alerts since hour.
+CREATE TABLE clocks (
+	tenant  text NOT NULL,
+	account bigint NOT NULL,
+	since   timestamptz NOT NULL DEFAULT now(),
+	next    timestamptz,
+	stale   boolean NOT NULL DEFAULT true,
+	due     timestamptz,
+	lease   timestamptz,
+	rung    integer NOT NULL DEFAULT 0,
+	hour    timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (tenant, account),
+	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE);
+CREATE INDEX clocks_due ON clocks (tenant, due) WHERE due IS NOT NULL;
+CREATE INDEX clocks_lease ON clocks (tenant, lease) WHERE lease IS NOT NULL;
 `}
 
 // migrationLock is the advisory lock that lets one instance change the schema

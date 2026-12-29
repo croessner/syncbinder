@@ -284,8 +284,9 @@ type Result struct {
 	Cause string
 }
 
-// Send sends a message, which the push service keeps for a while.
-func (c *Client) Send(ctx context.Context, to string, k Keys, message []byte, life time.Duration) Result {
+// Send sends a message, which the push service keeps for a while. An urgent one
+// reaches a device that sleeps, too.
+func (c *Client) Send(ctx context.Context, to string, k Keys, message []byte, life time.Duration, urgent bool) Result {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, to, nil)
 	if err != nil || CheckURL(to) != nil {
 		return Result{Gone: true, Cause: "address"}
@@ -294,6 +295,10 @@ func (c *Client) Send(ctx context.Context, to string, k Keys, message []byte, li
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("TTL", strconv.Itoa(int(life/time.Second)))
 	req.Header.Set("Urgency", "normal")
+
+	if urgent {
+		req.Header.Set("Urgency", "high")
+	}
 
 	if len(k.Public) > 0 {
 		if message, err = Encrypt(k, message); err != nil {

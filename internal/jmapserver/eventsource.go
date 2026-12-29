@@ -28,6 +28,8 @@ const (
 	minPing    = 5 * time.Second
 	maxPing    = 5 * time.Minute
 	eventWrite = 10 * time.Second
+	// maxAlerts are those that may wait for a slow client.
+	maxAlerts = 100
 )
 
 // events tells the open event streams (RFC 8620, section 7.3) of changes.
@@ -36,7 +38,7 @@ type events struct {
 
 	mu      sync.Mutex
 	count   int
-	each    map[int64]int                        // open streams by person
+	each    map[int64]map[*listener]struct{}     // open streams by person
 	streams map[int64]map[chan struct{}]struct{} // by account
 }
 
@@ -72,18 +74,36 @@ func (e *events) wakeAll() {
 	}
 }
 
+// ring passes an alert on to the streams of a person.
+func (e *events) ring(account int64, alert string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	for l := range e.each[account] {
+		select {
+		case l.alerts <- alert:
+		default:
+		}
+	}
+}
+
 // join opens a stream of a person. It hears of their own account first.
 func (e *events) join(account int64) (*listener, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if e.count >= e.srv.Streams || e.each[account] >= e.srv.StreamsEach {
+	if e.count >= e.srv.Streams || len(e.each[account]) >= e.srv.StreamsEach {
 		return nil, false
 	}
 
-	l := &listener{events: e, own: account, c: make(chan struct{}, 1)}
+	l := &listener{events: e, own: account, c: make(chan struct{}, 1), alerts: make(chan string, maxAlerts)}
 	e.count++
-	e.each[account]++
+
+	if e.each[account] == nil {
+		e.each[account] = map[*listener]struct{}{}
+	}
+
+	e.each[account][l] = struct{}{}
 	l.set([]int64{account})
 
 	return l, true
@@ -95,6 +115,7 @@ type listener struct {
 	own    int64
 	in     []int64
 	c      chan struct{}
+	alerts chan string
 }
 
 func (l *listener) set(accounts []int64) {
@@ -139,7 +160,7 @@ func (l *listener) leave() {
 	l.set(nil)
 	l.events.count--
 
-	if l.events.each[l.own]--; l.events.each[l.own] == 0 {
+	if delete(l.events.each[l.own], l); len(l.events.each[l.own]) == 0 {
 		delete(l.events.each, l.own)
 	}
 }
@@ -175,15 +196,18 @@ type subscription struct {
 	types   map[string]store.Kind
 	ping    time.Duration
 	closing bool // after the first change
+	alerts  bool
 }
 
 func subscriptionOf(r *http.Request, u *groupware.User) (subscription, bool) {
 	q := r.URL.Query()
 	ping, ok := pingOf(q.Get("ping"))
 	after, types := q.Get("closeafter"), typesOf(u)
+	alerts := u.Calendars
 
 	if q.Get("types") != "*" {
 		wanted := strings.Split(q.Get("types"), ",")
+		alerts = alerts && slices.Contains(wanted, store.CalendarAlert)
 
 		for name := range types {
 			if !slices.Contains(wanted, name) {
@@ -192,7 +216,7 @@ func subscriptionOf(r *http.Request, u *groupware.User) (subscription, bool) {
 		}
 	}
 
-	return subscription{types: types, ping: ping, closing: after == "state"},
+	return subscription{types: types, ping: ping, closing: after == "state", alerts: alerts},
 		ok && q.Get("types") != "" && (after == "" || after == "no" || after == "state")
 }
 
@@ -372,6 +396,12 @@ func (s *stream) follow(ctx context.Context) {
 			return
 		case <-pings:
 			if s.write(fmt.Sprintf("event: ping\ndata: {\"interval\":%d}\n\n", s.ping/time.Second)) != nil {
+				return
+			}
+
+			continue
+		case a := <-s.listener.alerts:
+			if s.subscription.alerts && s.write("event: calendarAlert\ndata: "+a+"\n\n") != nil {
 				return
 			}
 

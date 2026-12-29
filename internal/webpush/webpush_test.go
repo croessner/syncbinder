@@ -89,7 +89,7 @@ func TestSend(t *testing.T) {
 		&tls.Config{RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs})
 	defer c.Close()
 
-	if r := c.Send(t.Context(), srv.URL+"/x", Keys{}, []byte("{}"), time.Hour); !r.Sent {
+	if r := c.Send(t.Context(), srv.URL+"/x", Keys{}, []byte("{}"), time.Hour, true); !r.Sent {
 		t.Fatal(r)
 	}
 
@@ -114,12 +114,12 @@ func TestSend(t *testing.T) {
 	for s, want := range map[int]Result{429: {After: 30 * time.Second, Cause: "429"}, 410: {Gone: true, Cause: "410"}, 302: {Gone: true, Cause: "302"}} {
 		status = s
 
-		if r := c.Send(t.Context(), srv.URL, Keys{}, nil, 0); r != want {
+		if r := c.Send(t.Context(), srv.URL, Keys{}, nil, 0, false); r != want {
 			t.Error(r)
 		}
 	}
 
-	if r := NewClient(nil, nil, nil).Send(t.Context(), srv.URL, Keys{}, nil, 0); !r.Gone || r.Cause != "address" {
+	if r := NewClient(nil, nil, nil).Send(t.Context(), srv.URL, Keys{}, nil, 0, false); !r.Gone || r.Cause != "address" {
 		t.Error("a local address is reached:", r)
 	}
 }

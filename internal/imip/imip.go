@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -76,15 +77,12 @@ func Write(z *caltime.Zones, m Mail) ([]byte, error) {
 
 	parts := multipart.NewWriter(&body)
 
-	w, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {"text/plain; charset=utf-8"}, "Content-Transfer-Encoding": {"quoted-printable"}})
+	w, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {plainText}, "Content-Transfer-Encoding": {"quoted-printable"}})
 	if err != nil {
 		return nil, err
 	}
 
-	q := quotedprintable.NewWriter(w)
-	_, err1 := q.Write([]byte(strings.ReplaceAll(t.body, "\n", "\r\n")))
-
-	if err := errors.Join(err1, q.Close()); err != nil {
+	if err := quote(w, t.body); err != nil {
 		return nil, err
 	}
 
@@ -100,23 +98,50 @@ func Write(z *caltime.Zones, m Mail) ([]byte, error) {
 		return nil, err
 	}
 
-	var out bytes.Buffer
-
-	header := func(name, value string) { fmt.Fprintf(&out, "%s: %s\r\n", name, value) }
-
-	header("Date", m.Date.UTC().Format("Mon, 02 Jan 2006 15:04:05 +0000"))
-	header("From", person(m.From))
-	header("To", person(m.To))
-	header("Message-ID", "<"+m.ID+">")
-	header("Subject", folded(t.subject))
-	header("MIME-Version", "1.0")
-	header("Content-Language", l.name)
-	header("Auto-Submitted", "auto-generated")
-	header("Content-Type", "multipart/alternative;\r\n boundary=\""+parts.Boundary()+`"`)
+	out := head(l, m, t.subject, "multipart/alternative;\r\n boundary=\""+parts.Boundary()+`"`)
 	out.WriteString("\r\n")
 	out.Write(body.Bytes())
 
 	return out.Bytes(), nil
+}
+
+// WriteReminder returns the mail that reminds a person of an event of their own.
+// The message of m has only the event, as it is at this time.
+func WriteReminder(z *caltime.Zones, m Mail) ([]byte, error) {
+	l := languageOf(m.Language)
+	e := m.Message.Events[0]
+
+	out := head(l, m, fmt.Sprintf(l.alert, l.title(e)), plainText)
+	out.WriteString("Content-Transfer-Encoding: quoted-printable\r\n\r\n")
+
+	if err := quote(out, l.body(z, e, l.reminds)); err != nil {
+		return nil, err
+	}
+
+	return out.Bytes(), nil
+}
+
+const plainText = "text/plain; charset=utf-8"
+
+func quote(w io.Writer, text string) error {
+	q := quotedprintable.NewWriter(w)
+	_, err := q.Write([]byte(strings.ReplaceAll(text, "\n", "\r\n")))
+
+	return errors.Join(err, q.Close())
+}
+
+// head writes the header of a mail with its last line, the type of the content.
+func head(l *language, m Mail, subject, kind string) *bytes.Buffer {
+	out := &bytes.Buffer{}
+
+	for _, h := range [][2]string{
+		{"Date", m.Date.UTC().Format("Mon, 02 Jan 2006 15:04:05 +0000")}, {"From", person(m.From)}, {"To", person(m.To)}, {"Message-ID", "<" + m.ID + ">"},
+		{"Subject", folded(subject)}, {"MIME-Version", "1.0"}, {"Content-Language", l.name}, {"Auto-Submitted", "auto-generated"}, {"Content-Type", kind},
+	} {
+		fmt.Fprintf(out, "%s: %s\r\n", h[0], h[1])
+	}
+
+	return out
 }
 
 // encode writes base64 in lines of 76 characters.

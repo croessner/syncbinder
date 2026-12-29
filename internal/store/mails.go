@@ -54,10 +54,14 @@ func scanMail(row pgx.CollectableRow) (*Mail, error) {
 
 // Post stores a mail that is to be sent if the change is kept.
 func (c *Change) Post(ctx context.Context, m *Mail) error {
-	_, err := c.q.Exec(ctx, `INSERT INTO mails (tenant, id, account, sender, origin, recipient, uid, method, calendar, content) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		c.Tenant, m.ID, c.ID, m.Sender, m.Origin, m.Recipient, m.UID, m.Method, m.Calendar, m.Content)
+	return wrap(post(ctx, c.q, c.Tenant, c.ID, m))
+}
 
-	return wrap(err)
+func post(ctx context.Context, q querier, tenant string, account int64, m *Mail) error {
+	_, err := q.Exec(ctx, `INSERT INTO mails (tenant, id, account, sender, origin, recipient, uid, method, calendar, content) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		tenant, m.ID, account, m.Sender, m.Origin, m.Recipient, m.UID, m.Method, bytesOf(m.Calendar), m.Content)
+
+	return err
 }
 
 // Posted counts the mails that the account wrote in the last time.

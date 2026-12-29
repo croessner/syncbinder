@@ -77,7 +77,7 @@ type userHandler func(http.ResponseWriter, *http.Request, *groupware.User)
 // New returns the server.
 func New(service *groupware.Service, o Options) *Server {
 	s := &Server{Options: o, service: service, log: o.Log, mail: o.Mail, uploads: gate.New(1024, maxUploads, uploadWait)}
-	s.events = &events{srv: s, each: map[int64]int{}, streams: map[int64]map[chan struct{}]struct{}{}}
+	s.events = &events{srv: s, each: map[int64]map[*listener]struct{}{}, streams: map[int64]map[chan struct{}]struct{}{}}
 
 	if o.Push != nil {
 		s.push = newPusher(s, o.Push)
@@ -102,6 +102,15 @@ func (s *Server) Changed(account int64) {
 func (s *Server) ChangedAll() {
 	s.events.wakeAll()
 	s.push.changed(0)
+}
+
+// Rung tells the programs of a person of an alert.
+func (s *Server) Rung(account int64, alert string) {
+	s.events.ring(account, alert)
+
+	if s.push != nil {
+		s.push.look()
+	}
 }
 
 // OpenStreams is the number of open event streams.

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/croessner/syncbinder/internal/alarm"
 	"github.com/croessner/syncbinder/internal/buildinfo"
 	"github.com/croessner/syncbinder/internal/config"
 	"github.com/croessner/syncbinder/internal/credfile"
@@ -47,8 +48,8 @@ const (
 
 // Metrics are the counters of all tenants.
 type Metrics struct {
-	requests, logins, methods, pushes, mails *metrics.Counter
-	seconds                                  *metrics.Histogram
+	requests, logins, methods, pushes, mails, alerts *metrics.Counter
+	seconds                                          *metrics.Histogram
 }
 
 // NewMetrics registers the counters.
@@ -59,6 +60,7 @@ func NewMetrics(r *metrics.Registry) *Metrics {
 		methods:  r.Counter("syncbinder_jmap_methods_total", "Method calls of JMAP.", "tenant", "method", "result"),
 		pushes:   r.Counter("syncbinder_push_messages_total", "Messages to programs that do not run.", "tenant", "result"),
 		mails:    r.Counter("syncbinder_mails_total", "Attempts to hand mails about events to SwitchPost.", "tenant", "result"),
+		alerts:   r.Counter("syncbinder_alerts_total", "Alerts of events that were due.", "tenant", "result"),
 		seconds: r.Histogram("syncbinder_request_seconds", "Time to answer a request, without event streams.",
 			[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}, "tenant", "protocol"),
 	}
@@ -83,6 +85,7 @@ type Front struct {
 	mail     *jmapserver.MailStore
 	pushes   *webpush.Client
 	office   *post.Office
+	clock    *alarm.Clock
 	mailer   *submission.Client
 	dav      map[string]*davserver.Server
 	// asking bounds those whose login is not checked yet, and places the
@@ -154,6 +157,10 @@ func New(s *groupware.Service, t *groupware.Tenant, c *config.Tenant, m *Metrics
 		f.Close()
 
 		return nil, err
+	}
+
+	f.clock = &alarm.Clock{
+		Service: s, Tenant: t, Still: k.Still, Count: func(result string) { m.alerts.Inc(c.Name, result) }, Log: log,
 	}
 
 	f.JMAP = jmapserver.New(s, jmapserver.Options{
@@ -236,6 +243,20 @@ func (f *Front) Mailed() {
 	if f.office != nil {
 		f.office.Look()
 	}
+}
+
+// RingAlerts rings the alerts of events until ctx ends.
+func (f *Front) RingAlerts(ctx context.Context) error { return f.clock.Run(ctx) }
+
+// Changed says that an account changed, or anything if it is 0.
+func (f *Front) Changed(account int64) {
+	if account == 0 {
+		f.JMAP.ChangedAll()
+	} else {
+		f.JMAP.Changed(account)
+	}
+
+	f.clock.Changed(account)
 }
 
 // End ends the event streams, which would go on for ever.

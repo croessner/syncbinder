@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -534,6 +535,32 @@ func TestFiles(t *testing.T) {
 	f.call("CalendarEvent/set", fmt.Sprintf(link, "M1")).want(`type = "serverUnavailable"`)
 }
 
+// ring lets an alert of the user ring.
+func (f *fixture) ring(id string) {
+	f.Helper()
+
+	st := f.s.Store
+	if err := st.StirClocks(f.Context(), f.u.Tenant.Name, []int64{f.u.Account}); err != nil {
+		f.Fatal(err)
+	}
+
+	f.sql("UPDATE clocks SET due = now()")
+
+	all, err := st.TakeClocks(f.Context(), f.u.Tenant.Name, time.Minute, 1)
+	if err != nil || len(all) != 1 {
+		f.Fatal(all, err)
+	}
+
+	r := store.Ring{Shown: []string{`{"alertId":"` + id + `"}`}, Next: time.Now().Add(time.Hour)}
+	if err := st.PutClock(f.Context(), f.u.Tenant.Name, all[0], r); err != nil {
+		f.Fatal(err)
+	}
+
+	if err := st.PutClock(f.Context(), f.u.Tenant.Name, all[0], r); !errors.Is(err, store.ErrNotFound) {
+		f.Error("rings twice:", err)
+	}
+}
+
 func TestEventSource(t *testing.T) {
 	f := newFixture(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.srv.Serve(w, r, f.u) }))
@@ -546,12 +573,12 @@ func TestEventSource(t *testing.T) {
 	ready := make(chan struct{}, 1)
 
 	go func() {
-		_ = f.s.Store.Listen(ctx, func() { ready <- struct{}{} }, f.srv.Changed)
+		_ = f.s.Store.Listen(ctx, func() { ready <- struct{}{} }, f.srv.Changed, f.srv.Rung)
 	}()
 
 	<-ready
 
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/jmap/eventsource?types=Calendar,ContactCard,Email&closeafter=state&ping=0", nil)
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/jmap/eventsource?types=Calendar,ContactCard,Email,CalendarAlert&closeafter=state&ping=0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,6 +595,15 @@ func TestEventSource(t *testing.T) {
 
 	if f.srv.OpenStreams() != 1 {
 		t.Error("not counted")
+	}
+
+	f.ring("one")
+
+	for want := "event: calendarAlert"; lines.Scan() && lines.Text() != want; {
+	}
+
+	if lines.Scan(); lines.Text() != `data: {"alertId":"one"}` {
+		t.Error(lines.Text())
 	}
 
 	f.call("Calendar/set", `{"create":{"a":{"name":"Work"}}}`).keep("s = newState")

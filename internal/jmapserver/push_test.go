@@ -238,6 +238,34 @@ func TestPush(t *testing.T) {
 	rest()
 	p.next(t)
 
+	// An alert comes once, and only to those who want it.
+	f.ring("unwanted")
+	f.srv.Rung(f.u.Account, "")
+	p.nothing(t)
+	f.call("PushSubscription/set", `{"update":{"$s":{"types":["CalendarAlert"]}}}`).want("notUpdated = {}")
+	p.nothing(t)
+	p.status.Store(503)
+	f.ring("wanted")
+	f.srv.Rung(f.u.Account, "")
+
+	if o := p.next(t); o["alertId"] != "wanted" {
+		t.Error(o)
+	}
+
+	p.status.Store(201)
+	time.Sleep(200 * time.Millisecond)
+	rest()
+
+	if o := p.next(t); o["alertId"] != "wanted" {
+		t.Error(o)
+	}
+
+	time.Sleep(200 * time.Millisecond)
+	rest()
+	p.nothing(t)
+	f.call("PushSubscription/set", `{"update":{"$s":{"types":null}}}`).want("notUpdated = {}")
+	time.Sleep(200 * time.Millisecond)
+
 	// Who may not log in any more hears nothing.
 	p.banned.Store(true)
 	f.sql("UPDATE subscriptions SET rest = now(), checked = now() - interval '2 hours'")
