@@ -35,6 +35,7 @@ install_hook() {
 		return
 	fi
 
+	# shellcheck disable=SC2016 # the hook expands it, not this script
 	{
 		printf '#!/usr/bin/env bash\n%s\nset -euo pipefail\ncd "$(git rev-parse --show-toplevel)"\n' "$marker"
 		cat
