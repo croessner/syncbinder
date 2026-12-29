@@ -31,7 +31,11 @@ func scanPrincipal(row pgx.CollectableRow) (p Principal, err error) {
 func (s *Store) PutPrincipals(ctx context.Context, tenant string, all ...Principal) error {
 	b := &pgx.Batch{}
 
-	for _, p := range all {
+	// Always in the same order, or two logins at once could wait for each other.
+	sorted := slices.Clone(all)
+	slices.SortFunc(sorted, func(a, b Principal) int { return strings.Compare(a.ID, b.ID) })
+
+	for _, p := range sorted {
 		// A name belongs to one person. Whoever had it before is known by their subject until they come again.
 		if strings.HasPrefix(p.ID, PersonPrefix) {
 			b.Queue(`UPDATE principals SET name = substr(id, 3) WHERE tenant = $1 AND lower(name) = lower($2) AND id <> $3 AND starts_with(id, $4)`,
@@ -103,24 +107,36 @@ func (s *Store) Grants(ctx context.Context, tenant, person string, grantees []st
 		GROUP BY g.account, g.collection, c.kind, c.created ORDER BY g.account, c.created`, tenant, person, grantees)
 }
 
-// Rights returns what the grantees may do together in the collections of the
-// account, and whether one of them acts for its owner in everything.
-func (v *View) Rights(ctx context.Context, grantees []string) (rights map[string]int32, delegate bool, err error) {
-	rights = map[string]int32{}
+// Right is what somebody may do in a collection, and since when.
+type Right struct {
+	Rights int32
+	Began  int64
+}
 
-	if err := v.q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM delegates WHERE tenant = $1 AND account = $2 AND grantee = ANY($3))`, v.Tenant, v.ID, grantees).Scan(&delegate); err != nil {
-		return nil, false, wrap(err)
+// Rights returns what the grantees may do together in the collections of the
+// account, and since when one of them acts for its owner in everything, -1 if
+// none does. A right counts from the first grant on that has one of reading.
+func (v *View) Rights(ctx context.Context, grantees []string, reading int32) (rights map[string]Right, delegate int64, err error) {
+	rights = map[string]Right{}
+
+	if err := v.q.QueryRow(ctx, `SELECT coalesce(min(began), -1) FROM delegates WHERE tenant = $1 AND account = $2 AND grantee = ANY($3)`,
+		v.Tenant, v.ID, grantees).Scan(&delegate); err != nil {
+		return nil, -1, wrap(err)
 	}
 
 	type right struct {
+		Right
+
 		collection string
-		rights     int32
 	}
 
-	found, err := all(ctx, v.q, func(row pgx.CollectableRow) (r right, err error) { return r, row.Scan(&r.collection, &r.rights) },
-		`SELECT collection, bit_or(rights) FROM shares WHERE tenant = $1 AND account = $2 AND grantee = ANY($3) GROUP BY collection`, v.Tenant, v.ID, grantees)
+	found, err := all(ctx, v.q, func(row pgx.CollectableRow) (r right, err error) {
+		return r, row.Scan(&r.collection, &r.Rights, &r.Began)
+	},
+		`SELECT collection, bit_or(rights), coalesce(min(began) FILTER (WHERE rights & $4 <> 0), max(began)) FROM shares
+			WHERE tenant = $1 AND account = $2 AND grantee = ANY($3) GROUP BY collection`, v.Tenant, v.ID, grantees, reading)
 	for _, r := range found {
-		rights[r.collection] = r.rights
+		rights[r.collection] = r.Right
 	}
 
 	return rights, delegate, err
@@ -145,13 +161,15 @@ func (v *View) Shares(ctx context.Context) ([]*Share, error) {
 }
 
 // PutShare sets the rights of a principal in a collection; without any the
-// share goes away. The collection changes by it.
-func (c *Change) PutShare(ctx context.Context, n *Collection, grantee string, rights int32) (err error) {
+// share goes away. The collection changes by it. A share begins anew unless it
+// had one of the rights reading already.
+func (c *Change) PutShare(ctx context.Context, n *Collection, grantee string, rights, reading int32) (err error) {
 	if rights == 0 {
 		_, err = c.q.Exec(ctx, `DELETE FROM shares WHERE tenant = $1 AND account = $2 AND collection = $3 AND grantee = $4`, c.Tenant, c.ID, n.ID, grantee)
 	} else {
-		_, err = c.q.Exec(ctx, `INSERT INTO shares (tenant, account, collection, grantee, rights) VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (tenant, account, collection, grantee) DO UPDATE SET rights = excluded.rights`, c.Tenant, c.ID, n.ID, grantee, rights)
+		_, err = c.q.Exec(ctx, `INSERT INTO shares (tenant, account, collection, grantee, rights, began) VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (tenant, account, collection, grantee) DO UPDATE SET rights = excluded.rights,
+				began = CASE WHEN shares.rights & $7 <> 0 THEN shares.began ELSE excluded.began END`, c.Tenant, c.ID, n.ID, grantee, rights, c.Seq, reading)
 	}
 
 	if err != nil {
@@ -181,7 +199,7 @@ func (c *Change) SetDelegates(ctx context.Context, grantees []string) error {
 		return wrap(err)
 	}
 
-	_, err := c.q.Exec(ctx, `INSERT INTO delegates (tenant, account, grantee) SELECT $1, $2, unnest($3::text[]) ON CONFLICT DO NOTHING`, c.Tenant, c.ID, grantees)
+	_, err := c.q.Exec(ctx, `INSERT INTO delegates (tenant, account, grantee, began) SELECT $1, $2, unnest($3::text[]), $4 ON CONFLICT DO NOTHING`, c.Tenant, c.ID, grantees, c.Seq)
 	if err == nil {
 		c.Seq++ // so that the others hear of it
 	}
@@ -234,8 +252,8 @@ func (v *View) ItemSettings(ctx context.Context, person string, ids []string) (m
 
 // SetItem stores what a person set for an item of somebody else.
 func (c *Change) SetItem(ctx context.Context, id, person string, data Object) error {
-	_, err := c.q.Exec(ctx, `INSERT INTO object_settings (tenant, account, object, person, data) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (tenant, account, object, person) DO UPDATE SET data = excluded.data`, c.Tenant, c.ID, id, person, data)
+	_, err := c.q.Exec(ctx, `INSERT INTO object_settings (tenant, account, object, person, data, size) VALUES ($1, $2, $3, $4, $5, length($5::jsonb::text))
+		ON CONFLICT (tenant, account, object, person) DO UPDATE SET data = excluded.data, size = excluded.size`, c.Tenant, c.ID, id, person, data)
 
 	return wrap(err)
 }
@@ -263,8 +281,9 @@ func scanNotice(row pgx.CollectableRow) (*Notice, error) {
 }
 
 // seenNotice limits a query for news to what a person sees. The arguments from
-// the fourth on are the collections and the person.
-const seenNotice = ` AND ($4::text[] IS NULL OR collections && $4) AND by <> '` + PersonPrefix + `' || $5`
+// the fourth on are the collections, the person and since when they see each of
+// the collections.
+const seenNotice = ` AND ($4::text[] IS NULL OR EXISTS (SELECT 1 FROM unnest($4::text[], $6::bigint[]) s (id, began) WHERE s.id = ANY(collections) AND created > s.began)) AND by <> '` + PersonPrefix + `' || $5`
 
 const dismissed = `(SELECT changed FROM dismissals d WHERE d.tenant = n.tenant AND d.account = n.account AND d.notice = n.id AND d.person = $5)`
 
@@ -272,7 +291,7 @@ const dismissed = `(SELECT changed FROM dismissals d WHERE d.tenant = n.tenant A
 // first.
 func (v *View) Notices(ctx context.Context, k Kind, person string) ([]*Notice, error) {
 	return all(ctx, v.q, scanNotice, `SELECT `+noticeColumns+` FROM notices n WHERE tenant = $1 AND account = $2 AND kind = $3 AND expired = 0`+seenNotice+`
-		AND NOT EXISTS `+dismissed+` ORDER BY created`, v.Tenant, v.ID, k, v.only, person)
+		AND NOT EXISTS `+dismissed+` ORDER BY created`, v.Tenant, v.ID, k, v.only, person, v.began)
 }
 
 // NoticesSince returns the news after a number.
@@ -280,10 +299,10 @@ func (v *View) NoticesSince(ctx context.Context, k Kind, person string, since in
 	return v.since(k, since, limit, func(most *int) ([]changed, error) {
 		return all(ctx, v.q, scanChanged, `SELECT id, op, at FROM (
 				SELECT id, 1 AS op, created AS at, coalesce(`+dismissed+`, nullif(expired, 0)) AS ended FROM notices n
-					WHERE tenant = $1 AND account = $2 AND kind = $3 AND created > $6`+seenNotice+`
+					WHERE tenant = $1 AND account = $2 AND kind = $3 AND created > $7`+seenNotice+`
 				UNION ALL SELECT id, 3, ended, NULL FROM (SELECT id, coalesce(`+dismissed+`, nullif(expired, 0)) AS ended FROM notices n
-					WHERE tenant = $1 AND account = $2 AND kind = $3 AND created <= $6`+seenNotice+`) o WHERE ended > $6) a
-			WHERE op = 3 OR ended IS NULL ORDER BY at LIMIT $7`, v.Tenant, v.ID, k, v.only, person, since, most)
+					WHERE tenant = $1 AND account = $2 AND kind = $3 AND created <= $7`+seenNotice+`) o WHERE ended > $7) a
+			WHERE op = 3 OR ended IS NULL ORDER BY at LIMIT $8`, v.Tenant, v.ID, k, v.only, person, v.began, since, most)
 	})
 }
 
@@ -414,7 +433,7 @@ func (c *Change) forsake(ctx context.Context, grantee string) error {
 
 		for _, n := range all {
 			if slices.ContainsFunc(shares, func(s *Share) bool { return s.Collection == n.ID && s.ID == grantee }) {
-				if err := c.PutShare(ctx, n, grantee, 0); err != nil {
+				if err := c.PutShare(ctx, n, grantee, 0, 0); err != nil {
 					return err
 				}
 			}

@@ -455,7 +455,8 @@ func (f calendars) freeBusy(ctx context.Context, q *request) error {
 		busy.Add("DTSTART", stamp(p.from))
 		busy.Add("DTEND", stamp(p.to))
 
-		if jsobj.Text(s.c.Data, "includeInAvailability") == "none" {
+		// What others set for themselves says nothing about the owner's time.
+		if r.IsOwner() && jsobj.Text(s.c.Data, "includeInAvailability") == "none" {
 			return nil
 		}
 

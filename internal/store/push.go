@@ -78,10 +78,11 @@ func bytesOf(b []byte) []byte {
 }
 
 // ChangeSubscription stores that it is verified and, if they changed, the types
-// and the end. What did not change may have been changed by somebody else.
+// and the end. What did not change may have been changed by somebody else. Nobody
+// is told anything before it is verified.
 func (s *Store) ChangeSubscription(ctx context.Context, tenant string, n *Subscription, types, expires bool) error {
 	t, err := s.pool.Exec(ctx, `UPDATE subscriptions SET types = CASE WHEN $7 THEN $4 ELSE types END, expires = CASE WHEN $8 THEN $5 ELSE expires END,
-		verified = verified OR $6, due = now() WHERE tenant = $1 AND account = $2 AND id = $3`,
+		verified = verified OR $6, due = CASE WHEN verified OR $6 THEN now() ELSE due END WHERE tenant = $1 AND account = $2 AND id = $3`,
 		tenant, n.Account, n.ID, n.Types, n.Expires, n.Verified, types, expires)
 	if err == nil && t.RowsAffected() == 0 {
 		return ErrNotFound

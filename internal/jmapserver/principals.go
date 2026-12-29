@@ -128,7 +128,7 @@ func (t *turn) limited(err error) *methodError {
 
 // principals returns those with these IDs.
 func (t *turn) principals(ctx context.Context, ids []string) ([]store.Principal, error) {
-	found, err := t.srv.service.Identify(ctx, t.login, ids)
+	found, err := t.srv.service.Identify(ctx, t.login, ids, false)
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +432,7 @@ func orAll(properties *[]string) []string {
 
 // busyAccount finds the account whose owner is a principal.
 func (t *turn) busyAccount(ctx context.Context, id string) (*groupware.User, *methodError) {
-	who, err := t.srv.service.Identify(ctx, t.login, []string{id})
+	who, err := t.srv.service.Identify(ctx, t.login, []string{id}, false)
 	if err != nil {
 		return nil, t.limited(err)
 	}

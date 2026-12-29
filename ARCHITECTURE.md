@@ -293,7 +293,7 @@ These are technical choices too, not confirmed one by one.
 **Shares**
 
 - **Rights.** A calendar and an address book can be shared with a person or a group of Nauthilus, with the rights that JMAP names. Who has `mayShare` can share further, but nobody can give a right that they lack themselves, unless the other one already had it. The owner never stands in the list. SyncBinder accepts only a person that Nauthilus knows, and only a group that one of its users belongs to.
-- **What others see.** Of a private event only when it takes place, of a secret one nothing, in searches, changes and notices too. Name, color, order, alerts and personal notes of a shared calendar belong to each person who sees it.
+- **What others see.** Of a private event only when it takes place, of a secret one nothing, in searches, changes and notices too. What was there and changed before somebody could read in a calendar stays unknown to them. Name, color, order, alerts and personal notes of a shared calendar belong to each person who sees it.
 - **Subscribed at once.** A new share is visible without further steps, where the draft recommends to leave that to the person. Most CalDAV programs have no way to switch it on. Who deletes a shared calendar in such a program hides it, and only a JMAP program brings it back.
 - **Notices.** The notice of a share for a group describes the right that the group got. An event that moves between two calendars makes no notices of its removal and its creation for those who see both.
 - **Delegates** have all rights to all calendars and address books of a person, except seeing details of private events and anything of secret ones. Only the administration appoints them.

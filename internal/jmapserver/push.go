@@ -12,6 +12,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"maps"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -144,9 +145,16 @@ func (s *Server) RunPush(ctx context.Context) error {
 				slots <- struct{}{}
 
 				work.Go(func() {
+					defer func() {
+						if v := recover(); v != nil {
+							s.log.Error("push failed", "subscription", n.ID, "panic", v, "stack", string(debug.Stack()))
+						}
+
+						<-slots
+						p.look()
+					}()
+
 					p.noted(ctx, p.tell(ctx, n))
-					<-slots
-					p.look()
 				})
 			}
 		}

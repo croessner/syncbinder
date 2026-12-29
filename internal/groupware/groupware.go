@@ -245,6 +245,7 @@ type Reader struct {
 
 	whole    *store.View       // as the owner sees it
 	rights   map[string]Rights // by collection, nil for the owner
+	began    map[string]int64  // since when they have the right to read, by the number of a change
 	delegate bool
 	settings map[string]Object // of the user, by collection
 }

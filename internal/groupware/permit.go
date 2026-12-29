@@ -70,7 +70,9 @@ func (b *batch) permit(d *Draft) error {
 	n := &store.Item{UID: whole.UID, Occurrence: whole.Occurrence, Starts: whole.Starts, Ends: whole.Ends, Data: whole.Data}
 
 	if d.New != nil {
-		in = slices.Clone(d.New.In)
+		if in = slices.Clone(d.New.In); len(in) == 0 {
+			return errNowhere(b.kind)
+		}
 
 		if err := b.compose(d, old, n); err != nil {
 			return err

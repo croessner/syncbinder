@@ -191,13 +191,15 @@ CREATE TABLE principals (
 	PRIMARY KEY (tenant, id));
 CREATE INDEX principals_name ON principals (tenant, lower(name));
 
--- Who may do what in a collection of somebody else.
+-- Who may do what in a collection of somebody else. began is the number of the
+-- last change before they could read in it: what was earlier is not for them.
 CREATE TABLE shares (
 	tenant     text NOT NULL,
 	account    bigint NOT NULL,
 	collection text NOT NULL,
 	grantee    text NOT NULL,
 	rights     integer NOT NULL,
+	began      bigint NOT NULL,
 	PRIMARY KEY (tenant, account, collection, grantee),
 	FOREIGN KEY (tenant, grantee) REFERENCES principals,
 	FOREIGN KEY (tenant, account, collection) REFERENCES collections ON DELETE CASCADE);
@@ -208,6 +210,7 @@ CREATE TABLE delegates (
 	tenant  text NOT NULL,
 	account bigint NOT NULL,
 	grantee text NOT NULL,
+	began   bigint NOT NULL, -- likewise
 	PRIMARY KEY (tenant, account, grantee),
 	FOREIGN KEY (tenant, grantee) REFERENCES principals,
 	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE);
@@ -228,6 +231,7 @@ CREATE TABLE object_settings (
 	object  text NOT NULL,
 	person  text NOT NULL,
 	data    jsonb NOT NULL,
+	size    integer NOT NULL,
 	PRIMARY KEY (tenant, account, object, person),
 	FOREIGN KEY (tenant, account, object) REFERENCES objects ON DELETE CASCADE);
 

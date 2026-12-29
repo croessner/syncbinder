@@ -244,6 +244,15 @@ func TestPrincipalsByName(t *testing.T) {
 	eva.call("Calendar/get", `{"accountId":"max-1","ids":null}`).want("list/0/shareWith = null")
 	f.as("tom").call("Calendar/get", `{"accountId":"max-1","ids":null}`).want(`type = "accountNotFound"`)
 
+	// The name of somebody known goes to another person, who was never here.
+	f.call("Principal/query", `{"filter":{"email":"new@example.org"}}`).want(`ids = ["new@example.org"]`)
+
+	names["new@example.org"] = "new2"
+
+	f.call("Calendar/set", `{"update":{"$c":{"shareWith/new@example.org":{`+reading+`}}}}`).want("notUpdated = {}")
+	f.as("new2").call("Calendar/get", `{"accountId":"max-1","ids":null}`).want(`list/0/id = "$c"`)
+	f.call("Calendar/set", `{"update":{"$c":{"shareWith/new@example.org":null}}}`).want("notUpdated = {}")
+
 	f.deliver()
 	eva.call("ShareNotification/get", `{"accountId":"eva","ids":null}`).want(`list/0/changedBy/principalId = "max@example.org"`)
 	eva.call("Principal/getAvailability", `{"accountId":"eva","id":"max@example.org","utcStart":"2026-02-01T00:00:00Z","utcEnd":"2026-02-02T00:00:00Z"}`).want("list = []")
@@ -269,6 +278,20 @@ func TestCopy(t *testing.T) {
 
 	eva.call("CalendarEvent/copy", from+`"create":{"k":{"id":"$e","calendarIds":{"$own":true}}},"onSuccessDestroyOriginal":true}`).
 		want(`method = "CalendarEvent/set"`, `accountId = "max-1"`, `destroyed = ["$e"]`)
+	// No way to files that she cannot fetch.
+	f.call("Calendar/get", `{"ids":null}`).keep("home = list/0/id")
+	f.call("CalendarEvent/set", `{"create":{"s":{"calendarIds":{"$home":true},"title":"S","start":"2026-02-01T10:00:00","links":{"1":{"@type":"Link","href":"data:text/plain,secret"}}},
+		"v":{"calendarIds":{"$c":true},"title":"V","start":"2026-02-01T10:00:00"}}}`).want("notCreated = {}").keep("s = created/s/id", "v = created/v/id")
+	f.call("CalendarEvent/get", `{"ids":["$s"]}`).keep("b = list/0/links/1/blobId")
+	eva.call("CalendarEvent/copy", from+`"create":{"k":{"id":"$v","calendarIds":{"$own":true},"links":{"1":{"@type":"Link","blobId":"$b"}}}}}`).
+		want("created = {}", "notCreated/k/type = ?")
+
+	// What she sets for herself has to be right as well, and an event has to stay somewhere.
+	eva.call("CalendarEvent/set", `{"accountId":"max-1","update":{"$v":{"alerts":7}}}`).want(`notUpdated/$v/type = "invalidProperties"`)
+	eva.call("CalendarEvent/set", `{"accountId":"max-1","update":{"$v":{"color":"red"}}}`).want("notUpdated = {}")
+	eva.call("CalendarEvent/set", `{"accountId":"max-1","update":{"$v":{"color":"`+strings.Repeat("x", 2<<20)+`"}}}`).want(`notUpdated/$v/type = "tooLarge"`)
+	eva.call("CalendarEvent/set", `{"accountId":"max-1","update":{"$v":{"calendarIds":{}}}}`).want(`notUpdated/$v/properties = ["calendarIds"]`)
+
 	eva.call("CalendarEvent/copy", `{"accountId":"eva","fromAccountId":"tom","create":{}}`).want(`type = "fromAccountNotFound"`)
 	eva.call("ContactCard/copy", from+`"create":{}}`).want(`type = "fromAccountNotSupportedByMethod"`)
 	eva.call("Blob/copy", from+`"blobIds":["nothing"]}`).want(`notCopied/nothing/type = "notFound"`)

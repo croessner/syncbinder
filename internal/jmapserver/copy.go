@@ -205,6 +205,12 @@ func (c *copying) take(ctx context.Context, r *groupware.Reader, name string, i 
 			return err
 		}
 
+		if ok, err := r.MayFetch(ctx, f); err != nil {
+			return err
+		} else if !ok {
+			continue // likewise
+		}
+
 		if c.left -= len(f.Data); c.left < 0 {
 			return &methodError{Type: errRequestTooLarge, Description: "the files are too large together"}
 		}

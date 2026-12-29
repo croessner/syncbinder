@@ -76,7 +76,7 @@ func (w *Writer) Share(ctx context.Context, c *store.Collection, want map[string
 	}
 
 	for _, who := range jsobj.SortedKeys(changed) {
-		if err := errors.Join(w.c.PutShare(ctx, c, who, int32(changed[who])), w.tell(ctx, c, name, who, have[who], changed[who])); err != nil {
+		if err := errors.Join(w.c.PutShare(ctx, c, who, int32(changed[who]), int32(MayReadItems)), w.tell(ctx, c, name, who, have[who], changed[who])); err != nil {
 			return err
 		}
 	}

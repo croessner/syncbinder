@@ -230,7 +230,7 @@ func (v *View) Since(ctx context.Context, k Kind, since int64, limit int) (*Chan
 
 // since sorts what find returns. most is one more than the limit, nil for none.
 func (v *View) since(k Kind, since int64, limit int, find func(most *int) ([]changed, error)) (*Changes, error) {
-	if since < v.Floor || since > v.Seq {
+	if since < v.from() || since > v.Seq {
 		return nil, ErrTooOld
 	}
 
@@ -355,14 +355,14 @@ func (v *View) EntriesWith(ctx context.Context, k Kind, uid string) ([]*Entry, e
 
 // SyncState is the number that follows the changes in a collection. The numbers
 // before the floor are of no use to anybody.
-func (v *View) SyncState(c *Collection) int64 { return max(c.State(), v.Floor) }
+func (v *View) SyncState(c *Collection) int64 { return max(c.State(), v.from()) }
 
 // EntriesSince returns the resources of a collection that changed or went away
 // after a number, at most limit of them, and the number up to which they go.
 // known is the state of the collection when the client began, 0 at its first
 // request: only what went away after it matters to the client.
 func (v *View) EntriesSince(ctx context.Context, c *Collection, since, known int64, limit int) (found []*Entry, to int64, more bool, err error) {
-	if known != 0 && known < v.Floor || known == 0 && since != 0 || since > v.Seq || known > v.Seq {
+	if known != 0 && known < v.from() || known == 0 && since != 0 || since > v.Seq || known > v.Seq {
 		return nil, 0, false, ErrTooOld
 	}
 
@@ -552,7 +552,7 @@ func (c *Change) DeleteEntry(ctx context.Context, k Kind, e *Entry) error {
 		return wrap(err)
 	}
 
-	if err := c.bury(ctx, k, e.Collection, e.Name, 0, e.Changed, e.secret > 0); err != nil {
+	if err := c.bury(ctx, k, e.Collection, e.Name, 0, e.Changed, e.secret == 1); err != nil {
 		return err
 	}
 

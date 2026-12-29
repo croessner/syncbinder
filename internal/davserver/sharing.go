@@ -291,6 +291,9 @@ type wish struct {
 	on, all bool   // whether to read, and to write
 }
 
+// maxWishes bounds the names that Nauthilus is asked for at once.
+const maxWishes = 100
+
 func (q *request) wishes() (all []*wish, _ error) {
 	for _, c := range q.body.Children {
 		set := c.Is(davxml.Server, "set")
@@ -298,7 +301,7 @@ func (q *request) wishes() (all []*wish, _ error) {
 			continue
 		}
 
-		if len(all) == groupware.MaxShares {
+		if len(all) == maxWishes {
 			return nil, refuse(http.StatusForbidden, "the request names too many")
 		}
 

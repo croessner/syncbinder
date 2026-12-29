@@ -54,9 +54,10 @@ func (f *fixture) pushTo() *service {
 			o = map[string]any{"encoding": r.Header.Get("Content-Encoding")}
 		}
 
+		status := int(p.status.Load()) // before the test goes on and sets another one
 		p.got <- o
 
-		w.WriteHeader(int(p.status.Load()))
+		w.WriteHeader(status)
 	}))
 	f.Cleanup(p.Close)
 
@@ -183,8 +184,9 @@ func TestPush(t *testing.T) {
 		f.srv.Changed(who.u.Account)
 	}
 
+	f.call("PushSubscription/set", `{"update":{"$s":{"types":["Calendar","CalendarEvent"]}}}`).want("notUpdated = {}")
 	change(f, "")
-	p.nothing(t) // not confirmed yet
+	p.nothing(t) // not confirmed yet, and the code comes only once
 
 	f.call("PushSubscription/set", `{"update":{"$s":{"verificationCode":"wrong"}}}`).want(`notUpdated/$s/properties = ["verificationCode"]`)
 	f.call("PushSubscription/set", `{"update":{"$s":{"verificationCode":"$code"}}}`).want("notUpdated = {}", "updated/$s = null")

@@ -270,12 +270,31 @@ type View struct {
 	q querier
 	// only are the collections that somebody else may see, nil for the owner.
 	only []string
+	// began says since when, for each of them.
+	began []int64
 }
 
-// Only is the view of somebody who sees only these collections, and no secret
-// events.
-func (v *View) Only(collections []string) *View {
-	return &View{v.Account, v.q, append([]string{}, collections...)}
+// from is the first number of a change that this view can start from.
+func (v *View) from() int64 {
+	if len(v.began) == 0 {
+		return v.Floor
+	}
+
+	return max(v.Floor, slices.Max(v.began))
+}
+
+// State returns the number of the last change of a kind.
+func (v *View) State(k Kind) int64 { return max(v.Account.State(k), v.from()) }
+
+// Only is the view of somebody who sees only these collections, each since a
+// number, and no secret events.
+func (v *View) Only(collections map[string]int64) *View {
+	n := &View{Account: v.Account, q: v.q, only: []string{}}
+	for id, began := range collections {
+		n.only, n.began = append(n.only, id), append(n.began, began)
+	}
+
+	return n
 }
 
 // View calls f with an account as it is now.

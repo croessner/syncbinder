@@ -559,3 +559,59 @@ func TestAvailableOnce(t *testing.T) {
 		return err
 	})
 }
+
+// TestSharedLater shows nothing of what was before somebody got a share.
+func TestSharedLater(t *testing.T) {
+	owner := newFixture(t)
+	eve, tom := owner.person("eve"), owner.person("tom")
+	home := owner.collections(store.Calendar)[0]
+
+	if err := owner.share(home, "p:eve", all); err != nil {
+		t.Fatal(err)
+	}
+
+	owner.apply(store.Event, &groupware.Draft{New: event(t, "offer", "", home.ID)})
+
+	if err := owner.edit(owner.one("offer"), func(o object) { o["privacy"] = "private" }); err != nil {
+		t.Fatal(err)
+	}
+
+	var before int64
+
+	owner.read(func(_ context.Context, r *groupware.Reader) error {
+		before = r.State(store.Event) - 1
+
+		return nil
+	})
+
+	if err := errors.Join(owner.share(home, "p:tom", all), owner.share(home, "p:eve", all|groupware.MayShare)); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(eve.at(owner).news(store.EventNotice)) != 1 {
+		t.Error("news is lost with another right")
+	}
+
+	there := tom.at(owner)
+	if n := there.news(store.EventNotice); len(n) != 0 {
+		t.Errorf("news of before the share: %v", n[0].Data)
+	}
+
+	there.read(func(ctx context.Context, r *groupware.Reader) error {
+		if _, err := r.Since(ctx, store.Event, before, 0); !errors.Is(err, store.ErrTooOld) {
+			t.Errorf("changes of before the share: %v", err)
+		}
+
+		if _, err := r.Since(ctx, store.Event, r.State(store.Event), 0); err != nil {
+			t.Error(err)
+		}
+
+		return nil
+	})
+
+	owner.apply(store.Event, &groupware.Draft{New: event(t, "later", "", home.ID)})
+
+	if len(tom.at(owner).news(store.EventNotice)) != 1 {
+		t.Error("no news after the share")
+	}
+}

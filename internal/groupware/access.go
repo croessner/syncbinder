@@ -202,8 +202,9 @@ func (t *Tenant) PublicID(p store.Principal) string {
 }
 
 // Identify returns the principals with these IDs of JMAP. An ID that means
-// nobody is missing.
-func (s *Service) Identify(ctx context.Context, u *User, ids []string) (map[string]store.Principal, error) {
+// nobody is missing. Before somebody is given a right, now has to be true: only
+// Nauthilus knows who has a name today.
+func (s *Service) Identify(ctx context.Context, u *User, ids []string, now bool) (map[string]store.Principal, error) {
 	found := map[string]store.Principal{}
 
 	var rest []string
@@ -230,13 +231,14 @@ func (s *Service) Identify(ctx context.Context, u *User, ids []string) (map[stri
 	for _, id := range rest {
 		is := func(p store.Principal) bool { return u.Tenant.PublicID(p) == id }
 
-		if at := slices.IndexFunc(around, is); at >= 0 {
+		at := slices.IndexFunc(around, is)
+		if at >= 0 {
 			found[id] = around[at]
 
-			continue
-		}
-
-		if asked++; asked > maxAsked {
+			if !now || u.Tenant.Directory == nil {
+				continue
+			}
+		} else if asked++; asked > maxAsked {
 			return nil, &Refusal{Kind: ErrTooMany, Text: "too many principals that are not known yet in one request"}
 		}
 
@@ -262,18 +264,20 @@ func (r *Reader) admit(ctx context.Context) error {
 		return nil
 	}
 
-	given, delegate, err := r.whole.Rights(ctx, r.User.Grantees())
+	given, delegate, err := r.whole.Rights(ctx, r.User.Grantees(), int32(MayReadItems))
 	if err != nil {
 		return err
 	}
 
-	r.rights, r.delegate = map[string]Rights{}, delegate
+	r.rights, r.delegate = map[string]Rights{}, delegate >= 0
+	began := map[string]int64{}
+	r.began = began
 
 	for id, n := range given {
-		r.rights[id] = Rights(n)
+		r.rights[id], began[id] = Rights(n.Rights), n.Began
 	}
 
-	if delegate {
+	if r.delegate {
 		for _, k := range []store.Kind{store.Calendar, store.AddressBook} {
 			all, err := r.whole.Collections(ctx, k)
 			if err != nil {
@@ -281,12 +285,16 @@ func (r *Reader) admit(ctx context.Context) error {
 			}
 
 			for _, c := range all {
+				if at, shared := began[c.ID]; !shared || r.rights[c.ID]&MayReadItems == 0 || at > delegate {
+					began[c.ID] = delegate
+				}
+
 				r.rights[c.ID] = AllRights(k)
 			}
 		}
 	}
 
-	if len(r.rights) == 0 && !delegate {
+	if len(r.rights) == 0 && !r.delegate {
 		return &Refusal{Kind: ErrNotFound}
 	}
 
@@ -297,13 +305,13 @@ func (r *Reader) admit(ctx context.Context) error {
 	return err
 }
 
-// limit shows only what the user may read.
+// limit shows only what the user may read, since they may.
 func (r *Reader) limit() {
-	var seen []string
+	seen := map[string]int64{}
 
 	for id, n := range r.rights {
 		if n&MayReadItems != 0 {
-			seen = append(seen, id)
+			seen[id] = r.began[id]
 		}
 	}
 

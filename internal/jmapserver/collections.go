@@ -91,7 +91,7 @@ func (t *turn) identify(ctx context.Context, q *setRequest) error {
 
 	slices.Sort(ids)
 
-	found, err := t.srv.service.Identify(ctx, t.login, slices.Compact(ids))
+	found, err := t.srv.service.Identify(ctx, t.login, slices.Compact(ids), true)
 	for id, p := range found {
 		t.ids[id] = p.ID
 	}

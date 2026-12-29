@@ -149,9 +149,22 @@ func (b *batch) check(ctx context.Context, d *Draft) error {
 		return err
 	}
 
+	if n.Own != nil {
+		if err := b.checkOwn(d); err != nil {
+			return err
+		}
+	}
+
 	if d.Old != nil && jsobj.Equal(d.Old.Data, n.Data) {
 		return nil // stored before, and by today's rules or not, it stays
 	}
+
+	return b.checkData(ctx, d)
+}
+
+// checkData checks what everybody sees of an item.
+func (b *batch) checkData(ctx context.Context, d *Draft) error {
+	n := d.New
 
 	stored := b.w.stored
 	if err := b.w.absorb(ctx, n); err != nil {
@@ -206,6 +219,43 @@ func (b *batch) count(d *Draft, items, files int64) error {
 // placesOf are the properties in JMAP that name the collections of an item.
 var placesOf = map[store.Kind]string{store.Event: "calendarIds", store.Contact: "addressBookIds"}
 
+func errNowhere(k store.Kind) error { return invalid(placesOf[k], "at least one is needed") }
+
+// checkOwn checks what somebody who is not the owner has set for themselves.
+func (b *batch) checkOwn(d *Draft) error {
+	n := d.New
+
+	raw, err := json.Marshal(n.Own)
+	if err != nil {
+		return invalid("", "%v", err)
+	}
+
+	if len(raw) > b.w.User.Tenant.Limits.ItemBytes {
+		return &Refusal{Kind: ErrTooLarge}
+	}
+
+	shared, _ := split(n.Data)
+	if o := b.w.join(shared, n.Own); jsschema.ValidText(n.Own, "") != nil || jscal.Validate(o, b.w.Rules) != nil {
+		return refused(errors.Join(jsschema.ValidText(n.Own, ""), jscal.Validate(o, b.w.Rules)))
+	}
+
+	more := int64(len(raw))
+
+	if d.Old != nil {
+		if raw, err := json.Marshal(b.own[d.Old.ID]); err == nil {
+			more -= int64(len(raw))
+		}
+	}
+
+	if more > 0 && b.usage.ItemBytes+b.usage.FileBytes+more > b.w.User.Tenant.Limits.Bytes {
+		return &Refusal{Kind: ErrOverQuota}
+	}
+
+	b.usage.ItemBytes += more
+
+	return nil
+}
+
 // checkPlaces checks the collections that an item lies in.
 func (b *batch) checkPlaces(n *store.Item) error {
 	property := placesOf[b.kind]
@@ -214,7 +264,7 @@ func (b *batch) checkPlaces(n *store.Item) error {
 
 	switch n.In = slices.Compact(n.In); {
 	case len(n.In) == 0:
-		return invalid(property, "at least one is needed")
+		return errNowhere(b.kind)
 	case len(n.In) > b.w.User.Tenant.Limits.CollectionsEach:
 		return invalid(property, "too many")
 	}

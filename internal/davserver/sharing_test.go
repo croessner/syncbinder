@@ -97,6 +97,11 @@ func TestSharedCalendar(t *testing.T) {
 	// A event that becomes secret is gone for her.
 	f.want(204, "PUT", cal+"p.ics", vevent("p", weekly+"CLASS:CONFIDENTIAL\n"), nil)
 	eva.want(207, "REPORT", at, sync(token), nil, at+"p.ics</D:href><D:status>HTTP/1.1 404", "!a.ics")
+	f.want(204, "DELETE", cal+"p.ics", "", nil)
+	f.want(204, "DELETE", cal+"s.ics", "", nil)
+	eva.want(207, "REPORT", at, sync(token), nil, at+"p.ics</D:href><D:status>HTTP/1.1 404", "!a.ics", "!s.ics")
+
+	eva.want(200, "REPORT", at, `<C:free-busy-query`+xmlns+`><C:time-range start="20260101T000000Z" end="20270101T000000Z"/></C:free-busy-query>`, depth1, "FREEBUSY")
 }
 
 func TestSharedWriting(t *testing.T) {
