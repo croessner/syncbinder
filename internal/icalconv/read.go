@@ -43,7 +43,9 @@ func (c *Converter) Read(text string) ([]Object, error) {
 }
 
 // Parse converts all events of an iCalendar file. They may have several UIDs
-// and a method. Other components are left out.
+// and a method. Other components are left out. In an answer and a cancellation
+// each component stays an object of its own, and one without DTSTART has no
+// start.
 func (c *Converter) Parse(text string) ([]Object, error) {
 	cals, err := contentline.Parse(text, contentline.DefaultLimits)
 	if err != nil {
@@ -57,7 +59,8 @@ func (c *Converter) Parse(text string) ([]Object, error) {
 			return nil, invalid("VCALENDAR", "not the only one")
 		}
 
-		if cal.Value("METHOD") != "" {
+		method := strings.ToLower(contentline.Unescape(cal.Value("METHOD")))
+		if method != "" {
 			cal.Drop("SCHEDULE-")
 		}
 
@@ -82,17 +85,13 @@ func (c *Converter) Parse(text string) ([]Object, error) {
 		}
 
 		for _, uid := range uids {
-			one := *cal
-
-			one.Components = append(slices.Clone(zones), events[uid]...)
-
-			all, err := c.read(&one)
+			all, err := c.readMessage(cal, method, zones, events[uid])
 			if err != nil {
 				return nil, err
 			}
 
 			for _, o := range all {
-				jsobj.Put(o, "method", strings.ToLower(contentline.Unescape(cal.Value("METHOD"))))
+				jsobj.Put(o, "method", method)
 			}
 
 			found = append(found, all...)
@@ -104,6 +103,57 @@ func (c *Converter) Parse(text string) ([]Object, error) {
 	}
 
 	return found, nil
+}
+
+func (c *Converter) readMessage(cal *contentline.Component, method string, zones, events []*contentline.Component) (all []Object, err error) {
+	one := *cal
+
+	one.Components = append(slices.Clone(zones), events...)
+
+	if method != "reply" && method != "cancel" {
+		return c.read(&one)
+	}
+
+	for _, e := range events {
+		timed := e.Get("DTSTART") != nil
+		if !timed {
+			e = withStart(e)
+		}
+
+		one.Components = append(slices.Clone(zones), e)
+
+		found, err := c.read(&one)
+		if err != nil {
+			return nil, err
+		}
+
+		if !timed {
+			for _, name := range []string{"start", "timeZone", "duration", "showWithoutTime"} {
+				delete(found[0], name)
+			}
+		}
+
+		all = append(all, found...)
+	}
+
+	return all, nil
+}
+
+// withStart gives an event some start, that of the occurrence if it names one.
+// Answers and cancellations need none (RFC 5546, sections 3.2.3 and 3.2.5).
+func withStart(e *contentline.Component) *contentline.Component {
+	start := contentline.Property{Name: "DTSTART", Value: "19700101T000000Z"}
+	if id := e.Get("RECURRENCE-ID"); id != nil {
+		start.Value, start.Params = id.Value, id.Params
+	}
+
+	n := *e
+	n.Properties = slices.DeleteFunc(slices.Clone(e.Properties), func(p contentline.Property) bool {
+		return slices.Contains([]string{"DTEND", "DURATION", "RRULE", "RDATE", "EXDATE"}, p.Name)
+	})
+	n.Properties = append(n.Properties, start)
+
+	return &n
 }
 
 // read converts the events of one UID.

@@ -30,15 +30,17 @@ type Subscription struct {
 	Failures int
 	// Alerts are CalendarAlert objects that the program has to hear of.
 	Alerts []string
+	// Lease is when somebody else may take it, and names whose turn it is.
+	Lease *time.Time
 }
 
-const subscriptionColumns = `s.id, s.login, s.account, s.calendars, s.contacts, s.device, s.url, s.public, s.auth, s.vapid, s.types, s.code, s.verified, s.expires, s.states, s.checked, s.failures, s.alerts`
+const subscriptionColumns = `s.id, s.login, s.account, s.calendars, s.contacts, s.device, s.url, s.public, s.auth, s.vapid, s.types, s.code, s.verified, s.expires, s.states, s.checked, s.failures, s.alerts, s.lease`
 
 func scanSubscription(row pgx.CollectableRow) (*Subscription, error) {
 	s := &Subscription{}
 
 	return s, row.Scan(&s.ID, &s.Login, &s.Account, &s.Calendars, &s.Contacts, &s.Device, &s.URL, &s.Public, &s.Auth, &s.VAPID, &s.Types, &s.Code, &s.Verified,
-		&s.Expires, &s.States, &s.Checked, &s.Failures, &s.Alerts)
+		&s.Expires, &s.States, &s.Checked, &s.Failures, &s.Alerts, &s.Lease)
 }
 
 // Subscriptions returns those that a person made with the same login.
@@ -131,13 +133,25 @@ func (s *Store) TakeSubscriptions(ctx context.Context, tenant string, lease time
 		WHERE s.tenant = t.tenant AND s.account = t.account AND s.id = t.id RETURNING `+subscriptionColumns, tenant, lease, limit)
 }
 
-// Told ends the work on a subscription. Nobody is told for the time of the
+// Keep prolongs the lease of a subscription and notes that the first alerts were
+// told. Without the lease it is ErrNotFound.
+func (s *Store) Keep(ctx context.Context, tenant string, n *Subscription, alerts int, lease time.Duration) error {
+	err := s.pool.QueryRow(ctx, `UPDATE subscriptions SET lease = now() + $5::interval, alerts = alerts[$6 + 1:]
+		WHERE tenant = $1 AND account = $2 AND id = $3 AND lease = $4 RETURNING lease`, tenant, n.Account, n.ID, n.Lease, lease, alerts).Scan(&n.Lease)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+
+	return wrap(err)
+}
+
+// Told ends the work on a subscription, if the lease still holds. Nobody is told for the time of the
 // rest; if something is left to tell, again is true. alerts is how many of the
 // alerts were told.
 func (s *Store) Told(ctx context.Context, tenant string, n *Subscription, alerts int, rest time.Duration, again bool) error {
 	_, err := s.pool.Exec(ctx, `UPDATE subscriptions SET lease = NULL, states = $4, failures = $5, checked = $6, rest = now() + $7::interval,
-		due = CASE WHEN $8 THEN now() ELSE due END, alerts = alerts[$9 + 1:] WHERE tenant = $1 AND account = $2 AND id = $3`,
-		tenant, n.Account, n.ID, n.States, n.Failures, n.Checked, rest, again, alerts)
+		due = CASE WHEN $8 THEN now() ELSE due END, alerts = alerts[$9 + 1:] WHERE tenant = $1 AND account = $2 AND id = $3 AND lease = $10`,
+		tenant, n.Account, n.ID, n.States, n.Failures, n.Checked, rest, again, alerts, n.Lease)
 
 	return wrap(err)
 }

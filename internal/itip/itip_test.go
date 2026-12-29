@@ -369,3 +369,88 @@ func TestTakeReply(t *testing.T) {
 		t.Error(jsonOf(t, e), err)
 	}
 }
+
+// TestTakeElsewhere: a message names the occurrences in a zone of its own.
+func TestTakeElsewhere(t *testing.T) {
+	const utc = `"recurrenceId":"2026-05-11T08:00:00","recurrenceIdTimeZone":"Etc/UTC","start":"2026-05-11T08:00:00","timeZone":"Etc/UTC"`
+
+	have := event(t, `{`+weekly+`}`)
+
+	e, err := take(t, ben, Cancel, ann, have, `{`+utc+`}`)
+	if err != nil || jsobj.Get(e, overrides, second, "status") != cancelled {
+		t.Error(jsonOf(t, e), err)
+	}
+
+	e, err = take(t, ann, Reply, ben, have, `{`+utc+`,"sequence":0,"participants/b/participationStatus":"declined"}`)
+	if err != nil || jsobj.Get(e, overrides, second, "participants/b/participationStatus") != declined {
+		t.Error(jsonOf(t, e), err)
+	}
+
+	e, err = take(t, ben, Cancel, ann, have, `{"recurrenceId":"2026-05-11T00:00:00","start":"2026-05-11T00:00:00","timeZone":null,"showWithoutTime":true}`)
+	if err != nil || jsobj.Get(e, overrides, second, "status") != cancelled {
+		t.Error(jsonOf(t, e), err)
+	}
+
+	// An occurrence that is here without its series.
+	single := event(t, `{"recurrenceId":"`+second+`","recurrenceIdTimeZone":"Europe/Berlin","start":"`+second+`","participants/b/participationStatus":"accepted"}`)
+	if e, err = take(t, ben, Cancel, ann, single, `{`+utc+`}`); err != nil || e["status"] != cancelled {
+		t.Error(jsonOf(t, e), err)
+	}
+
+	single = event(t, `{`+utc+`,"participants/b/participationStatus":"accepted"}`)
+
+	edits, err := side(t, ben).Take(Request, ann, []Object{have}, []Object{single})
+	if err != nil || len(edits) != 2 {
+		t.Fatal(edits, err)
+	}
+
+	one, err := at(edits[1].New, second)
+	if got, _ := StatusOf(one, []string{ben}); err != nil || got != accepted {
+		t.Error("the answer from before the series:", got, err)
+	}
+}
+
+// TestTakeWhole: messages about a series and its exceptions.
+func TestTakeWhole(t *testing.T) {
+	const once = `"recurrenceId":"` + second + `","recurrenceIdTimeZone":"Europe/Berlin","start":"` + second + `"`
+
+	have := event(t, `{`+weekly+`,"status":"tentative","recurrenceOverrides":{"`+second+`":{"status":"confirmed","alerts":{"1":{}}}}}`)
+
+	// All of it is cancelled, whatever an exception said.
+	edits, err := side(t, ben).Take(Cancel, ann, []Object{event(t, `{`+once+`}`), event(t, `{}`)}, []Object{have})
+	if err != nil || len(edits) != 1 {
+		t.Fatal(edits, err)
+	}
+
+	if one, err := at(edits[0].New, second); err != nil || one["status"] != cancelled || one["alerts"] == nil {
+		t.Error(jsonOf(t, one), err)
+	}
+
+	// An answer to all with another one to an exception.
+	edits, err = side(t, ann).Take(Reply, ben, []Object{
+		event(t, `{`+once+`,"participants/b/participationStatus":"declined"}`), event(t, `{"participants/b/participationStatus":"accepted"}`),
+	}, []Object{have})
+	if err != nil || len(edits) != 1 {
+		t.Fatal(edits, err)
+	}
+
+	one, err := at(edits[0].New, second)
+	if got, _ := StatusOf(one, []string{ben}); err != nil || got != declined {
+		t.Error(got, err)
+	}
+
+	if got, _ := StatusOf(edits[0].New, []string{ben}); got != accepted {
+		t.Error(got)
+	}
+
+	// The own alert of an occurrence stays, although the message does not name it.
+	e, err := take(t, ben, Request, ann, have, `{`+weekly+`,"title":"New","updated":"2026-04-02T00:00:00Z"}`)
+	if err != nil || jsobj.Get(e, overrides, second, "alerts") == nil || jsobj.Get(e, overrides, second, "status") != nil {
+		t.Error(jsonOf(t, e), err)
+	}
+
+	e, err = take(t, ben, Request, ann, have, `{"title":"Once","updated":"2026-04-02T00:00:00Z"}`)
+	if err != nil || e[overrides] != nil {
+		t.Error("an occurrence that is no more:", jsonOf(t, e), err)
+	}
+}

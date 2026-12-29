@@ -564,3 +564,56 @@ func TestSubscriptionChanges(t *testing.T) {
 		t.Errorf("got %+v, %v", all, err)
 	}
 }
+
+// TestSubscriptionLease: whoever lost the lease changes nothing any more.
+func TestSubscriptionLease(t *testing.T) {
+	s := storetest.Open(t)
+	a := account(t, s, "t", "max")
+	n := &store.Subscription{ID: "P1", Login: "l", Account: a.ID, Device: "d", URL: "https://push.example.org/1", Code: "c", Expires: time.Now().Add(time.Hour)}
+
+	if ok, err := s.AddSubscription(t.Context(), "t", n, 5); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+
+	take := func(lease time.Duration) *store.Subscription {
+		t.Helper()
+
+		all, err := s.TakeSubscriptions(t.Context(), "t", lease, 5)
+		if err != nil || len(all) != 1 {
+			t.Fatal(all, err)
+		}
+
+		return all[0]
+	}
+
+	late := take(time.Millisecond)
+
+	time.Sleep(10 * time.Millisecond)
+
+	next := take(time.Minute)
+
+	if err := s.Keep(t.Context(), "t", late, 0, time.Minute); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
+	}
+
+	late.Failures = 7
+	if err := s.Told(t.Context(), "t", late, 0, 0, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Keep(t.Context(), "t", next, 0, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	if all, err := s.TakeSubscriptions(t.Context(), "t", time.Minute, 5); err != nil || len(all) != 0 {
+		t.Fatal(all, err)
+	}
+
+	if err := s.Told(t.Context(), "t", next, 0, 0, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := take(time.Minute); n.Failures != 0 {
+		t.Error(n.Failures)
+	}
+}

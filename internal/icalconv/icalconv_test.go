@@ -3,6 +3,7 @@ package icalconv
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -596,5 +597,30 @@ func TestWriteLines(t *testing.T) {
 		if err != nil || !strings.Contains(strings.ReplaceAll(text, "\r\n ", ""), "\r\n"+tc.line+"\r\n") {
 			t.Errorf("%s: %v\n%s", tc.line, err, text)
 		}
+	}
+}
+
+// TestParseMessage: an answer and a cancellation need no start, and their
+// components stay apart.
+func TestParseMessage(t *testing.T) {
+	const (
+		head = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:%s\r\n"
+		one  = "BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nORGANIZER:mailto:a@example.org\r\nATTENDEE;PARTSTAT=%s:mailto:b@example.org\r\n%sEND:VEVENT\r\n"
+	)
+
+	text := fmt.Sprintf(head, "REPLY") + fmt.Sprintf(one, "ACCEPTED", "") + fmt.Sprintf(one, "DECLINED", "RECURRENCE-ID;TZID=Europe/Berlin:20260105T100000\r\n") + "END:VCALENDAR\r\n"
+
+	all, err := converter(t).Parse(text)
+	if err != nil || len(all) != 2 {
+		t.Fatal(all, err)
+	}
+
+	if all[0]["start"] != nil || all[0]["recurrenceId"] != nil || all[1]["start"] != nil || all[1]["recurrenceId"] != "2026-01-05T10:00:00" ||
+		all[1]["recurrenceIdTimeZone"] != "Europe/Berlin" || all[1]["method"] != "reply" {
+		t.Error(show(all))
+	}
+
+	if _, err := converter(t).Parse(strings.Replace(text, "METHOD:REPLY", "METHOD:REQUEST", 1)); err == nil {
+		t.Error("an invitation without a start")
 	}
 }

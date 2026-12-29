@@ -51,6 +51,10 @@ func TestReschedule(t *testing.T) {
 		"answers of one": {
 			`{` + weekly + `}`, `{` + weekly + `,"duration":"PT2H","recurrenceOverrides":{"` + second + `":{"participants/c/participationStatus":"declined"}}}`, true, needsAction, needsAction,
 		},
+		"another person at one": {
+			`{` + weekly + `}`, `{` + weekly + `,"duration":"PT2H","recurrenceOverrides":{"` + second + `":{"participants/c":{"calendarAddress":"mailto:cleo@example.net","participationStatus":"accepted","scheduleSequence":1}}}}`,
+			true, needsAction, needsAction,
+		},
 	} {
 		before, after := event(t, c.before), event(t, c.after)
 

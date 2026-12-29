@@ -143,16 +143,22 @@ func (r *Reader) alertsOf(i *store.Item, in []*store.Collection, from, to time.T
 		return err
 	}
 
+	var found []*Alert
+
 	err = s.Alerts(from, to, r.User.Tenant.Limits.Occurrences, of, func(a jscal.Alert) {
 		n := &Alert{Alert: a, Item: i, User: r.User, Recurrence: a.Occurrence.ID, stored: jsobj.Inner(of(a.Occurrence.Event), a.ID)}
 		if n.Recurrence == "" {
 			n.Recurrence = i.Occurrence
 		}
 
-		each(n)
+		found = append(found, n)
 	})
 	if errors.Is(err, ErrCalculate) {
-		return nil
+		return nil // it has none then
+	}
+
+	for _, a := range found {
+		each(a)
 	}
 
 	return err

@@ -9,6 +9,7 @@ package groupware_test
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -150,6 +151,21 @@ func TestMessages(t *testing.T) {
 	}
 
 	f.sent()
+
+	// It ended yesterday, or only the rule goes on.
+	for uid, patch := range map[string]object{
+		"yesterday": {"start": "2026-01-01T10:00:00"},
+		"rule":      {"start": "2020-01-05T10:00:00", "recurrenceRule": object{"@type": "RecurrenceRule", "frequency": "yearly", "until": "2026-01-04T10:00:00"}},
+	} {
+		past := f.meeting(uid, "")
+		maps.Copy(past.Data, patch)
+
+		if err := f.send(&groupware.Draft{New: past}); err != nil {
+			t.Fatal(uid, err)
+		}
+
+		f.sent()
+	}
 
 	// A refused change sends nothing.
 	twice := f.meeting("late", "")

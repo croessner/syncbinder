@@ -29,21 +29,22 @@ const (
 )
 
 const (
-	organizer    = "organizerCalendarAddress"
-	participants = "participants"
-	overrides    = "recurrenceOverrides"
-	status       = "participationStatus"
-	address      = "calendarAddress"
-	needsAction  = "needs-action"
-	declined     = "declined"
-	accepted     = "accepted"
-	cancelled    = "cancelled"
-	excluded     = "excluded"
-	sequence     = "sequence"
-	updated      = "updated"
-	recurrenceID = "recurrenceId"
-	hidden       = "hideAttendees"
-	stampFormat  = "2006-01-02T15:04:05Z"
+	organizer      = "organizerCalendarAddress"
+	participants   = "participants"
+	overrides      = "recurrenceOverrides"
+	status         = "participationStatus"
+	address        = "calendarAddress"
+	needsAction    = "needs-action"
+	declined       = "declined"
+	accepted       = "accepted"
+	cancelled      = "cancelled"
+	excluded       = "excluded"
+	sequence       = "sequence"
+	updated        = "updated"
+	recurrenceID   = "recurrenceId"
+	recurrenceZone = "recurrenceIdTimeZone"
+	hidden         = "hideAttendees"
+	stampFormat    = "2006-01-02T15:04:05Z"
 )
 
 // Message is one message to one participant.

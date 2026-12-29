@@ -5,9 +5,13 @@
 package itip
 
 import (
+	"cmp"
 	"errors"
+	"maps"
 	"slices"
+	"time"
 
+	"github.com/croessner/syncbinder/internal/caltime"
 	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
 )
@@ -62,15 +66,24 @@ func (s *Side) Take(method, sender string, events, stored []Object) ([]Edit, err
 		return nil, ErrStranger
 	}
 
-	b := &book{side: s, stored: stored}
+	return (&book{side: s, stored: stored}).take(method, events)
+}
 
-	take := b.request
+func (b *book) take(method string, events []Object) ([]Edit, error) {
+	events = b.sort(events)
+
+	enter := b.request
 	if method == Cancel {
-		take = b.cancel
+		enter = b.cancel
+
+		// With the whole all occurrences end.
+		if events[0][recurrenceID] == nil {
+			events = events[:1]
+		}
 	}
 
 	for _, e := range events {
-		if err := take(jsobj.Clone(e)); err != nil {
+		if err := enter(e); err != nil {
 			return nil, err
 		}
 	}
@@ -89,6 +102,77 @@ type book struct {
 	side   *Side
 	stored []Object
 	edits  []Edit
+}
+
+// sort returns copies of the events of a message, the whole one first. They
+// name occurrences in the zone of the series here, whatever the message uses.
+func (b *book) sort(events []Object) []Object {
+	all := make([]Object, len(events))
+	for i, e := range events {
+		all[i] = jsobj.Clone(e)
+	}
+
+	slices.SortStableFunc(all, func(a, b Object) int {
+		return cmp.Compare(jsobj.Text(a, recurrenceID), jsobj.Text(b, recurrenceID))
+	})
+
+	series, _ := b.series()
+
+	for _, e := range all {
+		if e[recurrenceID] == nil {
+			continue
+		}
+
+		if series != nil {
+			b.side.name(e, series["timeZone"], series)
+
+			continue
+		}
+
+		for _, one := range b.stored {
+			if o := jsobj.Clone(e); b.side.name(o, one["recurrenceIdTimeZone"], nil) == one[recurrenceID] {
+				b.side.name(e, one["recurrenceIdTimeZone"], nil)
+
+				break
+			}
+		}
+	}
+
+	return all
+}
+
+// name gives an occurrence the recurrence id that it has in another zone, and
+// returns it. A day names the occurrence of a series that begins on it.
+func (s *Side) name(e Object, zone any, series Object) any {
+	l, err := caltime.ParseLocal(jsobj.Text(e, recurrenceID))
+	if err != nil {
+		return nil
+	}
+
+	from, _ := s.Rules.Get(jsobj.Text(e, recurrenceZone))
+	name, _ := zone.(string)
+	to, _ := s.Rules.Get(name)
+
+	switch {
+	case e[recurrenceZone] == nil:
+		if start, err := caltime.ParseLocal(jsobj.Text(series, "start")); err == nil && e["showWithoutTime"] == true && series["showWithoutTime"] != true {
+			l = l.Midnight() + start.Clock()
+		}
+	case e[recurrenceZone] == zone:
+	case from != nil && to != nil && zone != nil:
+		at := l.In(from)
+		if l = caltime.Of(at, to); !l.In(to).Equal(at) {
+			return e[recurrenceID] // the clock shows it twice, and this is the second time
+		}
+	default:
+		return e[recurrenceID]
+	}
+
+	if e[recurrenceID] = l.String(); zone != nil {
+		e[recurrenceZone] = zone
+	}
+
+	return e[recurrenceID]
 }
 
 // now is a stored event with the edits so far.
@@ -164,7 +248,9 @@ func (b *book) request(e Object) error {
 			b.side.keepOwn(e, b.stored[0])
 
 			for _, old := range b.stored {
-				b.side.copyAnswer(e, jsobj.Text(old, recurrenceID), old)
+				one := jsobj.Clone(old)
+				b.side.name(one, e["timeZone"], e)
+				b.side.copyAnswer(e, jsobj.Text(one, recurrenceID), old)
 			}
 		}
 
@@ -262,6 +348,8 @@ func arrived(e Object) {
 func (s *Side) keep(e, have Object) {
 	s.keepOwn(e, have)
 
+	is := &regular{rules: s.Rules, e: e}
+
 	same := !moved(have, e)
 	if same {
 		s.copyAnswer(e, "", have)
@@ -269,19 +357,42 @@ func (s *Side) keep(e, have Object) {
 
 	for _, id := range jsobj.Keys(have[overrides]) {
 		patch := jsobj.Inner(have[overrides], id)
-
-		if now := jsobj.Inner(e[overrides], id); now != nil && now[excluded] != true {
-			for pointer, v := range patch {
-				if slices.Contains(personal, jsobj.Path(pointer)[0]) {
-					now[pointer] = v
-				}
-			}
-		}
+		keepOne(e, id, patch, is)
 
 		if one, err := at(have, id); err == nil && same && patch[excluded] != true {
 			s.copyAnswer(e, id, one)
 		}
 	}
+}
+
+// keepOne carries over what the own person set for one occurrence, if it still
+// takes place.
+func keepOne(e Object, id string, patch Object, is *regular) {
+	own := Object{}
+
+	for pointer, v := range patch {
+		if slices.Contains(personal, jsobj.Path(pointer)[0]) {
+			own[pointer] = v
+		}
+	}
+
+	if len(own) == 0 || !is.has(id) {
+		return
+	}
+
+	if now := jsobj.Inner(e[overrides], id); now != nil {
+		maps.Copy(now, own)
+
+		return
+	}
+
+	all, _ := e[overrides].(Object)
+	if all == nil {
+		all = Object{}
+		e[overrides] = all
+	}
+
+	all[id] = own
 }
 
 func (s *Side) keepOwn(e, have Object) {
@@ -298,12 +409,6 @@ func (s *Side) keepOwn(e, have Object) {
 	if delete(e, "privacy"); have["privacy"] != nil {
 		e["privacy"] = have["privacy"]
 	}
-}
-
-func sameTimes(a, b Object) bool {
-	a, b = jscal.Simplify(a), jscal.Simplify(b)
-
-	return !slices.ContainsFunc([]string{"start", "timeZone", "duration", "recurrenceRule"}, func(name string) bool { return !jsobj.Equal(a[name], b[name]) })
 }
 
 // copyAnswer writes the answer of the own person into an event that comes from
@@ -336,7 +441,7 @@ func (s *Side) copyOne(e Object, id string, from Object, is string) {
 	}
 
 	one, err := at(e, id)
-	if err != nil || !sameTimes(one, from) {
+	if err != nil || !s.sameStart(one, from) || !jsobj.Equal(jscal.Simplify(one)["duration"], jscal.Simplify(from)["duration"]) {
 		return
 	}
 
@@ -421,6 +526,10 @@ func ended(have, message Object) Object {
 	o := jsobj.Clone(have)
 	o["status"] = cancelled
 
+	for _, id := range jsobj.Keys(o[overrides]) {
+		delete(jsobj.Inner(o[overrides], id), "status")
+	}
+
 	if o[updated] = message[updated]; message[sequence] != nil {
 		o[sequence] = message[sequence]
 	}
@@ -432,7 +541,7 @@ func ended(have, message Object) Object {
 func (s *Side) takeReply(sender string, events, stored []Object) ([]Edit, error) {
 	b := &book{side: s, stored: stored}
 
-	for _, e := range events {
+	for _, e := range b.sort(events) {
 		series, n := b.series()
 
 		switch {
@@ -470,7 +579,7 @@ func (s *Side) answered(series, e Object, sender string) (Object, error) {
 	if id == "" {
 		next := jsobj.Clone(series)
 
-		return next, note(next, e, from)
+		return next, s.note(next, e, from)
 	}
 
 	if patch := jsobj.Inner(series[overrides], id); patch[excluded] == true || patch == nil && !(&regular{rules: s.Rules, e: series}).is(id) {
@@ -483,7 +592,7 @@ func (s *Side) answered(series, e Object, sender string) (Object, error) {
 	}
 
 	one = jsobj.Clone(one)
-	if err := note(one, e, from); err != nil {
+	if err := s.note(one, e, from); err != nil {
 		return nil, err
 	}
 
@@ -491,7 +600,7 @@ func (s *Side) answered(series, e Object, sender string) (Object, error) {
 }
 
 // note writes an answer into an event, if it is to this version of it.
-func note(o, reply, from Object) error {
+func (s *Side) note(o, reply, from Object) error {
 	_, p := find(o, jsobj.Text(from, address))
 	if p == nil {
 		return ErrUninvited
@@ -500,7 +609,7 @@ func note(o, reply, from Object) error {
 	number, stamp := numberOf(reply), jsobj.Text(reply, updated)
 
 	// The number also grows with changes that no answer depends on.
-	if number < numberOf(o) && (reply["start"] == nil || !sameTimes(short(reply), short(o))) {
+	if number < numberOf(o) && (reply["start"] == nil || !s.sameStart(reply, o)) {
 		return ErrStale
 	}
 
@@ -526,6 +635,20 @@ func note(o, reply, from Object) error {
 	return nil
 }
 
-// short has only the times that an answer names. Many programs leave out the
-// rule and the length.
-func short(o Object) Object { return Object{"start": o["start"], "timeZone": o["timeZone"]} }
+// sameStart compares the times that an answer names, which may be in another
+// zone. Many programs leave out the rule and the length.
+func (s *Side) sameStart(a, b Object) bool {
+	x, zoned := s.start(a)
+	y, both := s.start(b)
+
+	return zoned == both && x.Equal(y)
+}
+
+func (s *Side) start(o Object) (at time.Time, zoned bool) {
+	l, _ := caltime.ParseLocal(jsobj.Text(o, "start"))
+	if loc, ok := s.Rules.Get(jsobj.Text(o, "timeZone")); ok && o["timeZone"] != nil {
+		return l.In(loc), true
+	}
+
+	return l.In(time.UTC), false
+}

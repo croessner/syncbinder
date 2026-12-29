@@ -257,9 +257,24 @@ func (p *pusher) tell(ctx context.Context, n *store.Subscription) error {
 		return errors.Join(err, st.Told(ctx, p.tenant(), n, 0, time.Minute, true))
 	}
 
-	told := 0
+	return p.tellNews(ctx, n, now)
+}
+
+// tellNews sends what is new. The lease holds as long as that takes.
+func (p *pusher) tellNews(ctx context.Context, n *store.Subscription, now states) error {
+	st := p.srv.service.Store
+	told, alerts, began := 0, len(n.Alerts), time.Now()
 
 	for _, m := range p.news(n, now) {
+		if time.Since(began) > pushLease/4 {
+			if err := st.Keep(ctx, p.tenant(), n, told, pushLease); err != nil {
+				return err
+			}
+
+			alerts -= told
+			told, began = 0, time.Now()
+		}
+
 		switch r := p.send(ctx, n, m.body, m.life, m.alert); {
 		case r.Gone:
 			return p.end(ctx, n)
@@ -278,13 +293,13 @@ func (p *pusher) tell(ctx context.Context, n *store.Subscription) error {
 	}
 
 	rest := pushRest
-	if n.Failures == 0 && told == 0 && len(now.since(n.States)) == 0 {
+	if n.Failures == 0 && len(n.Alerts) == 0 && len(now.since(n.States)) == 0 {
 		rest = 0
 	}
 
 	n.States = now
 
-	return st.Told(ctx, p.tenant(), n, len(n.Alerts), rest, false)
+	return st.Told(ctx, p.tenant(), n, alerts, rest, false)
 }
 
 // message is one that a program gets.

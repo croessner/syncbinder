@@ -17,6 +17,7 @@ import (
 	"github.com/croessner/syncbinder/internal/icalconv"
 	"github.com/croessner/syncbinder/internal/imip"
 	"github.com/croessner/syncbinder/internal/itip"
+	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
 )
@@ -111,8 +112,29 @@ func (b *batch) prepare(d *Draft) error {
 
 // over reports whether all versions of an event have ended. Nobody is told of
 // them any more.
-func (w *Writer) over(versions ...*store.Item) bool {
-	return !slices.ContainsFunc(versions, func(i *store.Item) bool { return i != nil && (i.Ends.IsZero() || i.Ends.After(w.Now)) })
+func (w *Writer) over(versions ...*store.Item) bool { return !slices.ContainsFunc(versions, w.lasts) }
+
+// lasts reports whether an event has not ended yet. Its stored end is only near
+// the real one.
+func (w *Writer) lasts(i *store.Item) bool {
+	if i == nil || !i.Ends.IsZero() && !i.Ends.After(w.Now) {
+		return false
+	}
+
+	s, err := jscal.Open(i.Data, w.Rules, w.Location(nil))
+	if err != nil {
+		return true
+	}
+
+	lasts := false
+
+	err = s.Each(w.Now, time.Time{}, func(o jscal.Occurrence) bool {
+		lasts = o.End.After(w.Now) || o.Start.After(w.Now)
+
+		return !lasts
+	})
+
+	return lasts || err != nil
 }
 
 // post stores the messages of the drafts that were written.

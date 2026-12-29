@@ -105,9 +105,11 @@ func (s *Side) Reschedule(before, after Object) (bool, error) {
 }
 
 // ask sets everybody but the own person back to having given no answer.
-func (s *Side) ask(e Object) {
-	for _, key := range jsobj.Keys(e[participants]) {
-		p := jsobj.Inner(e[participants], key)
+func (s *Side) ask(e Object) { s.askAll(e[participants]) }
+
+func (s *Side) askAll(all any) {
+	for _, key := range jsobj.Keys(all) {
+		p := jsobj.Inner(all, key)
 		if p[address] == nil || among(s.Own, jsobj.Text(p, address)) {
 			continue
 		}
@@ -124,7 +126,13 @@ func (s *Side) ask(e Object) {
 // series take their place.
 func (s *Side) forget(patch Object) {
 	for _, pointer := range jsobj.Keys(patch) {
-		if path := jsobj.Path(pointer); path[0] == participants && len(path) == 3 && (path[2] == status || slices.Contains(answersOnly, path[2])) {
+		switch path := jsobj.Path(pointer); {
+		case path[0] != participants:
+		case len(path) == 1:
+			s.askAll(patch[pointer])
+		case len(path) == 2:
+			s.askAll(Object{path[1]: patch[pointer]})
+		case path[2] == status || slices.Contains(answersOnly, path[2]):
 			delete(patch, pointer)
 		}
 	}
