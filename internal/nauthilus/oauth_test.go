@@ -49,7 +49,7 @@ func startIntrospection(t *testing.T, status int, body string) (*OAuth, *http.Re
 
 	o, err := NewOAuth(OAuthConfig{
 		URL: srv.URL + "/introspect", TLS: &tls.Config{RootCAs: ca.Pool(), ServerName: "id.example.test", MinVersion: tls.VersionTLS12},
-		ClientID: "switch post", ClientSecret: "s:ecret", AccountClaim: "sub",
+		ClientID: "switch post", ClientSecret: "s:ecret", AccountClaim: "username",
 		Issuer: "https://id.example.test", Resources: []string{"https://dav.example.test/", "submission"},
 		Now: func() time.Time { return testNow },
 	})
@@ -77,16 +77,17 @@ func TestOAuthDecisions(t *testing.T) {
 		body   string
 		want   Verdict
 	}{
-		"active":                {200, "{" + goodClaims + "}", Verdict{Result: OK, Account: "u-anna", Cause: CauseOK}},
-		"audience array":        {200, "{" + strings.Replace(goodClaims, `"aud":"submission"`, `"aud":["api","submission"]`, 1) + "}", Verdict{Result: OK, Account: "u-anna", Cause: CauseOK}},
+		"active":                {200, "{" + goodClaims + "}", Verdict{Result: OK, Account: "anna@example.test", UniqueID: "u-anna", Cause: CauseOK}},
+		"audience array":        {200, "{" + strings.Replace(goodClaims, `"aud":"submission"`, `"aud":["api","submission"]`, 1) + "}", Verdict{Result: OK, Account: "anna@example.test", UniqueID: "u-anna", Cause: CauseOK}},
 		"inactive":              {200, `{"active":false}`, Verdict{Result: Invalid, Cause: CauseInactive}},
 		"expired":               {200, "{" + strings.Replace(goodClaims, "1800000600", "1800000000", 1) + "}", Verdict{Result: Invalid, Cause: CauseExpired}},
 		"not yet valid":         {200, "{" + strings.Replace(goodClaims, "1799999000", "1800000001", 1) + "}", Verdict{Result: Invalid, Cause: CauseNotYetValid}},
 		"other issuer":          {200, "{" + strings.Replace(goodClaims, "https://id.example.test", "https://evil.example", 1) + "}", Verdict{Result: Invalid, Cause: CauseWrongIssuer}},
 		"other audience":        {200, "{" + strings.Replace(goodClaims, `"aud":"submission"`, `"aud":"api"`, 1) + "}", Verdict{Result: Invalid, Cause: CauseWrongAudience}},
 		"other token type":      {200, "{" + strings.Replace(goodClaims, `"Bearer"`, `"refresh_token"`, 1) + "}", Verdict{Result: Invalid, Cause: CauseWrongTokenType}},
-		"no account claim":      {200, "{" + strings.Replace(goodClaims, `"sub":"u-anna",`, "", 1) + "}", Verdict{Result: Unavailable, Cause: CauseContract}},
-		"numeric account claim": {200, "{" + strings.Replace(goodClaims, `"sub":"u-anna"`, `"sub":42`, 1) + "}", Verdict{Result: Unavailable, Cause: CauseContract}},
+		"no subject":            {200, "{" + strings.Replace(goodClaims, `"sub":"u-anna",`, "", 1) + "}", Verdict{Result: Invalid, Cause: CauseNoUniqueID}},
+		"no account claim":      {200, "{" + strings.Replace(goodClaims, `"username":"anna@example.test",`, "", 1) + "}", Verdict{Result: Unavailable, Cause: CauseContract}},
+		"numeric account claim": {200, "{" + strings.Replace(goodClaims, `"anna@example.test"`, `42`, 1) + "}", Verdict{Result: Unavailable, Cause: CauseContract}},
 		"no active member":      {200, `{"sub":"u-anna"}`, Verdict{Result: Unavailable, Cause: CauseContract}},
 		"not JSON":              {200, `<html>`, Verdict{Result: Unavailable, Cause: CauseContract}},
 		"oversized":             {200, `{"active":true,"x":"` + strings.Repeat("a", maxIntrospectionBytes) + `"}`, Verdict{Result: Unavailable, Cause: CauseContract}},

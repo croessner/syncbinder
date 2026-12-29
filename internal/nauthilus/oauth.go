@@ -162,7 +162,14 @@ func (o *OAuth) decide(raw []byte) Verdict {
 		return unavailable(CauseContract)
 	}
 
-	v := Verdict{Result: OK, Account: account, Scopes: strings.Fields(c.Scope), Cause: CauseOK}
+	// The subject is the stable identifier at the time of the login. A token
+	// without one belongs to no person.
+	subject, ok := claimString(raw, "sub")
+	if !ok || !validAccount(subject) {
+		return invalid(CauseNoUniqueID)
+	}
+
+	v := Verdict{Result: OK, Account: account, UniqueID: subject, Scopes: strings.Fields(c.Scope), Cause: CauseOK}
 
 	if c.Exp != nil {
 		if at, err := c.Exp.Float64(); err == nil {

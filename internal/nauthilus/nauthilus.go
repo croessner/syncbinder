@@ -38,7 +38,7 @@ const (
 type Verdict struct {
 	Result Result
 	// Account is the canonical name, UniqueID the value of the attribute that
-	// Nauthilus names in unique_user_id_field. A token check knows no UniqueID.
+	// Nauthilus names in unique_user_id_field, or the subject of a token.
 	Account, UniqueID string
 	DisplayName       string
 	Groups            []string
