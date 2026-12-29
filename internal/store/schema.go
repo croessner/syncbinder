@@ -55,6 +55,7 @@ CREATE TABLE accounts (
 	seen      timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (tenant, id),
 	UNIQUE (tenant, subject));
+CREATE UNIQUE INDEX accounts_places ON accounts (tenant, lower(name)) WHERE kind IN (1, 2); -- events name them by it
 CREATE INDEX accounts_zones ON accounts (zones);
 CREATE INDEX accounts_groups ON accounts USING gin (groups);
 

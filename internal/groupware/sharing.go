@@ -116,6 +116,12 @@ const shareWith = "shareWith"
 
 // known refuses principals that nobody has heard of.
 func (w *Writer) known(ctx context.Context, principals []string, have map[string]Rights) error {
+	if slices.ContainsFunc(principals, func(id string) bool {
+		return strings.HasPrefix(id, store.RoomPrefix) || id == store.Everybody && !w.General
+	}) {
+		return &Refusal{Kind: ErrForbidden, Property: shareWith, Text: "nothing can be shared with a room, and only the administration shares with everybody"}
+	}
+
 	principals = slices.DeleteFunc(principals, func(id string) bool { return have[id] != 0 })
 
 	found, err := w.whole.Principals(ctx, principals)
@@ -124,10 +130,6 @@ func (w *Writer) known(ctx context.Context, principals []string, have map[string
 	}
 
 	for _, id := range principals {
-		if strings.HasPrefix(id, store.RoomPrefix) || id == store.Everybody && !w.General {
-			return &Refusal{Kind: ErrForbidden, Property: shareWith, Text: "nothing can be shared with a room, and only the administration shares with everybody"}
-		}
-
 		if !slices.ContainsFunc(found, func(p store.Principal) bool { return p.ID == id }) {
 			return invalid(shareWith+"/"+jsobj.Pointer(PublicID(id)), "does not exist")
 		}

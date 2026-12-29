@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -186,9 +187,9 @@ func (c *Client) ask(ctx context.Context, method string, at *url.URL, depth stri
 	var all []found
 
 	for _, r := range n.All(davxml.DAV, "response") {
-		href, err := at.Parse(r.Get(davxml.DAV, "href").Value())
+		href, err := parse(at, r.Get(davxml.DAV, "href").Value())
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("%s names an address that cannot be read", at.Redacted())
 		}
 
 		f := found{href, davxml.New(davxml.DAV, "prop")}
@@ -205,6 +206,24 @@ func (c *Client) ask(ctx context.Context, method string, at *url.URL, depth stri
 	}
 
 	return all, nil
+}
+
+var stray = regexp.MustCompile(`%([^0-9A-Fa-f]|[0-9A-Fa-f][^0-9A-Fa-f]|[0-9A-Fa-f]?$)`)
+
+// parse reads an address, also of a server that forgets to escape a percent
+// sign.
+func parse(at *url.URL, href string) (*url.URL, error) {
+	u, err := at.Parse(href)
+	for range strings.Count(href, "%") {
+		if err == nil {
+			break
+		}
+
+		href = stray.ReplaceAllString(href, "%25$1")
+		u, err = at.Parse(href)
+	}
+
+	return u, err
 }
 
 var errNotDAV = errors.New("does not answer like a calendar or contacts server")

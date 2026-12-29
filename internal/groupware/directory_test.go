@@ -94,6 +94,10 @@ func TestDirectory(t *testing.T) {
 
 	put("All", groupware.Changed{Written: 1, Removed: 1})
 
+	if _, err := max.s.PutDirectory(t.Context(), max.u.Tenant, "All", nil); err == nil {
+		t.Error("nobody is left, and that counts")
+	}
+
 	after := guest.items(store.Contact)
 	if len(after) != 449 || guest.collections(store.AddressBook)[0].Data["name"] != "All" {
 		t.Error(len(after), guest.collections(store.AddressBook)[0].Data)

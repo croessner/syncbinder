@@ -93,8 +93,13 @@ func (k *Checker) person(ctx context.Context, account string) (v nauthilus.Verdi
 
 		cancel()
 
-		if v.Result != nauthilus.Unavailable {
+		// An answer without an identifier is one too: it is no person.
+		if v.Result != nauthilus.Unavailable || v.Cause == nauthilus.CauseNoUniqueID || v.Cause == nauthilus.CauseContract {
 			return v, attributes, nil
+		}
+
+		if n == tries-1 {
+			break
 		}
 
 		select {

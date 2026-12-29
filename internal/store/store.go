@@ -41,6 +41,8 @@ var (
 	// ErrAttribute is a subject from another attribute than before, which
 	// cannot be compared.
 	ErrAttribute = errors.New("the stable identifier comes from another attribute than before")
+	// ErrTaken is an address that another room has.
+	ErrTaken = errors.New("another room has the address")
 )
 
 // Kind is a kind of object that clients follow the changes of.
@@ -114,6 +116,8 @@ func wrap(err error) error {
 		return nil
 	case errors.Is(err, pgx.ErrNoRows):
 		return ErrNotFound
+	case errors.As(err, &pg) && pg.ConstraintName == "accounts_places":
+		return ErrTaken
 	case errors.As(err, &pg):
 		return fmt.Errorf("%w: error %s, constraint %q", ErrDatabase, pg.Code, pg.ConstraintName)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

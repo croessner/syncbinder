@@ -99,6 +99,10 @@ type Changed struct{ Written, Removed, Refused int }
 // PutDirectory makes the address book of the organization have these people and
 // no others.
 func (s *Service) PutDirectory(ctx context.Context, t *Tenant, name string, people []Contact) (n Changed, err error) {
+	if len(people) == 0 {
+		return n, errors.New("an organization without anybody") // more likely an error elsewhere
+	}
+
 	a, err := s.Store.PutPlace(ctx, t.Name, &store.Account{Person: store.Person{Subject: directorySubject, Name: name, Display: name}, Kind: store.Directory})
 	if err != nil {
 		return n, err

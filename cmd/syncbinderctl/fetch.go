@@ -165,8 +165,13 @@ func (f *fetching) copyAll(cmd *cobra.Command, all []*davclient.Collection) erro
 			continue
 		}
 
-		if err := f.copy(cmd.Context(), one); err != nil {
+		left, err := f.copy(cmd.Context(), one)
+		if err != nil {
 			return errors.Join(fmt.Errorf("%s: %w", one.Path(), err), f.show(cmd))
+		}
+
+		if left > 0 {
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s: %d objects hold nothing that can be copied\n", one.Path(), left)
 		}
 	}
 
@@ -183,11 +188,12 @@ func (f *fetching) show(cmd *cobra.Command) error {
 	return f.table(cmd.OutOrStdout(), raw, f.rows...)
 }
 
-// copy copies one collection.
-func (f *fetching) copy(ctx context.Context, from *davclient.Collection) error {
+// copy copies one collection. left is how many objects were read and neither
+// copied nor refused.
+func (f *fetching) copy(ctx context.Context, from *davclient.Collection) (left int, err error) {
 	reports := map[string]*davserver.Report{}
 
-	_, err := f.from.Objects(ctx, from, func(texts []string) error {
+	left, err = f.from.Objects(ctx, from, func(texts []string) error {
 		sorted := map[string][]string{}
 
 		for _, t := range texts {
@@ -215,6 +221,7 @@ func (f *fetching) copy(ctx context.Context, from *davclient.Collection) error {
 	for _, kind := range []string{kindCalendar, kindTasks, kindContacts} {
 		if r := reports[kind]; r != nil {
 			f.rows = append(f.rows, reportRows(from.Path()+" ("+kind+")", r)...)
+			left -= r.Added + r.Replaced + r.Unchanged + len(r.Refused)
 		}
 	}
 
@@ -222,7 +229,7 @@ func (f *fetching) copy(ctx context.Context, from *davclient.Collection) error {
 		f.rows = append(f.rows, reportRows(from.Path()+" ("+generalKind(from)+", empty)", &davserver.Report{})...)
 	}
 
-	return err
+	return left, err
 }
 
 func generalKind(from *davclient.Collection) string {

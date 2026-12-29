@@ -168,6 +168,31 @@ func TestShare(t *testing.T) {
 	}
 }
 
+// Only the administration decides what everybody may.
+func TestShareWithEverybody(t *testing.T) {
+	max := newFixture(t)
+	c := max.collections(store.Calendar)[0]
+
+	give := func(rights groupware.Rights) error {
+		return max.write(func(ctx context.Context, w *groupware.Writer) error {
+			w.General = true
+
+			return w.Share(ctx, c, map[string]groupware.Rights{store.Everybody: rights})
+		})
+	}
+
+	if err := give(groupware.MayReadFreeBusy); err != nil {
+		t.Fatal(err)
+	}
+
+	refused(t, max.share(c, store.Everybody, all), groupware.ErrForbidden)
+	refused(t, max.share(c, store.Everybody, 0), groupware.ErrForbidden)
+
+	if err := give(0); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestSharedCollection(t *testing.T) {
 	owner := newFixture(t)
 	eve := owner.person("eve")

@@ -70,6 +70,10 @@ func (f *fakePasswords) Person(ctx context.Context, name string, facts nauthilus
 		return v, nil
 	}
 
+	if v.UniqueID == "" {
+		return nauthilus.Verdict{Result: nauthilus.Unavailable, Cause: nauthilus.CauseNoUniqueID}, nil
+	}
+
 	return v, map[string][]string{"sn": {"Muster"}, "givenName": {"Max"}, "mail": {" m@example.org ", "nonsense"}, "phone": {"1", "2"}}
 }
 
@@ -305,6 +309,13 @@ func TestPeople(t *testing.T) {
 	}
 
 	if got, err = k.People(t.Context(), config.DirectoryAttributes{}); err != nil || !slices.Equal(got[0].Mails, []string{"max@example.org"}) {
+		t.Errorf("%+v %v", got, err)
+	}
+
+	// A service is listed too, and is no person.
+	p.people["service"] = &person{}
+
+	if got, err = k.People(t.Context(), config.DirectoryAttributes{}); err != nil || len(got) != 1 {
 		t.Errorf("%+v %v", got, err)
 	}
 

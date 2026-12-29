@@ -62,6 +62,8 @@ func (s *Service) PutPlace(ctx context.Context, t *Tenant, p Place) error {
 	a, err := s.Store.PutPlace(ctx, t.Name, &store.Account{Person: store.Person{Subject: p.Subject, Name: p.Address, Display: p.Name}, Kind: p.Kind, About: p.About})
 	if errors.Is(err, store.ErrAttribute) {
 		return &Refusal{Kind: ErrExists, Property: "kind", Text: "it is something else already"}
+	} else if errors.Is(err, store.ErrTaken) {
+		return addressTaken
 	} else if err != nil {
 		return err
 	}
@@ -113,21 +115,21 @@ func (s *Service) zoneKnown(ctx context.Context, name string) error {
 // unused refuses an address that belongs to somebody else, and another one for a
 // room that has one: the events it takes part in name it by that.
 func (s *Service) unused(ctx context.Context, t *Tenant, p Place) error {
-	taken := &Refusal{Kind: ErrExists, Property: "address", Text: "it belongs to somebody else, or the subject to another address"}
-
 	if _, err := s.Store.AccountNamed(ctx, t.Name, p.Address); err == nil {
-		return taken
+		return addressTaken
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 
 	all, err := s.Store.Places(ctx, t.Name)
 	if slices.ContainsFunc(all, func(a *store.Account) bool { return (a.Subject == p.Subject) != strings.EqualFold(a.Name, p.Address) }) {
-		return taken
+		return addressTaken
 	}
 
 	return err
 }
+
+var addressTaken = &Refusal{Kind: ErrExists, Property: "address", Text: "it belongs to somebody else, or the subject to another address"}
 
 // Hand gives a message that is no mail to the account that it is for: to a
 // room, or to the organizer whom a room answers. It reports whether it arrived.
@@ -171,7 +173,7 @@ func (w *Writer) book(ctx context.Context, calendar, from string, organizer *Use
 		return err
 	}
 
-	if old, err := w.outdated(ctx, m, organizer); err != nil || old {
+	if old, err := w.overtaken(ctx, m, organizer); err != nil || old {
 		return err
 	}
 
@@ -187,8 +189,13 @@ func (w *Writer) book(ctx context.Context, calendar, from string, organizer *Use
 	}
 
 	for _, d := range drafts {
-		if d.New != nil && d.New.Data["status"] == "cancelled" {
+		switch {
+		case d.New == nil:
+		case d.New.Data["status"] == "cancelled":
 			d.New = nil // nobody needs to know what did not take place here
+		case d.New.Data["privacy"] == "secret":
+			d.New.Data = jsobj.Clone(d.New.Data)
+			d.New.Data["privacy"] = "private" // that the room is taken is no secret
 		}
 	}
 
@@ -210,17 +217,17 @@ func (w *Writer) book(ctx context.Context, calendar, from string, organizer *Use
 	return nil
 }
 
-// outdated reports whether m is a request, and the organizer cancelled or changed the event since
-// the message. The room forgets what it does not take part in, and a message can
-// arrive late or twice.
-func (w *Writer) outdated(ctx context.Context, m *understood, organizer *User) (bool, error) {
-	if m.method != itip.Request {
+// overtaken reports whether the event of the organizer says something else by
+// now than the message. The room forgets what it does not take part in, and a
+// message can arrive late, twice or before an older one.
+func (w *Writer) overtaken(ctx context.Context, m *understood, organizer *User) (bool, error) {
+	if m.method != itip.Request && m.method != itip.Cancel {
 		return false, nil
 	}
 
 	v, err := w.whole.Beside(ctx, organizer.Account)
 	if errors.Is(err, store.ErrNotFound) {
-		return true, nil
+		return m.method == itip.Request, nil
 	} else if err != nil {
 		return false, err
 	}
@@ -228,6 +235,10 @@ func (w *Writer) outdated(ctx context.Context, m *understood, organizer *User) (
 	now, err := v.ItemsWith(ctx, store.Event, jsobj.Text(m.event, "uid"))
 	if err != nil {
 		return false, err
+	}
+
+	if m.method == itip.Cancel {
+		return m.event["recurrenceId"] == nil && slices.ContainsFunc(now, w.invites), nil
 	}
 
 	i := slices.IndexFunc(now, func(i *store.Item) bool { return i.Occurrence == jsobj.Text(m.event, "recurrenceId") })
@@ -243,6 +254,19 @@ func (w *Writer) outdated(ctx context.Context, m *understood, organizer *User) (
 	current, _ := now[i].Data["sequence"].(float64)
 
 	return current > then, nil
+}
+
+// invites reports whether an event takes place and names the room.
+func (w *Writer) invites(i *store.Item) bool {
+	if i.Occurrence != "" || i.Data["status"] == "cancelled" {
+		return false
+	}
+
+	return slices.ContainsFunc(jsobj.Keys(i.Data["participants"]), func(id string) bool {
+		at := jsobj.Text(jsobj.Inner(i.Data["participants"], id), "calendarAddress")
+
+		return slices.ContainsFunc(w.OwnerAddresses(), func(own string) bool { return itip.Same(at, own) })
+	})
 }
 
 // decide accepts or declines the events of a request, all or none, and returns

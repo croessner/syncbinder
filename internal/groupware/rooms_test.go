@@ -7,13 +7,18 @@
 package groupware_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
 )
 
@@ -177,7 +182,11 @@ func TestRooms(t *testing.T) {
 	}
 
 	// Whoever may not see when it is free cannot book it.
-	if err := room.share(room.collections(store.Calendar)[0], store.Everybody, 0); err != nil {
+	if err := room.write(func(ctx context.Context, w *groupware.Writer) error {
+		w.General = true
+
+		return w.Share(ctx, room.collections(store.Calendar)[0], map[string]groupware.Rights{store.Everybody: 0})
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -186,5 +195,137 @@ func TestRooms(t *testing.T) {
 	// Nobody can log in as a room.
 	if err := max.s.Open(t.Context(), &groupware.User{Tenant: max.u.Tenant, Subject: "room_berlin", Attribute: "uid", Name: "berlin@example.org"}, func(string) error { return nil }); err == nil {
 		t.Error("a person is a room")
+	}
+}
+
+// Messages arrive in any order. What the organizer says by now counts.
+func TestRoomOrder(t *testing.T) {
+	max := newFixture(t)
+	max.u.Tenant.Mail = &groupware.Mailing{Language: "en", ProdID: "-//Test//EN", PerDay: 1}
+	max.s.Now = func() time.Time { return time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC) }
+
+	if err := max.s.PutPlace(t.Context(), max.u.Tenant, groupware.Place{Subject: "room_berlin", Kind: store.Room, Address: "berlin@example.org", Name: "Berlin"}); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := max.s.Store.Find(t.Context(), "t", "room_berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	room := &fixture{t, max.s, &groupware.User{Tenant: max.u.Tenant, Subject: a.Subject, Name: a.Name, Account: a.ID, Calendars: true}}
+	booked := func() int { return len(room.items(store.Event)) }
+
+	change := func(edit func(o object)) {
+		t.Helper()
+
+		old := max.one("a")
+		n := *old
+		n.Data = jsobj.Clone(old.Data)
+		edit(n.Data)
+
+		if err := max.send(&groupware.Draft{Old: old, New: &n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	backwards := func(want int) {
+		t.Helper()
+
+		waiting, err := max.s.Store.TakeMails(t.Context(), "t", time.Hour, 10)
+		if err != nil || len(waiting) != want {
+			t.Fatal(len(waiting), err)
+		}
+
+		slices.SortFunc(waiting, func(a, b *store.Mail) int { return b.Created.Compare(a.Created) })
+
+		for _, m := range waiting {
+			if ok, err := max.s.Hand(t.Context(), max.u.Tenant, m); err != nil || !ok {
+				t.Error(m.Method, ok, err)
+			}
+		}
+
+		max.carry()
+	}
+
+	max.book("a", `,"start":"2026-01-05T09:00:00","timeZone":"Europe/Berlin","duration":"PT1H"`, "accepted")
+
+	// The room is taken out and comes back.
+	there := jsobj.Inner(max.one("a").Data["participants"], "r")
+
+	change(func(o object) { delete(jsobj.Inner(o, "participants"), "r") })
+	change(func(o object) {
+		there["participationStatus"], there["expectReply"] = "needs-action", true
+		jsobj.Inner(o, "participants")["r"] = there
+	})
+	backwards(2)
+
+	if got := statusOf(max.one("a"), "Berlin@example.org"); got != "accepted" || booked() != 1 {
+		t.Error(got, booked())
+	}
+
+	// It is taken out for good.
+	change(func(o object) { o["start"] = "2026-01-06T09:00:00" })
+	change(func(o object) { delete(jsobj.Inner(o, "participants"), "r") })
+	backwards(2)
+
+	if booked() != 0 {
+		t.Error(booked(), "bookings")
+	}
+}
+
+// That a room is taken is no secret, but what for is.
+func TestRoomSecret(t *testing.T) {
+	max := newFixture(t)
+	max.u.Tenant.Mail = &groupware.Mailing{Language: "en", ProdID: "-//Test//EN", PerDay: 1}
+	max.s.Now = func() time.Time { return time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC) }
+	eva := max.person("eva")
+
+	if err := max.s.PutPlace(t.Context(), max.u.Tenant, groupware.Place{Subject: "room_berlin", Kind: store.Room, Address: "berlin@example.org", Name: "Berlin"}); err != nil {
+		t.Fatal(err)
+	}
+
+	max.book("a", `,"privacy":"secret","start":"2026-01-05T09:00:00","timeZone":"Etc/UTC","duration":"PT1H"`, "accepted")
+
+	a, err := max.s.Store.Find(t.Context(), "t", "room_berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	room := &fixture{t, max.s, &groupware.User{Tenant: max.u.Tenant, Subject: a.Subject, Name: a.Name, Account: a.ID, Calendars: true}}
+
+	eva.at(room).read(func(ctx context.Context, r *groupware.Reader) error {
+		if all, err := r.Available(ctx, time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 6, 0, 0, 0, 0, time.UTC), false); err != nil || len(all) != 1 {
+			t.Error(all, err)
+		}
+
+		return nil
+	})
+}
+
+// Several calls at once make one room.
+func TestRoomOnce(t *testing.T) {
+	max := newFixture(t)
+
+	var (
+		all  sync.WaitGroup
+		made atomic.Int32
+	)
+
+	for i := range 8 {
+		all.Go(func() {
+			err := max.s.PutPlace(t.Context(), max.u.Tenant, groupware.Place{Subject: fmt.Sprint("room_", i), Kind: store.Room, Address: "attic@example.org", Name: "Attic"})
+			if err == nil {
+				made.Add(1)
+			} else if !errors.Is(err, groupware.ErrExists) {
+				t.Error(err)
+			}
+		})
+	}
+
+	all.Wait()
+
+	if places, err := max.s.Store.Places(t.Context(), "t"); err != nil || len(places) != 1 || made.Load() != 1 {
+		t.Error(len(places), made.Load(), err)
 	}
 }

@@ -376,7 +376,7 @@ These are technical choices too, not confirmed one by one.
 **Rooms and equipment**
 
 - **An account without a person.** A room has one calendar, a mail address that names it in invitations, and nobody can log in as it. The administration creates it. Everybody of the tenant sees when it is taken.
-- **Booked by invitation.** Somebody invites the address of the room. The room answers within seconds: accepted if it is free, declined if not. No mail is sent for it, so the address needs no mailbox. Only people of the same tenant can book.
+- **Booked by invitation.** Somebody invites the address of the room. The room answers within seconds: accepted if it is free, declined if not. No mail is sent for it, so the address needs no mailbox. Only people of the same tenant can book. The way to SwitchPost (`mail.switchpost`) must be set up all the same: without it SyncBinder invites nobody, so a room would not hear of an event either. A room shows when it is taken also for events that are secret, but not what for.
 - **Series.** Conflicts are looked for up to three years ahead. A series that meets another booking in that time is declined as a whole.
 
 **Address book of the organization**

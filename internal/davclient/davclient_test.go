@@ -112,6 +112,23 @@ func TestFolders(t *testing.T) {
 	}
 }
 
+// Some servers forget to escape a percent sign.
+func TestParse(t *testing.T) {
+	at := &url.URL{Scheme: "https", Host: "example.org", Path: "/a/"}
+
+	for href, want := range map[string]string{
+		"b%20c.ics": "/a/b%20c.ics", "100%.ics": "/a/100%25.ics", "/%%/5%": "/%25%25/5%25", "%2/%4g": "/a/%252/%254g",
+	} {
+		if u, err := parse(at, href); err != nil || u.EscapedPath() != want {
+			t.Errorf("%s: %v %v", href, u, err)
+		}
+	}
+
+	if u, err := parse(at, "https://[x"); err == nil {
+		t.Error(u)
+	}
+}
+
 // An outage of one protocol is not a server without it.
 func TestOutage(t *testing.T) {
 	for _, status := range []int{http.StatusServiceUnavailable, http.StatusUnauthorized} {
