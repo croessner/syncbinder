@@ -456,7 +456,7 @@ func (c *ctl) collections() *cobra.Command {
 		return err
 	}
 
-	create := flags(command("create TENANT SUBJECT KIND", "Create a collection of the kind calendar or addressbook", func(cmd *cobra.Command, args []string) error {
+	create := flags(command("create TENANT SUBJECT KIND", "Create a collection of the kind calendar, tasklist or addressbook", func(cmd *cobra.Command, args []string) error {
 		n, err := read(cmd)
 		if err != nil {
 			return err

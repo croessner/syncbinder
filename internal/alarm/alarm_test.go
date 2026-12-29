@@ -59,7 +59,7 @@ func newFixture(t *testing.T) *fixture {
 	f.clock = &alarm.Clock{
 		Service: f.s, Log: slog.New(slog.NewTextHandler(&f.log, nil)),
 		Tenant: &groupware.Tenant{
-			Name: "t", TimeZone: "UTC", CalendarName: "Calendar", AddressBookName: "Contacts", Limits: groupware.DefaultLimits, Mail: &groupware.Mailing{Language: "en", PerDay: 2},
+			Name: "t", TimeZone: "UTC", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: groupware.DefaultLimits, Mail: &groupware.Mailing{Language: "en", PerDay: 2},
 		},
 		Still: func(context.Context, *groupware.User) (bool, error) { return !f.banned.Load(), nil },
 		Count: func(result string) {

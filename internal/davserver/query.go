@@ -72,9 +72,9 @@ func (f calendars) query(q *request, r *groupware.Reader, filter *node) (*node, 
 
 	// Without a simple filter the period is empty: the filter has to see all
 	// that a resource holds.
-	times, simple := quick(filter)
+	times, simple := quick(filter, componentOf(in.c.Kind))
 
-	all, err = q.within(r, all, store.Range{From: times.from, To: times.to, Collections: []string{in.c.ID}})
+	all, err = q.within(r, in.c, all, store.Range{From: times.from, To: times.to})
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func (f calendars) floating(q *request, r *groupware.Reader, c *store.Collection
 
 // quick finds the most common filters, which need no text of the events: all of
 // them, or those in a period.
-func quick(filter *node) (p period, ok bool) {
+func quick(filter *node, component string) (p period, ok bool) {
 	in := filter.Children[0].Children
 
 	if len(in) == 0 {
@@ -154,7 +154,7 @@ func quick(filter *node) (p period, ok bool) {
 	}
 
 	n, _ := in[0].Attr("name")
-	if len(in) != 1 || !in[0].Is(davxml.CalDAV, "comp-filter") || !strings.EqualFold(n, "VEVENT") || len(in[0].Children) > 1 {
+	if len(in) != 1 || !in[0].Is(davxml.CalDAV, "comp-filter") || !strings.EqualFold(n, component) || len(in[0].Children) > 1 {
 		return p, false
 	}
 
@@ -207,7 +207,7 @@ func (m *matcher) hits(p period) (map[string]bool, error) {
 
 	for _, s := range m.series {
 		if err := s.Each(p.from, p.to, func(o jscal.Occurrence) bool {
-			hit := p.touches(o.Start, o.End)
+			hit := p.concerns(o)
 			if hit {
 				found[idOf(o)] = true
 			}
@@ -283,7 +283,7 @@ func (m *matcher) overlaps(n *node, c, parent *contentline.Component) bool {
 	p, _ := parseRange(n)
 
 	switch c.Name {
-	case "VEVENT":
+	case "VEVENT", "VTODO":
 		found, err := m.hits(p)
 		if err != nil {
 			m.err = err
@@ -353,6 +353,10 @@ func (m *matcher) alarm(p period, c, event *contentline.Component) bool {
 
 	for _, s := range m.series {
 		if err := s.Each(from, to, func(o jscal.Occurrence) bool {
+			if o.Start.IsZero() {
+				return true // a task without a time
+			}
+
 			t := o.Start
 			if trigger.Param("RELATED") == "END" {
 				t = o.End
@@ -454,6 +458,10 @@ func (f calendars) freeBusy(ctx context.Context, q *request) error {
 		busy.Add("DTSTAMP", stamp(r.Now))
 		busy.Add("DTSTART", stamp(p.from))
 		busy.Add("DTEND", stamp(p.to))
+
+		if s.c.Kind != store.Calendar {
+			return nil // tasks take no time
+		}
 
 		// What others set for themselves says nothing about the owner's time.
 		if r.IsOwner() && jsobj.Text(s.c.Data, "includeInAvailability") == "none" {

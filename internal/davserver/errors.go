@@ -90,7 +90,7 @@ func (q *request) explain(err error) *failure {
 // collectionName returns the name of a collection of the user.
 func (q *request) collectionName(id string) (name string, err error) {
 	err = q.read(func(r *groupware.Reader) error {
-		all, err := r.Collections(q.ctx, q.collection)
+		all, err := q.collections(r)
 
 		for _, c := range all {
 			if c.ID == id {

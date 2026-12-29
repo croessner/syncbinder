@@ -55,9 +55,14 @@ const (
 	// somebody shared something or does so no longer.
 	EventNotice
 	ShareNotice
+	TaskList
+	Task
 
 	kinds = iota
 )
+
+// Scheduled reports whether the objects of this kind are events or tasks.
+func (k Kind) Scheduled() bool { return k == Event || k == Task }
 
 // Of is the kind of the objects in a collection of this kind.
 func (k Kind) Of() Kind { return k + 1 }

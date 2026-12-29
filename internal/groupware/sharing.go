@@ -162,6 +162,10 @@ func (w *Writer) tell(ctx context.Context, c *store.Collection, name any, who st
 		return nil // did it themselves
 	}
 
+	if typeNames[c.Kind] == "" {
+		return nil // JMAP does not show it yet
+	}
+
 	w.sent = true
 
 	rights := func(r Rights) any {

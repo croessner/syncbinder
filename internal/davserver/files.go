@@ -30,7 +30,7 @@ const maxProperties = 10_000_000
 var ErrFile = errors.New("the file cannot be read")
 
 func (f Files) format(k store.Kind) format {
-	if k == store.Calendar {
+	if k != store.AddressBook {
 		return calendars{f.ProdID}
 	}
 
@@ -44,7 +44,7 @@ func (f Files) Export(ctx context.Context, r *groupware.Reader, c *store.Collect
 		return "", "", err
 	}
 
-	if c.Kind == store.Calendar {
+	if c.Kind != store.AddressBook {
 		events, err := embed(ctx, r, items)
 		if err != nil {
 			return "", "", err
@@ -99,7 +99,7 @@ func pieces(k store.Kind, text string) ([]piece, error) {
 		switch {
 		case k == store.AddressBook && c.Name == "VCARD":
 			found = append(found, piece{contentline.Unescape(c.Value("UID")), c.String()})
-		case k == store.Calendar && c.Name == "VCALENDAR":
+		case k != store.AddressBook && c.Name == "VCALENDAR":
 			found = append(found, events(c)...)
 		default:
 			return nil, fmt.Errorf("%w: it has a %s", ErrFile, c.Name)

@@ -61,7 +61,7 @@ func newFixture(t *testing.T) *fixture {
 	limits.FileBytes = 100_000
 
 	f.u = &groupware.User{Subject: "max-1", Attribute: "uid", Name: "max@example.org", DisplayName: "Max", Calendars: true, Contacts: true, Tenant: &groupware.Tenant{
-		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", AddressBookName: "Contacts", Limits: limits,
+		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: limits,
 	}}
 	if err := f.s.Open(t.Context(), f.u, nil); err != nil {
 		t.Fatal(err)

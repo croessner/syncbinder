@@ -96,7 +96,7 @@ func (q *request) each(all []*resource, data bool, f func(*resource) (bool, erro
 		}
 
 		if len(uids) > 0 {
-			items, err := part[0].r.ItemsWith(q.ctx, q.collection.Of(), uids...)
+			items, err := part[0].r.ItemsWith(q.ctx, part[0].c.Kind.Of(), uids...)
 			if err != nil {
 				return err
 			}
@@ -268,8 +268,10 @@ func (q *request) answerQuery(all []*resource, most int, keep func(*resource) (b
 }
 
 // within returns the resources that may have something in the range.
-func (q *request) within(r *groupware.Reader, all []*resource, in store.Range) ([]*resource, error) {
-	uids, err := r.UIDsIn(q.ctx, q.collection.Of(), in)
+func (q *request) within(r *groupware.Reader, c *store.Collection, all []*resource, in store.Range) ([]*resource, error) {
+	in.Collections = []string{c.ID}
+
+	uids, err := r.UIDsIn(q.ctx, c.Kind.Of(), in)
 	if err != nil {
 		return nil, err
 	}

@@ -118,7 +118,7 @@ var common = map[davxml.Name]property{
 			n.Add(dav("privilege", davxml.New(davxml.CalDAV, p)))
 		}
 
-		if q.collection == store.Calendar && s.at.level == atCollection {
+		if s.at.level == atCollection && s.c.Kind == store.Calendar {
 			n.Add(dav("privilege", davxml.New(davxml.CalDAV, "read-free-busy")))
 		}
 
@@ -447,7 +447,7 @@ func (q *request) members(s *resource) (all []*resource, err error) {
 	case atHomes:
 		add(address{level: atHome, account: q.person.Account})
 	case atHome:
-		found, err := s.r.Collections(q.ctx, q.collection)
+		found, err := q.collections(s.r)
 		if err != nil {
 			return nil, err
 		}

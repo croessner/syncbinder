@@ -94,10 +94,10 @@ type Tenant struct {
 	// TimeZone counts for events without a zone, if neither the calendar nor
 	// its owner has one.
 	TimeZone string
-	// CalendarName and AddressBookName are the names of what a new account
-	// starts with.
-	CalendarName, AddressBookName string
-	Limits                        Limits
+	// CalendarName, TaskListName and AddressBookName are the names of what a new
+	// account starts with.
+	CalendarName, TaskListName, AddressBookName string
+	Limits                                      Limits
 	// Directory finds persons who were never here; it may be nil.
 	Directory Directory
 	// ByName makes the account name the ID of a person in JMAP, as a mail store
@@ -183,12 +183,15 @@ type User struct {
 
 // May reports whether the login is good for a kind.
 func (u *User) May(k store.Kind) bool {
-	if k == store.Calendar || k == store.Event {
-		return u.Calendars
+	if k == store.AddressBook || k == store.Contact {
+		return u.Contacts
 	}
 
-	return u.Contacts
+	return u.Calendars
 }
+
+// Collections are the kinds of collections.
+var Collections = []store.Kind{store.Calendar, store.TaskList, store.AddressBook}
 
 // Addresses are the calendar addresses of the user.
 func (u *User) Addresses() []string { return AddressesOf(u.Name) }
@@ -226,9 +229,10 @@ func (s *Service) Open(ctx context.Context, u *User, renamed func(before string)
 		}
 
 		_, err1 := w.AddCollection(ctx, store.Calendar, "default", Object{"name": u.Tenant.CalendarName})
-		_, err2 := w.AddCollection(ctx, store.AddressBook, "default", Object{"name": u.Tenant.AddressBookName})
+		_, err2 := w.AddCollection(ctx, store.TaskList, "tasks", Object{"name": u.Tenant.TaskListName})
+		_, err3 := w.AddCollection(ctx, store.AddressBook, "default", Object{"name": u.Tenant.AddressBookName})
 
-		return errors.Join(err1, err2)
+		return errors.Join(err1, err2, err3)
 	})
 }
 

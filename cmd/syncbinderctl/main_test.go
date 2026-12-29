@@ -38,7 +38,7 @@ func newFixture(t *testing.T) *fixture {
 	a := &admin.Admin{Service: s, Files: davserver.Files{Service: s, ProdID: "-//Test//EN"}, Log: slog.New(slog.NewTextHandler(&f.log, nil))}
 
 	for _, name := range []string{"one", "two"} {
-		a.Tenants = append(a.Tenants, &groupware.Tenant{Name: name, TimeZone: "Europe/Berlin", CalendarName: "Calendar", AddressBookName: "Contacts", Limits: groupware.DefaultLimits})
+		a.Tenants = append(a.Tenants, &groupware.Tenant{Name: name, TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: groupware.DefaultLimits})
 	}
 
 	f.file("read", "synthetic-token-that-reads")
@@ -102,7 +102,7 @@ const events = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:PUBLISH\r\n
 
 const cards = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Jane Doe\r\nN:Doe;Jane;;;\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nUID:c2\r\nFN:Max\r\nEND:VCARD\r\n"
 
-var defaults = regexp.MustCompile(`(?m)^(\S+)\s+(calendar|addressbook)\s+default `)
+var defaults = regexp.MustCompile(`(?m)^(\S+)\s+(calendar|tasklist|addressbook)\s+default `)
 
 func (f *fixture) ids(tenant, subject string) (calendar, book string) {
 	f.Helper()

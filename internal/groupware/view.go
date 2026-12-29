@@ -29,7 +29,7 @@ var personal = []string{"keywords", "color", "freeBusyStatus", "useDefaultAlerts
 // the draft, section 3.4.3 of JSCalendar).
 var basic = []string{
 	"@type", "version", "uid", "relatedTo", "prodId", "created", "updated", "sequence", "privacy", "isDraft", "start", "timeZone", "endTimeZone", "duration",
-	"showWithoutTime", "status", "recurrenceId", "recurrenceIdTimeZone", "recurrenceRule", "recurrenceOverrides", "excluded",
+	"showWithoutTime", "status", "due", "estimatedDuration", "recurrenceId", "recurrenceIdTimeZone", "recurrenceRule", "recurrenceOverrides", "excluded",
 }
 
 const overrides = "recurrenceOverrides"
@@ -182,7 +182,7 @@ func (r *Reader) asSeen(i *store.Item, own Object) *store.Item {
 	n.Whole = i
 	n.In = slices.DeleteFunc(slices.Clone(i.In), func(id string) bool { return r.rights[id]&MayReadItems == 0 })
 
-	if i.Kind != store.Event {
+	if !i.Kind.Scheduled() {
 		return &n
 	}
 
@@ -303,7 +303,7 @@ func (r *Reader) see(ctx context.Context, items []*store.Item, err error) ([]*st
 
 	var own map[string]Object
 
-	if items[0].Kind == store.Event {
+	if items[0].Kind.Scheduled() {
 		ids := make([]string, len(items))
 		for n, i := range items {
 			ids[n] = i.ID

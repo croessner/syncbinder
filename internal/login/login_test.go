@@ -99,7 +99,7 @@ func newChecker(t *testing.T) (*Checker, *fakePasswords, *fakeTokens) {
 	}}
 
 	k := &Checker{
-		Tenant:  &groupware.Tenant{Name: "t", TimeZone: "Etc/UTC", CalendarName: "a", AddressBookName: "b", Limits: groupware.DefaultLimits},
+		Tenant:  &groupware.Tenant{Name: "t", TimeZone: "Etc/UTC", CalendarName: "a", TaskListName: "Tasks", AddressBookName: "b", Limits: groupware.DefaultLimits},
 		Count:   func(string, string, string) {},
 		service: groupware.New(storetest.Open(t)), log: slog.New(slog.DiscardHandler), password: p, now: func() time.Time { return now },
 		token: map[string]tokens{config.JMAP: o, config.CalDAV: o}, known: map[[32]byte]entry{},

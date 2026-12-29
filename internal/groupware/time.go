@@ -100,40 +100,11 @@ func (s *Service) Renew(ctx context.Context, a *store.Account) error {
 			return err
 		}
 
-		items, err := c.ItemsIn(ctx, store.Event, store.Range{})
-		if err != nil {
+		differs := map[string]bool{}
+		differ := func(name string) bool { return caltime.Differ(name, before, after) }
+
+		if err := errors.Join(renew(ctx, c, store.Calendar, differs, differ), renew(ctx, c, store.TaskList, differs, differ)); err != nil {
 			return err
-		}
-
-		differs, done := map[string]bool{}, map[string]bool{}
-
-		for _, i := range items {
-			zones := map[string]bool{}
-			zonesOf(i.Data, zones)
-
-			for name := range zones {
-				if _, known := differs[name]; !known {
-					differs[name] = caltime.Differ(name, before, after)
-				}
-			}
-
-			if done[i.UID] || !slices.ContainsFunc(jsobj.SortedKeys(zones), func(name string) bool { return differs[name] }) {
-				continue
-			}
-
-			done[i.UID] = true
-
-			entries, err := c.EntriesWith(ctx, store.Calendar, i.UID)
-			if err != nil {
-				return err
-			}
-
-			for _, e := range entries {
-				e.Minor = true
-				if err := c.PutEntry(ctx, store.Event, e, e.Secret()); err != nil {
-					return err
-				}
-			}
 		}
 
 		c.Zones = version
@@ -145,6 +116,48 @@ func (s *Service) Renew(ctx context.Context, a *store.Account) error {
 	}
 
 	return s.Store.StirClocks(ctx, a.Tenant, []int64{a.ID}) // the alerts may ring at other times
+}
+
+// renew gives the resources in the collections of a kind new ETags if their
+// zones differ. differs collects what differ found out.
+func renew(ctx context.Context, c *store.Change, k store.Kind, differs map[string]bool, differ func(string) bool) error {
+	items, err := c.ItemsIn(ctx, k.Of(), store.Range{})
+	if err != nil {
+		return err
+	}
+
+	done := map[string]bool{}
+
+	for _, i := range items {
+		zones := map[string]bool{}
+		zonesOf(i.Data, zones)
+
+		for name := range zones {
+			if _, known := differs[name]; !known {
+				differs[name] = differ(name)
+			}
+		}
+
+		if done[i.UID] || !slices.ContainsFunc(jsobj.SortedKeys(zones), func(name string) bool { return differs[name] }) {
+			continue
+		}
+
+		done[i.UID] = true
+
+		entries, err := c.EntriesWith(ctx, k, i.UID)
+		if err != nil {
+			return err
+		}
+
+		for _, e := range entries {
+			e.Minor = true
+			if err := c.PutEntry(ctx, k.Of(), e, e.Secret()); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 // RenewAll moves some of the accounts that are behind to the active version. It

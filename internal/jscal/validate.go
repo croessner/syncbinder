@@ -374,6 +374,30 @@ func together(e Object) error {
 		}
 	}
 
+	if err := timely(e); err != nil {
+		return err
+	}
+
+	addressed := false
+
+	all, _ := e["participants"].(Object)
+	for _, p := range all {
+		addressed = addressed || jsobj.Get(Object{"p": p}, "p", "calendarAddress") != nil
+	}
+
+	if _, organized := e["organizerCalendarAddress"]; organized != addressed {
+		return jsschema.Wrong("organizerCalendarAddress", "must be set if and only if a participant has a calendar address")
+	}
+
+	if id, ok := e["mainLocationId"].(string); ok && jsobj.Get(e, "locations", id) == nil {
+		return jsschema.Wrong("mainLocationId", "names no location")
+	}
+
+	return nil
+}
+
+// timely checks the times, and that nothing depends on one that is not there.
+func timely(e Object) error {
 	for _, name := range []string{"start", "due"} {
 		if v, _ := e[name].(string); v != "" {
 			if l, err := caltime.ParseLocal(v); err != nil || !l.InRange() {
@@ -392,21 +416,6 @@ func together(e Object) error {
 		if e["showWithoutTime"] == true {
 			return jsschema.Wrong("showWithoutTime", "not allowed without a time")
 		}
-	}
-
-	addressed := false
-
-	all, _ := e["participants"].(Object)
-	for _, p := range all {
-		addressed = addressed || jsobj.Get(Object{"p": p}, "p", "calendarAddress") != nil
-	}
-
-	if _, organized := e["organizerCalendarAddress"]; organized != addressed {
-		return jsschema.Wrong("organizerCalendarAddress", "must be set if and only if a participant has a calendar address")
-	}
-
-	if id, ok := e["mainLocationId"].(string); ok && jsobj.Get(e, "locations", id) == nil {
-		return jsschema.Wrong("mainLocationId", "names no location")
 	}
 
 	return nil

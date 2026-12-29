@@ -170,7 +170,7 @@ func (b *batch) check(ctx context.Context, d *Draft) error {
 	}
 
 	n.Kind = b.kind
-	n.Private, n.Secret = b.kind == store.Event && privacy(n.Data) == "private", b.kind == store.Event && privacy(n.Data) == "secret"
+	n.Private, n.Secret = b.kind.Scheduled() && privacy(n.Data) == "private", b.kind.Scheduled() && privacy(n.Data) == "secret"
 
 	if err := b.checkPlaces(n); err != nil {
 		return err
@@ -244,7 +244,7 @@ func (b *batch) count(d *Draft, items, files int64) error {
 }
 
 // placesOf are the properties in JMAP that name the collections of an item.
-var placesOf = map[store.Kind]string{store.Event: "calendarIds", store.Contact: "addressBookIds"}
+var placesOf = map[store.Kind]string{store.Event: "calendarIds", store.Task: "taskListIds", store.Contact: "addressBookIds"}
 
 func errNowhere(k store.Kind) error { return invalid(placesOf[k], "at least one is needed") }
 
@@ -317,6 +317,10 @@ func (w *Writer) examine(n *store.Item) error {
 		return jscard.Validate(n.Data, w.Rules)
 	}
 
+	if jscal.IsTask(n.Data) != (n.Kind == store.Task) {
+		return invalid("@type", "of another kind than the collection is for")
+	}
+
 	if err := jscal.Validate(n.Data, w.Rules); err != nil {
 		return err
 	}
@@ -344,7 +348,7 @@ func (w *Writer) examine(n *store.Item) error {
 		return invalid("recurrenceRule", "%v", err)
 	}
 
-	if n.Starts.Before(caltime.Min.In(time.UTC).AddDate(0, 0, -3)) {
+	if !n.Starts.IsZero() && n.Starts.Before(caltime.Min.In(time.UTC).AddDate(0, 0, -3)) {
 		return invalid("start", "too early")
 	}
 
@@ -444,7 +448,7 @@ func privacy(o Object) string {
 // privacy refuses all changes of a UID whose events would differ in it.
 func (b *batch) privacy(drafts []*Draft) {
 	for uid, items := range b.final {
-		if b.kind != store.Event || !slices.ContainsFunc(items, func(i *store.Item) bool { return privacy(i.Data) != privacy(items[0].Data) }) {
+		if !b.kind.Scheduled() || !slices.ContainsFunc(items, func(i *store.Item) bool { return privacy(i.Data) != privacy(items[0].Data) }) {
 			continue
 		}
 
@@ -595,7 +599,7 @@ func (w *Writer) FreeName(ctx context.Context, c *store.Collection, uid string) 
 
 // freeName finds a name for the resource of a UID.
 func (w *Writer) freeName(ctx context.Context, k store.Kind, collection, uid string) (string, error) {
-	end := map[store.Kind]string{store.Event: ".ics", store.Contact: ".vcf"}[k]
+	end := map[store.Kind]string{store.Event: ".ics", store.Task: ".ics", store.Contact: ".vcf"}[k]
 
 	name := uid
 	if !plainName.MatchString(uid) {

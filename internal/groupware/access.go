@@ -20,7 +20,7 @@ import (
 // Rights are what somebody may do in a collection.
 type Rights int32
 
-// The rights. Those of an address book are MayReadItems, MayWriteAll, MayShare
+// The rights. A task list has all but MayReadFreeBusy. Those of an address book are MayReadItems, MayWriteAll, MayShare
 // and MayDelete.
 const (
 	MayReadFreeBusy Rights = 1 << iota
@@ -50,6 +50,15 @@ var rightsOf = map[store.Kind][]right{
 		{"mayRSVP", MayRSVP, MayReadFreeBusy | MayReadItems},
 		{"mayShare", MayShare, MayReadFreeBusy | MayReadItems},
 		{"mayDelete", MayDelete, MayReadFreeBusy | MayReadItems},
+	},
+	store.TaskList: {
+		{"mayReadItems", MayReadItems, 0},
+		{"mayWriteAll", MayWriteAll, MayReadItems | MayWriteOwn | MayUpdatePrivate | MayRSVP},
+		{"mayWriteOwn", MayWriteOwn, MayReadItems},
+		{"mayUpdatePrivate", MayUpdatePrivate, MayReadItems},
+		{"mayRSVP", MayRSVP, MayReadItems},
+		{"mayShare", MayShare, MayReadItems},
+		{"mayDelete", MayDelete, MayReadItems},
 	},
 	store.AddressBook: {
 		{"mayRead", MayReadItems, 0},
@@ -278,7 +287,7 @@ func (r *Reader) admit(ctx context.Context) error {
 	}
 
 	if r.delegate {
-		for _, k := range []store.Kind{store.Calendar, store.AddressBook} {
+		for _, k := range Collections {
 			all, err := r.whole.Collections(ctx, k)
 			if err != nil {
 				return err
@@ -400,10 +409,10 @@ type Host struct {
 	*store.Account
 
 	// Kinds of the collections in which the user may read, Subscribed whether
-	// they want to see any of them.
-	Calendars, Contacts bool
-	Subscribed          bool
-	Delegate            bool
+	// they want to see any of the calendars and address books.
+	Calendars, TaskLists, Contacts bool
+	Subscribed                     bool
+	Delegate                       bool
 	// FreeBusy says whether the user may ask when the person is busy.
 	FreeBusy bool
 }
@@ -445,6 +454,12 @@ func (h *Host) add(u *User, g *store.Grant) {
 	h.FreeBusy = h.FreeBusy || g.Kind == store.Calendar && (g.Delegate || Rights(g.Rights)&MayReadFreeBusy != 0)
 
 	if !u.May(g.Kind) || !g.Delegate && Rights(g.Rights)&MayReadItems == 0 {
+		return
+	}
+
+	if g.Kind == store.TaskList { // JMAP does not show them yet
+		h.TaskLists = true
+
 		return
 	}
 

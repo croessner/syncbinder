@@ -34,8 +34,11 @@ var colorForm = regexp.MustCompile(`^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$|^[A-Za-z]
 // Properties are the properties of a collection that a user may set, with
 // their values if nobody did.
 func Properties(k store.Kind) map[string]any {
-	if k == store.AddressBook {
+	switch k {
+	case store.AddressBook:
 		return map[string]any{"name": nil, "description": nil, "sortOrder": 0.0, "isSubscribed": true}
+	case store.TaskList:
+		return map[string]any{"name": nil, "description": nil, "color": nil, "sortOrder": 0.0, "isSubscribed": true, "timeZone": nil}
 	}
 
 	return map[string]any{
@@ -176,8 +179,18 @@ func refused(err error) error {
 // IsDefault reports whether a collection is the default one of its kind.
 func IsDefault(c *store.Collection) bool { return c.Data["isDefault"] == true }
 
-// AddCollection creates a calendar or an address book. Without a name for the
-// address its ID is used.
+// neighbours are the kinds whose collections lie in the same place of DAV, so
+// that no two can have the same name.
+func neighbours(k store.Kind) []store.Kind {
+	if k == store.AddressBook {
+		return []store.Kind{k}
+	}
+
+	return []store.Kind{store.Calendar, store.TaskList}
+}
+
+// AddCollection creates a collection. Without a name for the address its ID is
+// used.
 func (w *Writer) AddCollection(ctx context.Context, k store.Kind, name string, data Object) (*store.Collection, error) {
 	if !w.MayManage() {
 		return nil, errRights
@@ -194,17 +207,25 @@ func (w *Writer) AddCollection(ctx context.Context, k store.Kind, name string, d
 		return nil, err
 	}
 
-	all, err := w.whole.Collections(ctx, k)
-	if err != nil {
-		return nil, err
+	var all []*store.Collection
+
+	n.Data["isDefault"] = true
+
+	for _, near := range neighbours(k) {
+		some, err := w.whole.Collections(ctx, near)
+		if err != nil {
+			return nil, err
+		}
+
+		if near == k && len(some) > 0 {
+			delete(n.Data, "isDefault")
+		}
+
+		all = append(all, some...)
 	}
 
 	if len(all) >= w.User.Tenant.Limits.Collections {
 		return nil, &Refusal{Kind: ErrOverQuota, Text: "too many collections"}
-	}
-
-	if len(all) == 0 {
-		n.Data["isDefault"] = true
 	}
 
 	if name == "" {
@@ -227,7 +248,7 @@ func (w *Writer) AddCollection(ctx context.Context, k store.Kind, name string, d
 
 	w.rights[n.ID] = AllRights(k)
 	w.limit()
-	_, err = w.seeCollections([]*store.Collection{n}, nil)
+	_, err := w.seeCollections([]*store.Collection{n}, nil)
 
 	return n, err
 }

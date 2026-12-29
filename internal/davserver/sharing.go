@@ -65,7 +65,7 @@ func (q *request) visitor(a address) *groupware.User {
 type host struct{ *groupware.Host }
 
 func (h *host) of(k store.Kind) bool {
-	return k == store.Calendar && h.Calendars || k == store.AddressBook && h.Contacts
+	return k == store.Calendar && (h.Calendars || h.TaskLists) || k == store.AddressBook && h.Contacts
 }
 
 func (q *request) host(account int64) *host {
@@ -84,17 +84,37 @@ func (q *request) collectionNamed(r *groupware.Reader, name string) (*store.Coll
 
 	switch {
 	case !hosted && r.IsOwner():
-		return r.CollectionNamed(q.ctx, q.collection, name)
+		for _, k := range q.kinds {
+			if c, err := r.CollectionNamed(q.ctx, k, name); !errors.Is(err, store.ErrNotFound) {
+				return c, err
+			}
+		}
+
+		return nil, store.ErrNotFound
 	case !hosted || r.IsOwner() || r.ID != account:
 		return nil, store.ErrNotFound
 	}
 
-	all, err := r.Collections(q.ctx, q.collection)
+	all, err := q.collections(r)
 	if at := slices.IndexFunc(all, func(c *store.Collection) bool { return c.ID == id }); at >= 0 {
 		return all[at], err
 	}
 
 	return nil, errors.Join(err, store.ErrNotFound)
+}
+
+// collections are those that lie in a home.
+func (q *request) collections(r *groupware.Reader) (all []*store.Collection, _ error) {
+	for _, k := range q.kinds {
+		some, err := r.Collections(q.ctx, k)
+		if err != nil {
+			return nil, err
+		}
+
+		all = append(all, some...)
+	}
+
+	return all, nil
 }
 
 // homeName is the name of a collection in the home of the user.
@@ -109,12 +129,12 @@ func homeName(r *groupware.Reader, c *store.Collection) string {
 // guests calls f with the collections of others to which the user subscribes.
 func (q *request) guests(f func(*resource) error) error {
 	for _, h := range q.hosts {
-		if !h.Subscribed || !(&host{h}).of(q.collection) {
+		if !h.Subscribed && !h.TaskLists || !(&host{h}).of(q.collection) {
 			continue
 		}
 
 		err := q.service.Read(q.ctx, q.person.In(h.Account), func(r *groupware.Reader) error {
-			all, err := r.Collections(q.ctx, q.collection)
+			all, err := q.collections(r)
 			if err != nil {
 				return err
 			}
@@ -370,7 +390,7 @@ func (q *request) post() error {
 
 		want := map[string]groupware.Rights{}
 		for _, one := range wishes {
-			want[one.id] = newRights(have[one.id], one.on, one.all)
+			want[one.id] = newRights(have[one.id], one.on, one.all) & groupware.AllRights(s.c.Kind)
 		}
 
 		return w.Share(q.ctx, s.c, want)
@@ -488,7 +508,7 @@ func (q *request) leaving(r *groupware.Reader) (string, error) {
 		}
 
 		if slices.ContainsFunc(s.items, func(i *store.Item) bool { return i.Private }) {
-			return "", condition(http.StatusForbidden, dav("need-privileges"), "a private event cannot be copied")
+			return "", condition(http.StatusForbidden, dav("need-privileges"), "what is private cannot be copied")
 		}
 	}
 

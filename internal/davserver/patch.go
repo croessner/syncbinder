@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/croessner/syncbinder/internal/davxml"
@@ -71,7 +72,7 @@ func (t *tree) setters() map[davxml.Name]setter {
 
 	all[name(davxml.CalDAV, "calendar-description")] = plain("description")
 	all[name(davxml.CalDAV, "calendar-timezone")] = setZone
-	all[name(davxml.CalDAV, "schedule-calendar-transp")] = setTransparency
+	all[transparency] = setTransparency
 	all[name(davxml.Apple, "calendar-color")] = setColor
 	all[name(davxml.Apple, "calendar-order")] = setOrder
 
@@ -112,7 +113,7 @@ func changes(body *node) (all []change) {
 
 // amend applies the changes to the data of a collection. It returns why single
 // ones are not possible.
-func (q *request) amend(r *groupware.Reader, data groupware.Object, all []change) map[davxml.Name]*failure {
+func (q *request) amend(r *groupware.Reader, k store.Kind, data groupware.Object, all []change) map[davxml.Name]*failure {
 	bad := map[davxml.Name]*failure{}
 	dead := jsobj.Clone(jsobj.Inner(data, groupware.DAVProperties))
 
@@ -123,6 +124,10 @@ func (q *request) amend(r *groupware.Reader, data groupware.Object, all []change
 	setters := q.setters()
 
 	for _, c := range all {
+		if k == store.TaskList && c.name == transparency {
+			continue // tasks never take time
+		}
+
 		if set := setters[c.name]; set != nil {
 			if err := set(q, r, data, c.value); err != nil {
 				bad[c.name] = q.explain(err)
@@ -218,7 +223,7 @@ func (q *request) proppatch() error {
 		}
 
 		data := jsobj.Clone(s.c.Data)
-		if bad = q.amend(&w.Reader, data, all); len(bad) > 0 {
+		if bad = q.amend(&w.Reader, s.c.Kind, data, all); len(bad) > 0 {
 			return errNothing
 		}
 
@@ -259,13 +264,15 @@ func (q *request) makeCollection() error {
 	all := changes(q.body)
 	rest := all[:0:0]
 	typed := !extended
+	k := q.collection
 
 	for _, c := range all {
 		switch {
 		case c.name == name(davxml.DAV, "resourcetype") && c.value != nil:
 			typed = c.value.Get(q.space, map[store.Kind]string{store.Calendar: "calendar", store.AddressBook: "addressbook"}[q.collection]) != nil
 		case c.name == name(davxml.CalDAV, "supported-calendar-component-set") && c.value != nil:
-			if err := onlyEvents(c.value); err != nil {
+			var err error
+			if k, err = kindOf(c.value); err != nil {
 				return err
 			}
 		default:
@@ -283,11 +290,11 @@ func (q *request) makeCollection() error {
 		}
 
 		data := groupware.Object{"name": q.at.collection}
-		if bad = q.amend(&w.Reader, data, rest); len(bad) > 0 {
+		if bad = q.amend(&w.Reader, k, data, rest); len(bad) > 0 {
 			return errNothing
 		}
 
-		_, err := w.AddCollection(q.ctx, q.collection, q.at.collection, data)
+		_, err := w.AddCollection(q.ctx, k, q.at.collection, data)
 
 		return blame(err, rest, bad)
 	})
@@ -307,18 +314,19 @@ func (q *request) makeCollection() error {
 	return nil
 }
 
-// onlyEvents refuses a calendar that cannot hold events.
-func onlyEvents(set *node) error {
+// kindOf is the kind of the collection for these components. One for events
+// and tasks is not possible, so events come first.
+func kindOf(set *node) (store.Kind, error) {
 	comps := set.All(davxml.CalDAV, "comp")
-	for _, c := range comps {
-		if v, _ := c.Attr("name"); v == "VEVENT" {
-			return nil
+	if len(comps) == 0 {
+		return store.Calendar, nil
+	}
+
+	for _, k := range []store.Kind{store.Calendar, store.TaskList} {
+		if slices.ContainsFunc(comps, func(c *node) bool { v, _ := c.Attr("name"); return v == componentOf(k) }) {
+			return k, nil
 		}
 	}
 
-	if len(comps) == 0 {
-		return nil
-	}
-
-	return condition(http.StatusForbidden, davxml.New(davxml.CalDAV, "supported-calendar-component"), "only calendars for events are possible")
+	return 0, condition(http.StatusForbidden, davxml.New(davxml.CalDAV, "supported-calendar-component"), "only calendars for events or for tasks are possible")
 }

@@ -37,7 +37,7 @@ func newFixture(t *testing.T) *fixture {
 	limits.Collections, limits.FileBytes = 4, 100
 
 	u := &groupware.User{Subject: "s", Attribute: "uid", Name: "max@example.org", Calendars: true, Contacts: true, Tenant: &groupware.Tenant{
-		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", AddressBookName: "Contacts", Limits: limits,
+		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: limits,
 	}}
 
 	for range 2 {
@@ -385,7 +385,7 @@ func TestOneConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	u := &groupware.User{Subject: "s", Attribute: "uid", Name: "x", Tenant: &groupware.Tenant{Name: "t", CalendarName: "C", AddressBookName: "A", Limits: groupware.DefaultLimits}}
+	u := &groupware.User{Subject: "s", Attribute: "uid", Name: "x", Tenant: &groupware.Tenant{Name: "t", CalendarName: "C", TaskListName: "Tasks", AddressBookName: "A", Limits: groupware.DefaultLimits}}
 	if err := groupware.New(s).Open(ctx, u, nil); err != nil {
 		t.Fatal(err)
 	}

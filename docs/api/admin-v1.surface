@@ -177,6 +177,7 @@ components.schemas.Collection.properties.kind
 components.schemas.Collection.properties.kind.enum
 components.schemas.Collection.properties.kind.enum[]=addressbook
 components.schemas.Collection.properties.kind.enum[]=calendar
+components.schemas.Collection.properties.kind.enum[]=tasklist
 components.schemas.Collection.properties.kind.type
 components.schemas.Collection.properties.kind.type=string
 components.schemas.Collection.properties.path
@@ -281,6 +282,7 @@ components.schemas.NewCollection.properties.kind
 components.schemas.NewCollection.properties.kind.enum
 components.schemas.NewCollection.properties.kind.enum[]=addressbook
 components.schemas.NewCollection.properties.kind.enum[]=calendar
+components.schemas.NewCollection.properties.kind.enum[]=tasklist
 components.schemas.NewCollection.properties.kind.type
 components.schemas.NewCollection.properties.kind.type=string
 components.schemas.NewCollection.properties.path

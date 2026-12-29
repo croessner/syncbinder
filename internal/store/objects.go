@@ -390,7 +390,7 @@ func (v *View) EntriesSince(ctx context.Context, c *Collection, since, known int
 
 // id is the ID of what the change with this number created.
 func (k Kind) id(seq int64) string {
-	return string("?ceaknh"[k]) + strconv.FormatInt(seq, 36)
+	return string("?ceaknhlt"[k]) + strconv.FormatInt(seq, 36)
 }
 
 // AddCollection creates a collection and sets its ID and numbers.

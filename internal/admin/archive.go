@@ -17,7 +17,6 @@ import (
 
 	"github.com/croessner/syncbinder/internal/davserver"
 	"github.com/croessner/syncbinder/internal/groupware"
-	"github.com/croessner/syncbinder/internal/store"
 )
 
 // An archive holds a whole account: account.json, and for each collection a
@@ -28,7 +27,7 @@ const (
 	collectionFile = "collection.json"
 )
 
-var contentsFile = map[string]string{"calendar": "calendar.ics", "addressbook": "contacts.vcf"}
+var contentsFile = map[string]string{"calendar": "calendar.ics", "tasklist": "tasks.ics", "addressbook": "contacts.vcf"}
 
 // Archive writes an account as an archive.
 func (a *Admin) Archive(ctx context.Context, tenant, subject string) ([]byte, error) {
@@ -65,7 +64,7 @@ func (a *Admin) Archive(ctx context.Context, tenant, subject string) ([]byte, er
 	}
 
 	err = a.Service.Read(ctx, u, func(r *groupware.Reader) error {
-		for _, k := range []store.Kind{store.Calendar, store.AddressBook} {
+		for _, k := range groupware.Collections {
 			all, err := r.Collections(ctx, k)
 			if err != nil {
 				return err

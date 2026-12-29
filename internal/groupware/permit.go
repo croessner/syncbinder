@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
 )
@@ -31,7 +32,7 @@ func (b *batch) permitted(ctx context.Context, drafts []*Draft) error {
 		}
 	}
 
-	if b.kind == store.Event {
+	if b.kind.Scheduled() {
 		var err error
 		if b.own, err = b.w.whole.ItemSettings(ctx, b.w.User.Subject, ids); err != nil {
 			return err
@@ -105,7 +106,7 @@ func (b *batch) permitNew(n *store.Item) error {
 		}
 	}
 
-	if b.kind != store.Event {
+	if !b.kind.Scheduled() {
 		return nil
 	}
 
@@ -120,7 +121,7 @@ func (b *batch) permitNew(n *store.Item) error {
 	return nil
 }
 
-var errPublic = invalid("privacy", "in the calendar of somebody else it is always public")
+var errPublic = invalid("privacy", "in a collection of somebody else it is always public")
 
 func (b *batch) permitPlace(id string, o Object) error {
 	if b.w.rights[id]&MayReadItems == 0 {
@@ -156,7 +157,7 @@ func (b *batch) permitPlaces(before, after []string, was, is Object) error {
 func (b *batch) compose(d *Draft, old, n *store.Item) error {
 	r := &b.w.Reader
 
-	if b.kind != store.Event {
+	if !b.kind.Scheduled() {
 		if jsobj.Equal(old.Data, d.New.Data) {
 			return nil
 		}
@@ -234,7 +235,10 @@ type answer struct {
 	whole  Object // that is changed
 }
 
-var answered = []string{"participationStatus", "expectReply", "scheduleSequence", "scheduleUpdated"}
+var (
+	answered   = []string{"participationStatus", "expectReply", "scheduleSequence", "scheduleUpdated"}
+	progressed = []string{"progress", "percentComplete"} // of tasks only
+)
 
 func (a *answer) apply(changes Object) error {
 	for _, pointer := range jsobj.SortedKeys(changes) {
@@ -305,7 +309,7 @@ func (a *answer) base(path []string, v any) error {
 // mine checks that a path leads to an answer of the user.
 func (a *answer) mine(path []string) error {
 	p := jsobj.Inner(a.before["participants"], path[0])
-	if len(path) != 2 || p == nil || !has(a.r.Addresses(), jsobj.Text(p, "calendarAddress")) || !slices.Contains(answered, path[1]) {
+	if len(path) != 2 || p == nil || !has(a.r.Addresses(), jsobj.Text(p, "calendarAddress")) || !slices.Contains(answered, path[1]) && (!jscal.IsTask(a.whole) || !slices.Contains(progressed, path[1])) {
 		return errRights
 	}
 

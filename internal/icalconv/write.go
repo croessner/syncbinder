@@ -108,20 +108,21 @@ func (c *Converter) formLike(one Object, f form) form {
 	return f
 }
 
-func onlyDates(e Object) bool {
-	whole := func(o Object) bool {
-		for _, name := range []string{"start", "due"} {
-			if v, ok := o[name]; ok && v != nil && !midnight(v) {
-				return false
-			}
+// wholeDays reports whether an event or a patch has no time of day.
+func wholeDays(o Object) bool {
+	for _, name := range []string{"start", "due"} {
+		if v, ok := o[name]; ok && v != nil && !midnight(v) {
+			return false
 		}
-
-		d, _ := caltime.ParseDuration(jsobj.Text(o, "duration"), false)
-
-		return d.Seconds == 0 && o["timeZone"] == nil && o["showWithoutTime"] != false
 	}
 
-	if !whole(e) || e["recurrenceId"] != nil && (!midnight(e["recurrenceId"]) || e["recurrenceIdTimeZone"] != nil) {
+	d, _ := caltime.ParseDuration(jsobj.Text(o, "duration"), false)
+
+	return d.Seconds == 0 && o["timeZone"] == nil && o["showWithoutTime"] != false
+}
+
+func onlyDates(e Object) bool {
+	if !wholeDays(e) || e["recurrenceId"] != nil && (!midnight(e["recurrenceId"]) || e["recurrenceIdTimeZone"] != nil) {
 		return false
 	}
 
@@ -130,7 +131,7 @@ func onlyDates(e Object) bool {
 	}
 
 	for _, id := range jsobj.Keys(e["recurrenceOverrides"]) {
-		if !midnight(id) || !whole(jsobj.Inner(e["recurrenceOverrides"], id)) {
+		if !midnight(id) || !wholeDays(jsobj.Inner(e["recurrenceOverrides"], id)) {
 			return false
 		}
 	}

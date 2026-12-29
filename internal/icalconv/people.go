@@ -130,6 +130,7 @@ func (e *event) people() error {
 
 		if progress := strings.ToLower(p.Param(partstat)); e.task && slices.Contains(progresses, progress) {
 			o["participationStatus"], o["progress"] = "accepted", progress
+
 			used = append(used, partstat)
 		}
 

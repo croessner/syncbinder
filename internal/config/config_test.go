@@ -46,7 +46,7 @@ func TestExampleDefaults(t *testing.T) {
 
 	for _, line := range []string{
 		"port: 5432", "name: syncbinder", "user: syncbinder", "pool_size: 20", "connect_timeout: 5s", "statement_timeout: 30s", "calendar_name: Calendar",
-		"address_book_name: Contacts", "account_claim: username", "cache: 30s", "timeout: 10s", "timeout: 20s",
+		"task_list_name: Tasks", "address_book_name: Contacts", "account_claim: username", "cache: 30s", "timeout: 10s", "timeout: 20s",
 	} {
 		before := text
 		if text = strings.Replace(text, "# "+line+"\n", line+"\n", 1); text == before {

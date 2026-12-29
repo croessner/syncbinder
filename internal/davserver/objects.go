@@ -14,6 +14,7 @@ import (
 
 	"github.com/croessner/syncbinder/internal/davxml"
 	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/icalconv"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
 )
@@ -276,6 +277,10 @@ func (q *request) transfer() error {
 			return refuse(http.StatusConflict, "the collection of the destination does not exist")
 		} else if err != nil {
 			return err
+		}
+
+		if c.Kind != s.c.Kind {
+			return icalconv.ErrComponent
 		}
 
 		if created, err = w.Transfer(q.ctx, s.c, s.entry, c, to.name, q.r.Method == "MOVE", q.overwrite); err == nil {

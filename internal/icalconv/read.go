@@ -420,13 +420,7 @@ func (c *Converter) readEvent(comp *contentline.Component, find lookup) (*event,
 	}
 
 	for _, p := range comp.Properties {
-		if f, ok := tasks[p.Name]; ok && e.task {
-			f(e, p)
-		} else if f, ok := simple[p.Name]; ok {
-			f(e, p)
-		} else if (!slices.Contains(elsewhere, p.Name) || p.Name == "DUE" && !e.task) && !e.link(p) {
-			e.keep(p)
-		}
+		e.property(p)
 	}
 
 	e.alarms()
@@ -444,6 +438,16 @@ func (c *Converter) readEvent(comp *contentline.Component, find lookup) (*event,
 	jcal.ReadExtensions(e.o, comp.Properties, "iCalendar")
 
 	return e, nil
+}
+
+func (e *event) property(p contentline.Property) {
+	if f, ok := tasks[p.Name]; ok && e.task {
+		f(e, p)
+	} else if f, ok := simple[p.Name]; ok {
+		f(e, p)
+	} else if (!slices.Contains(elsewhere, p.Name) || p.Name == "DUE" && !e.task) && !e.link(p) {
+		e.keep(p)
+	}
 }
 
 // elsewhere are the properties of an event that are not read one by one.

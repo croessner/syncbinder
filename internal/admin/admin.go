@@ -217,7 +217,7 @@ type Usage struct {
 	FileBytes int64 `json:"file_bytes"`
 }
 
-// Collection is a calendar or an address book.
+// Collection is a calendar, a task list or an address book.
 type Collection struct {
 	ID        string           `json:"id"`
 	Kind      string           `json:"kind"`
@@ -227,14 +227,16 @@ type Collection struct {
 	Settings  groupware.Object `json:"settings"`
 }
 
-var kinds = map[string]store.Kind{"calendar": store.Calendar, "addressbook": store.AddressBook}
+var kinds = map[string]store.Kind{"calendar": store.Calendar, "tasklist": store.TaskList, "addressbook": store.AddressBook}
 
 func kindName(k store.Kind) string {
-	if k == store.Calendar {
-		return "calendar"
+	for name, is := range kinds {
+		if is == k {
+			return name
+		}
 	}
 
-	return "addressbook"
+	return ""
 }
 
 func showCollection(ctx context.Context, r *groupware.Reader, c *store.Collection) (Collection, error) {
@@ -264,7 +266,7 @@ func (a *Admin) Account(ctx context.Context, tenant, subject string) (*AccountDe
 
 		out.Usage = Usage{n.Items, n.ItemBytes, n.Files, n.FileBytes}
 
-		for _, k := range []store.Kind{store.Calendar, store.AddressBook} {
+		for _, k := range groupware.Collections {
 			all, err := r.Collections(ctx, k)
 			if err != nil {
 				return err
@@ -387,7 +389,8 @@ func find(ctx context.Context, r *groupware.Reader, id string) (*store.Collectio
 }
 
 // NewCollection is what a collection is created or changed with. Settings are
-// the properties of a Calendar or AddressBook in JMAP.
+// the properties of a Calendar or AddressBook in JMAP. A task list has some of
+// those of a calendar.
 type NewCollection struct {
 	Kind     string           `json:"kind"`
 	Path     string           `json:"path"`
@@ -399,7 +402,7 @@ type NewCollection struct {
 func (a *Admin) AddCollection(ctx context.Context, tenant, subject string, n NewCollection) (out Collection, err error) {
 	k, ok := kinds[n.Kind]
 	if !ok {
-		return out, wrong("kind is calendar or addressbook")
+		return out, wrong("kind is calendar, tasklist or addressbook")
 	}
 
 	u, _, err := a.user(ctx, tenant, subject)

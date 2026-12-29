@@ -6,6 +6,7 @@ package davserver
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -42,6 +43,10 @@ func (f calendars) read(ctx context.Context, w *groupware.Writer, c *store.Colle
 	sent, err := conv.Read(text)
 	if err != nil {
 		return "", nil, err
+	}
+
+	if jscal.IsTask(sent[0]) != (c.Kind == store.TaskList) {
+		return "", nil, fmt.Errorf("%w, and only where the collection is for them", icalconv.ErrComponent)
 	}
 
 	// shown are the events as the program can have seen them.
@@ -122,7 +127,7 @@ func embed(ctx context.Context, r *groupware.Reader, items []*store.Item) (all [
 }
 
 func (f calendars) write(ctx context.Context, r *groupware.Reader, c *store.Collection, items []*store.Item, want *node) (string, string, error) {
-	contentType := calendarType + "; charset=utf-8; component=VEVENT"
+	contentType := calendarType + "; charset=utf-8; component=" + componentOf(c.Kind)
 
 	if len(items) == 0 {
 		return "", "", store.ErrNotFound
@@ -290,7 +295,7 @@ func (f calendars) reduce(r *groupware.Reader, c *store.Collection, events []gro
 			return nil, err
 		}
 
-		found, err := s.Between(p.from, p.to, r.User.Tenant.Limits.Occurrences, func(o jscal.Occurrence) bool { return p.touches(o.Start, o.End) })
+		found, err := s.Between(p.from, p.to, r.User.Tenant.Limits.Occurrences, p.concerns)
 		if err != nil {
 			return nil, err
 		}
@@ -317,6 +322,10 @@ func inUTC(z *caltime.Zones, o jscal.Occurrence) groupware.Object {
 		return e
 	}
 
+	if jscal.IsTask(e) {
+		return taskInUTC(e, o)
+	}
+
 	delete(e, "endTimeZone")
 
 	e["start"], e["timeZone"] = caltime.Of(o.Start, time.UTC).String(), caltime.UTC
@@ -336,7 +345,7 @@ func limitOverrides(z *caltime.Zones, s *jscal.Series, e groupware.Object, loc *
 	in := map[string]bool{}
 
 	if err := s.Each(p.from, p.to, func(o jscal.Occurrence) bool {
-		in[o.ID] = p.touches(o.Start, o.End)
+		in[o.ID] = p.concerns(o)
 
 		return s.Patched(o.ID)
 	}); err != nil {
@@ -347,7 +356,7 @@ func limitOverrides(z *caltime.Zones, s *jscal.Series, e groupware.Object, loc *
 		loc = zone
 	}
 
-	d, _ := caltime.ParseDuration(jsobj.Text(e, "duration"), false)
+	d := jscal.Length(e)
 	kept := make(groupware.Object, len(overrides))
 
 	for id, patch := range overrides {
@@ -400,8 +409,16 @@ var calendarProperties = map[davxml.Name]property{
 
 		return davxml.Text(davxml.CalDAV, "calendar-timezone", text), err
 	}),
-	name(davxml.CalDAV, "supported-calendar-component-set"): only(at(atInbox, atOutbox, atCollection), fixed(func(*request, *resource) *node {
-		return davxml.New(davxml.CalDAV, "supported-calendar-component-set", davxml.New(davxml.CalDAV, "comp").With("name", "VEVENT"))
+	name(davxml.CalDAV, "supported-calendar-component-set"): only(at(atInbox, atOutbox, atCollection), fixed(func(_ *request, s *resource) *node {
+		if s.c != nil {
+			return componentSet(s.c.Kind)
+		}
+
+		return componentSet(store.Calendar)
+	})),
+	// Which sets a new calendar can have, by CalendarServer.
+	name(davxml.CalDAV, "supported-calendar-component-sets"): only(at(atHome), fixed(func(*request, *resource) *node {
+		return davxml.New(davxml.CalDAV, "supported-calendar-component-sets", componentSet(store.Calendar), componentSet(store.TaskList))
 	})),
 	name(davxml.CalDAV, "supported-calendar-data"): only(at(atCollection), fixed(func(*request, *resource) *node {
 		return davxml.New(davxml.CalDAV, "supported-calendar-data", davxml.New(davxml.CalDAV, "calendar-data").With("content-type", calendarType).With("version", "2.0"))
@@ -416,7 +433,7 @@ var calendarProperties = map[davxml.Name]property{
 	})),
 	name(davxml.CalDAV, "min-date-time"): only(at(atCollection), text(davxml.CalDAV, "min-date-time", func(*request, *resource) string { return stamp(caltime.Min.In(time.UTC)) })),
 	name(davxml.CalDAV, "max-date-time"): only(at(atCollection), text(davxml.CalDAV, "max-date-time", func(*request, *resource) string { return stamp(caltime.Max.In(time.UTC)) })),
-	name(davxml.CalDAV, "schedule-calendar-transp"): only(at(atCollection), fixed(func(_ *request, s *resource) *node {
+	transparency: only(func(s *resource) bool { return s.at.level == atCollection && s.c.Kind == store.Calendar }, fixed(func(_ *request, s *resource) *node {
 		return davxml.New(davxml.CalDAV, "schedule-calendar-transp", davxml.New(davxml.CalDAV, map[bool]string{true: "transparent", false: "opaque"}[s.c.Data["includeInAvailability"] == "none"]))
 	})),
 	name(davxml.Apple, "calendar-color"): only(at(atCollection), text(davxml.Apple, "calendar-color", func(_ *request, s *resource) string {
@@ -435,6 +452,8 @@ var calendarProperties = map[davxml.Name]property{
 		return strconv.Itoa(int(n))
 	})),
 }
+
+var transparency = name(davxml.CalDAV, "schedule-calendar-transp")
 
 func stamp(t time.Time) string { return t.UTC().Format("20060102T150405Z") }
 

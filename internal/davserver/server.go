@@ -42,8 +42,9 @@ type Server struct {
 type tree struct {
 	root        string // the first part of the path
 	homes       string
-	space       string // the namespace of the protocol
-	collection  store.Kind
+	space       string       // the namespace of the protocol
+	collection  store.Kind   // the kind that is there without saying so
+	kinds       []store.Kind // all kinds of collections in a home
 	features    string
 	contentType string
 	format
@@ -66,7 +67,7 @@ type format interface {
 // NewCalDAV returns the server for the calendars of a tenant.
 func NewCalDAV(s *groupware.Service, t *groupware.Tenant, prodID string, log *slog.Logger) *Server {
 	all := &Server{service: s, log: log, prodID: prodID, tree: tree{
-		root: "caldav", homes: "calendars", space: davxml.CalDAV, collection: store.Calendar, contentType: calendarType,
+		root: "caldav", homes: "calendars", space: davxml.CalDAV, collection: store.Calendar, kinds: []store.Kind{store.Calendar, store.TaskList}, contentType: calendarType,
 		features: "1, 3, access-control, extended-mkcol, calendar-access, calendarserver-sharing", format: calendars{prodID},
 	}}
 
@@ -80,7 +81,7 @@ func NewCalDAV(s *groupware.Service, t *groupware.Tenant, prodID string, log *sl
 // NewCardDAV returns the server for address books.
 func NewCardDAV(s *groupware.Service, prodID string, log *slog.Logger) *Server {
 	return &Server{service: s, log: log, prodID: prodID, tree: tree{
-		root: "carddav", homes: "addressbooks", space: davxml.CardDAV, collection: store.AddressBook, contentType: cardType,
+		root: "carddav", homes: "addressbooks", space: davxml.CardDAV, collection: store.AddressBook, kinds: []store.Kind{store.AddressBook}, contentType: cardType,
 		features: "1, 3, access-control, extended-mkcol, addressbook", format: contacts{prodID},
 	}}
 }

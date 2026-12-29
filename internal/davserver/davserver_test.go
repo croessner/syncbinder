@@ -34,7 +34,7 @@ func newFixture(t *testing.T) *fixture {
 	limits.ItemBytes = 100_000
 
 	u := &groupware.User{Subject: "s", Attribute: "uid", Name: "max@example.org", DisplayName: "Max", Calendars: true, Contacts: true, Tenant: &groupware.Tenant{
-		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", AddressBookName: "Contacts", Limits: limits,
+		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: limits,
 	}}
 	if err := s.Open(t.Context(), u, nil); err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func TestCollections(t *testing.T) {
 
 	f.want(201, "MKCOL", "/carddav/addressbooks/1/b/", `<mkcol`+xmlns+`><set><prop><resourcetype><collection/><A:addressbook/></resourcetype><displayname>B</displayname></prop></set></mkcol>`, nil)
 	f.want(403, "MKCOL", "/carddav/addressbooks/1/c/", "", nil, "valid-resourcetype")
-	f.want(403, "MKCOL", home+"todo/", `<mkcol`+xmlns+`><set><prop><resourcetype><collection/><C:calendar/></resourcetype><C:supported-calendar-component-set><C:comp name="VTODO"/></C:supported-calendar-component-set></prop></set></mkcol>`, nil, "supported-calendar-component")
+	f.want(403, "MKCOL", home+"diary/", `<mkcol`+xmlns+`><set><prop><resourcetype><collection/><C:calendar/></resourcetype><C:supported-calendar-component-set><C:comp name="VJOURNAL"/></C:supported-calendar-component-set></prop></set></mkcol>`, nil, "supported-calendar-component")
 	f.want(403, "MKCOL", home+"bad/", `<mkcol`+xmlns+`><set><prop><resourcetype><collection/><C:calendar/></resourcetype><displayname>x</displayname><I:calendar-color>1</I:calendar-color></prop></set></mkcol>`, nil, "mkcol-response", "409", "424")
 
 	f.want(204, "DELETE", home+"wörk/", "", nil)

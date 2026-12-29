@@ -398,7 +398,7 @@ components:
       required: [id, kind, path, default, resources, settings]
       properties:
         id: {type: string}
-        kind: {type: string, enum: [calendar, addressbook]}
+        kind: {type: string, enum: [calendar, tasklist, addressbook]}
         path: {type: string, description: The last part of its address for CalDAV or CardDAV.}
         default: {type: boolean}
         resources: {type: integer, description: The number of events or contacts.}
@@ -408,7 +408,7 @@ components:
       additionalProperties: false
       required: [kind, settings]
       properties:
-        kind: {type: string, enum: [calendar, addressbook]}
+        kind: {type: string, enum: [calendar, tasklist, addressbook]}
         path: {type: string, description: "Without it, the ID is used."}
         default: {type: boolean}
         settings: {type: object, required: [name], properties: {name: {type: string}}}

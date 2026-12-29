@@ -194,7 +194,7 @@ func (t *Tenant) check(k *checker, at string) {
 	}
 
 	k.oneOf(at+"principal_ids", cmp.Or(t.PrincipalIDs, PrincipalSubject), PrincipalSubject, PrincipalName)
-	k.needed(at, "time_zone", t.TimeZone, "calendar_name", t.CalendarName, "address_book_name", t.AddressBookName, "public_url", t.PublicURL)
+	k.needed(at, "time_zone", t.TimeZone, "calendar_name", t.CalendarName, "task_list_name", t.TaskListName, "address_book_name", t.AddressBookName, "public_url", t.PublicURL)
 
 	if t.PublicURL != "" {
 		k.https(at+"public_url", t.PublicURL, true)

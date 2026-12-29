@@ -185,7 +185,7 @@ func (f contacts) report(ctx context.Context, q *request, name string) error {
 			return err
 		}
 
-		all, err = q.within(r, all, store.Range{Collections: []string{in.c.ID}})
+		all, err = q.within(r, in.c, all, store.Range{})
 		if err != nil {
 			return err
 		}

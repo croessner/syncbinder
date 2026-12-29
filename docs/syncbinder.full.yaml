@@ -64,8 +64,9 @@ tenants:
   - name: example
     # For times without a zone, unless the calendar or the user has one.
     time_zone: Europe/Berlin
-    # The names of the first calendar and address book of a new user.
+    # The names of the first calendar, task list and address book of a new user.
     # calendar_name: Calendar
+    # task_list_name: Tasks
     # address_book_name: Contacts
 
     # The address that programs use, that is the one of the Director.
