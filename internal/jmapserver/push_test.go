@@ -157,8 +157,8 @@ func TestPush(t *testing.T) {
 		t.Fatal(hello)
 	}
 
-	f.call("PushSubscription/set", `{"create":{"j":{"id":"joined-1","deviceClientId":"d1","url":"`+p.URL+`/0"}},"destroy":["joined-1"]}`).
-		want(`notCreated/j/type = "overQuota"`, `destroyed = ["joined-1"]`)
+	f.call("PushSubscription/set", `{"create":{"j":{"id":"joined-1","deviceClientId":"d1","url":"`+p.URL+`/0"}}}`).want(`notCreated/j/type = "overQuota"`)
+	g.call("PushSubscription/set", `{"destroy":["joined-1","joined-1x"]}`).want(`destroyed = ["joined-1"]`, `notDestroyed/joined-1x/type = "notFound"`)
 
 	f.call("PushSubscription/set", `{"create":{"s":{"deviceClientId":"d1","url":"`+p.URL+`/1","types":["Calendar","CalendarEvent"],"expires":"2099-01-01T00:00:00Z"}}}`).
 		want("notCreated = {}").keep("s = created/s/id", "until = created/s/expires")

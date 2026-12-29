@@ -216,13 +216,19 @@ func (p *pusher) send(ctx context.Context, n *store.Subscription, body []byte, l
 	return r
 }
 
+func (p *pusher) end(ctx context.Context, n *store.Subscription) error {
+	_, err := p.srv.service.Store.RemoveSubscription(ctx, p.tenant(), n.Account, n.ID)
+
+	return err
+}
+
 func (p *pusher) tell(ctx context.Context, n *store.Subscription) error {
 	st := p.srv.service.Store
 
 	if !n.Verified {
 		r := p.send(ctx, n, asDeterministic(map[string]any{"@type": "PushVerification", "pushSubscriptionId": n.ID, "verificationCode": n.Code}), time.Hour)
 		if !r.Sent { // there must not be a second attempt
-			return st.RemoveSubscription(ctx, p.tenant(), n.Account, n.ID)
+			return p.end(ctx, n)
 		}
 
 		return st.Told(ctx, p.tenant(), n, 0, false)
@@ -232,7 +238,7 @@ func (p *pusher) tell(ctx context.Context, n *store.Subscription) error {
 
 	switch {
 	case errors.Is(err, store.ErrNotFound) || err == nil && u == nil:
-		return st.RemoveSubscription(ctx, p.tenant(), n.Account, n.ID)
+		return p.end(ctx, n)
 	case err != nil:
 		return errors.Join(err, st.Told(ctx, p.tenant(), n, time.Minute, true))
 	}
@@ -245,7 +251,7 @@ func (p *pusher) tell(ctx context.Context, n *store.Subscription) error {
 	for _, body := range messages(now.since(n.States).only(n.Types)) {
 		switch r := p.send(ctx, n, body, pushWaits); {
 		case r.Gone:
-			return st.RemoveSubscription(ctx, p.tenant(), n.Account, n.ID)
+			return p.end(ctx, n)
 		case !r.Sent:
 			n.Failures++
 			rest := min(pushAgain<<min(n.Failures-1, 10), pushMostly)
@@ -444,17 +450,18 @@ func pushSet(ctx context.Context, t *turn, args object) (any, *methodError) {
 	}
 
 	for _, id := range q.destroy {
-		if pushOf(all, id) == nil {
-			out.NotDestroyed[id] = &setError{Type: "notFound"}
-
-			continue
-		}
-
-		if err := t.srv.service.Store.RemoveSubscription(ctx, t.login.Tenant.Name, t.login.Account, id); err != nil {
+		// Whoever knows the ID may end it with another login too: the one that made
+		// it may be gone, and the news would go on.
+		there, err := t.srv.service.Store.RemoveSubscription(ctx, t.login.Tenant.Name, t.login.Account, id)
+		if err != nil {
 			return nil, t.explain(err)
 		}
 
-		out.Destroyed = append(out.Destroyed, id)
+		if there {
+			out.Destroyed = append(out.Destroyed, id)
+		} else {
+			out.NotDestroyed[id] = &setError{Type: "notFound"}
+		}
 	}
 
 	return map[string]any{

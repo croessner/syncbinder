@@ -90,11 +90,12 @@ func (s *Store) ChangeSubscription(ctx context.Context, tenant string, n *Subscr
 	return wrap(err)
 }
 
-// RemoveSubscription forgets one with its address and its keys.
-func (s *Store) RemoveSubscription(ctx context.Context, tenant string, account int64, id string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM subscriptions WHERE tenant = $1 AND account = $2 AND id = $3`, tenant, account, id)
+// RemoveSubscription forgets one with its address and its keys, whatever login
+// made it. It reports whether it was there.
+func (s *Store) RemoveSubscription(ctx context.Context, tenant string, account int64, id string) (bool, error) {
+	t, err := s.pool.Exec(ctx, `DELETE FROM subscriptions WHERE tenant = $1 AND account = $2 AND id = $3`, tenant, account, id)
 
-	return wrap(err)
+	return t.RowsAffected() > 0, wrap(err)
 }
 
 // EndSubscriptions removes those that ended, and those for another key.
