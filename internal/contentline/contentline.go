@@ -164,7 +164,8 @@ func (r *reader) next() (line string, number int, ok bool) {
 	return b.String(), number, true
 }
 
-func isName(s string) bool {
+// IsName reports whether s can be the name of a property, parameter or component.
+func IsName(s string) bool {
 	for _, c := range []byte(s) {
 		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
 			return false
@@ -184,14 +185,14 @@ func parseLine(line string) (Property, error) {
 
 	name := line[:end]
 	if group, after, ok := strings.Cut(name, "."); ok {
-		if !isName(group) {
+		if !IsName(group) {
 			return p, errors.New("invalid group")
 		}
 
 		p.Group, name = group, after
 	}
 
-	if !isName(name) {
+	if !IsName(name) {
 		return p, errors.New("invalid name")
 	}
 
@@ -235,7 +236,7 @@ func (p *Property) add(n Param) {
 // parseParam reads one parameter. The rest begins with ";" or ":".
 func parseParam(s string) (Param, string, error) {
 	end := strings.IndexAny(s, "=;:")
-	if end < 0 || !isName(s[:end]) {
+	if end < 0 || !IsName(s[:end]) {
 		return Param{}, "", errors.New("invalid parameter")
 	}
 
@@ -396,9 +397,18 @@ func (p *Property) String() string {
 	}
 
 	b.WriteByte(':')
-	b.WriteString(oneLine.Replace(p.Value))
+	b.WriteString(strings.Map(printable, oneLine.Replace(p.Value)))
 
 	return b.String()
+}
+
+// printable removes the characters that Parse refuses in a value.
+func printable(c rune) rune {
+	if c < ' ' && c != '\t' || c == 0x7f {
+		return -1
+	}
+
+	return c
 }
 
 // oneLine keeps a value that was not escaped from starting a new line.

@@ -1,0 +1,449 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+package jscal
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/croessner/syncbinder/internal/caltime"
+	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/recur"
+)
+
+// ErrCalculate is a series whose occurrences cannot be calculated: it uses a
+// calendar other than the Gregorian one, or takes too much work.
+var ErrCalculate = errors.New("the occurrences cannot be calculated")
+
+func excluded(patch Object) bool { return patch["excluded"] == true }
+
+// occurrence is the event as it is at the recurrence id.
+func occurrence(e Object, id string, patch Object) (Object, error) {
+	one := make(Object, len(e)+2)
+
+	for k, v := range e {
+		if k != "recurrenceRule" && k != "recurrenceOverrides" {
+			one[k] = v
+		}
+	}
+
+	one["start"], one["recurrenceId"] = id, id
+	if zone, ok := e["timeZone"]; ok {
+		one["recurrenceIdTimeZone"] = zone
+	}
+
+	if len(patch) == 0 {
+		return one, nil
+	}
+
+	return jsobj.Apply(one, patch)
+}
+
+// Occurrence is one time that an event takes place.
+type Occurrence struct {
+	ID         string // the recurrence id, "" for an event that does not recur
+	Start, End time.Time
+	Event      Object // with the patch for this occurrence applied
+}
+
+// Series calculates the occurrences of an event.
+type Series struct {
+	event    Object
+	zones    *caltime.Zones
+	floating *time.Location
+	rule     *recur.Rule
+	start    caltime.Local
+	patches  map[caltime.Local]Object
+}
+
+// Open prepares the calculation. Times without a zone count in floating. The
+// event must be valid.
+func Open(e Object, z *caltime.Zones, floating *time.Location) (*Series, error) {
+	s := &Series{event: e, zones: z, floating: floating}
+
+	start, _ := e["start"].(string)
+
+	var err error
+	if s.start, err = caltime.ParseLocal(start); err != nil {
+		return nil, wrong("start", "not a local date and time")
+	}
+
+	if r, ok := e["recurrenceRule"].(Object); ok {
+		if s.rule, err = ParseRule(r); err != nil {
+			return nil, err
+		}
+	}
+
+	if all, ok := e["recurrenceOverrides"].(Object); ok {
+		s.patches = make(map[caltime.Local]Object, len(all))
+
+		for id, v := range all {
+			l, err := caltime.ParseLocal(id)
+			if err != nil {
+				return nil, wrong("recurrenceOverrides/"+id, "not a local date and time")
+			}
+
+			s.patches[l], _ = v.(Object)
+		}
+	}
+
+	return s, nil
+}
+
+// Recurs reports whether the event may have more than one occurrence.
+func (s *Series) Recurs() bool { return s.rule != nil || s.patches != nil }
+
+// location is the zone that the times of e count in.
+func (s *Series) location(e Object) *time.Location {
+	if name, ok := e["timeZone"].(string); ok {
+		if loc, ok := s.zones.Get(name); ok {
+			return loc
+		}
+	}
+
+	return s.floating
+}
+
+func (s *Series) at(e Object, id string) (Occurrence, error) {
+	start, _ := e["start"].(string)
+
+	l, err := caltime.ParseLocal(start)
+	if err != nil {
+		return Occurrence{}, wrong("start", "not a local date and time")
+	}
+
+	loc := s.location(e)
+
+	return Occurrence{ID: id, Start: l.In(loc), End: l.Add(length(e), loc).In(loc), Event: e}, nil
+}
+
+func length(e Object) caltime.Duration {
+	text, _ := e["duration"].(string)
+	d, _ := caltime.ParseDuration(text, false)
+
+	return d
+}
+
+// margin covers the distance between a local time and UTC, and changes of it.
+const margin = 2 * 24 * time.Hour
+
+// Between returns the occurrences for which keep is true, in order of their
+// start. It looks at all that touch the period, and at some around it. A zero
+// time leaves the period open. More than limit occurrences are ErrCalculate.
+func (s *Series) Between(from, to time.Time, limit int, keep func(Occurrence) bool) ([]Occurrence, error) {
+	var found []Occurrence
+
+	add := func(id caltime.Local, patch Object) error {
+		event, name := s.event, ""
+
+		if s.Recurs() {
+			var err error
+
+			name = id.String()
+			if event, err = occurrence(s.event, name, patch); err != nil {
+				return err
+			}
+		}
+
+		o, err := s.at(event, name)
+		if err != nil {
+			return err
+		}
+
+		if keep(o) {
+			found = append(found, o)
+		}
+
+		if len(found) > limit {
+			return fmt.Errorf("%w: too many", ErrCalculate)
+		}
+
+		return nil
+	}
+
+	for id, patch := range s.patches {
+		if !excluded(patch) {
+			if err := add(id, patch); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if err := s.regular(from, to, func(id caltime.Local) error { return add(id, nil) }); err != nil {
+		return nil, err
+	}
+
+	slices.SortStableFunc(found, func(a, b Occurrence) int {
+		if c := a.Start.Compare(b.Start); c != 0 {
+			return c
+		}
+
+		return strings.Compare(a.ID, b.ID)
+	})
+
+	return found, nil
+}
+
+// regular calls each with the occurrences that have no patch.
+func (s *Series) regular(from, to time.Time, each func(caltime.Local) error) error {
+	if s.rule == nil {
+		if _, patched := s.patches[s.start]; patched {
+			return nil
+		}
+
+		return each(s.start)
+	}
+
+	i, err := recur.New(*s.rule, s.start)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCalculate, err)
+	}
+
+	if !from.IsZero() {
+		d := length(s.event)
+		i.Seek(caltime.Of(from.Add(-margin-time.Duration(d.Seconds)*time.Second), time.UTC).AddDays(-d.Days))
+	}
+
+	last := caltime.Max
+	if !to.IsZero() {
+		last = min(last, caltime.Of(to.Add(margin), time.UTC))
+	}
+
+	for {
+		id, ok := i.Next()
+		if !ok || id > last {
+			break
+		}
+
+		if _, patched := s.patches[id]; patched {
+			continue
+		}
+
+		if err := each(id); err != nil {
+			return err
+		}
+	}
+
+	if err := i.Err(); err != nil {
+		return fmt.Errorf("%w: %w", ErrCalculate, err)
+	}
+
+	return nil
+}
+
+// Occurrence returns the event as it is at the recurrence id, false if there is
+// no such occurrence.
+func (s *Series) Occurrence(id string) (Object, bool, error) {
+	l, err := caltime.ParseLocal(id)
+	if err != nil || !s.Recurs() {
+		return nil, false, nil
+	}
+
+	patch, patched := s.patches[l]
+	if patched && excluded(patch) {
+		return nil, false, nil
+	}
+
+	if !patched {
+		is, err := s.IsRegular(l)
+		if err != nil || !is {
+			return nil, false, err
+		}
+	}
+
+	one, err := occurrence(s.event, l.String(), patch)
+
+	return one, err == nil, err
+}
+
+// IsRegular reports whether the rule, or the start, gives the time l. It does
+// not look at overrides.
+func (s *Series) IsRegular(l caltime.Local) (bool, error) {
+	if s.rule == nil || l <= s.start {
+		return l == s.start, nil
+	}
+
+	i, err := recur.New(*s.rule, s.start)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrCalculate, err)
+	}
+
+	i.Seek(l)
+
+	for {
+		id, ok := i.Next()
+		if !ok || id >= l {
+			if err := i.Err(); err != nil {
+				return false, fmt.Errorf("%w: %w", ErrCalculate, err)
+			}
+
+			return ok && id == l, nil
+		}
+	}
+}
+
+// maxCount bounds the occurrences that Span counts.
+const maxCount = 20_000
+
+// Span is the time that all occurrences lie in, wide enough for any zone and
+// any version of its rules. A zero end means that there is none.
+func (s *Series) Span() (from, to time.Time, err error) {
+	from, to = s.reach(s.event)
+
+	for id, patch := range s.patches {
+		if excluded(patch) {
+			continue
+		}
+
+		one, err := occurrence(s.event, id.String(), patch)
+		if err != nil {
+			return from, to, err
+		}
+
+		a, b := s.reach(one)
+		if a.Before(from) {
+			from = a
+		}
+
+		if b.After(to) {
+			to = b
+		}
+	}
+
+	if s.rule == nil {
+		return from, to, nil
+	}
+
+	last := s.rule.Until
+	if s.rule.Count > 0 {
+		last = s.lastCounted()
+	}
+
+	if last == nil || *last >= caltime.Max {
+		return from, time.Time{}, nil
+	}
+
+	if _, b := s.reach(Object{"start": last.String(), "duration": s.event["duration"]}); b.After(to) {
+		to = b
+	}
+
+	return from, to, nil
+}
+
+// lastCounted is the last occurrence of a rule with a count, nil if that takes
+// too much work.
+func (s *Series) lastCounted() *caltime.Local {
+	i, err := recur.New(*s.rule, s.start)
+	if err != nil || s.rule.Count > maxCount {
+		return nil
+	}
+
+	last := s.start
+
+	for {
+		id, ok := i.Next()
+		if !ok {
+			if i.Err() != nil {
+				return nil
+			}
+
+			return &last
+		}
+
+		last = id
+	}
+}
+
+func (s *Series) reach(e Object) (from, to time.Time) {
+	start, _ := e["start"].(string)
+	l, _ := caltime.ParseLocal(start)
+
+	return l.In(time.UTC).Add(-margin), l.Add(length(e), nil).In(time.UTC).Add(margin)
+}
+
+var days = []string{"mo", "tu", "we", "th", "fr", "sa", "su"}
+
+// ParseRule reads a RecurrenceRule.
+func ParseRule(o Object) (*recur.Rule, error) {
+	if s, ok := o["rscale"].(string); ok && s != "gregorian" {
+		return nil, fmt.Errorf("%w: the calendar %q", ErrCalculate, s)
+	}
+
+	word := func(name string, words ...string) int {
+		s, ok := o[name].(string)
+		if !ok {
+			return 0
+		}
+
+		return slices.Index(words, s)
+	}
+	count := func(name string) int { n, _ := o[name].(float64); return int(n) }
+	counts := func(name string) []int {
+		l, _ := o[name].([]any)
+
+		var all []int
+
+		for _, v := range l {
+			n, _ := v.(float64)
+			all = append(all, int(n))
+		}
+
+		return all
+	}
+
+	r := &recur.Rule{
+		Frequency:      recur.Frequency(word("frequency", "yearly", "monthly", "weekly", "daily", "hourly", "minutely", "secondly")),
+		Interval:       count("interval"),
+		Skip:           recur.Skip(word("skip", "omit", "backward", "forward")),
+		FirstDayOfWeek: word("firstDayOfWeek", days...),
+		ByMonthDay:     counts("byMonthDay"),
+		ByYearDay:      counts("byYearDay"),
+		ByWeekNo:       counts("byWeekNo"),
+		ByHour:         counts("byHour"),
+		ByMinute:       counts("byMinute"),
+		BySecond:       counts("bySecond"),
+		BySetPosition:  counts("bySetPosition"),
+		Count:          count("count"),
+	}
+
+	byDay, _ := o["byDay"].([]any)
+	for _, v := range byDay {
+		d, _ := v.(Object)
+		name, _ := d["day"].(string)
+		n, _ := d["nthOfPeriod"].(float64)
+		r.ByDay = append(r.ByDay, recur.NDay{Day: slices.Index(days, name), N: int(n)})
+	}
+
+	byMonth, _ := o["byMonth"].([]any)
+	for _, v := range byMonth {
+		name, _ := v.(string)
+
+		n, err := strconv.Atoi(name)
+		if err != nil {
+			return nil, wrong("recurrenceRule/byMonth", "not a month of this calendar")
+		}
+
+		r.ByMonth = append(r.ByMonth, n)
+	}
+
+	if s, ok := o["until"].(string); ok {
+		l, err := caltime.ParseLocal(s)
+		if err != nil {
+			return nil, wrong("recurrenceRule/until", "not a local date and time")
+		}
+
+		r.Until = &l
+	}
+
+	if err := r.Validate(); err != nil {
+		return nil, wrong("recurrenceRule", err.Error())
+	}
+
+	return r, nil
+}

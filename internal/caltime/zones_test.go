@@ -74,7 +74,8 @@ func TestMatch(t *testing.T) {
 		want    string
 	}{
 		{3600, []Change{summer, winter}, to, "Europe/Berlin"},
-		{3600, nil, at("2027-02-01T00:00:00Z"), "Etc/GMT-1"},
+		// Too many zones match one winter month, and none is preferred.
+		{3600, nil, at("2027-02-01T00:00:00Z"), ""},
 		{0, nil, to, "Etc/UTC"},
 		{20700, nil, to, "Asia/Katmandu"},
 		// A change in the wrong hour matches nothing.
@@ -85,6 +86,10 @@ func TestMatch(t *testing.T) {
 		if got, ok := z.Match(tc.offset, tc.changes, from, tc.to); got != tc.want || ok != (tc.want != "") {
 			t.Errorf("%d %v: %q, want %q", tc.offset, tc.changes, got, tc.want)
 		}
+	}
+
+	if got, _ := z.Match(3600, nil, from, at("2027-02-01T00:00:00Z"), "Europe/Moscow", "Africa/Lagos", "Europe/Paris"); got != "Africa/Lagos" {
+		t.Errorf("preferred: %q", got)
 	}
 }
 

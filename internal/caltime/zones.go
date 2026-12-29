@@ -223,15 +223,66 @@ type Change struct {
 }
 
 // Match finds a zone with the same rules from one time to another: offset at
-// the beginning, and then exactly the given changes in ascending order.
-func (z *Zones) Match(offset int, changes []Change, from, to time.Time) (string, bool) {
-	for _, name := range z.targets {
-		if loc, ok := z.Get(name); ok && same(loc, offset, changes, from, to) {
+// the beginning, and then exactly the given changes in ascending order. The
+// preferred zones are tried first. Without one of them, a zone counts only if
+// all that match are equal to the end of time, so that it is never a guess.
+func (z *Zones) Match(offset int, changes []Change, from, to time.Time, prefer ...string) (string, bool) {
+	for _, name := range prefer {
+		if z.Same(name, offset, changes, from, to) {
 			return name, true
 		}
 	}
 
-	return "", false
+	found := ""
+
+	for _, name := range z.targets {
+		if !z.Same(name, offset, changes, from, to) {
+			continue
+		}
+
+		if found == "" {
+			found = name
+		} else if !z.equal(found, name, from) {
+			return "", false
+		}
+	}
+
+	return found, found != ""
+}
+
+// Same reports whether a zone has the given rules, see Match.
+func (z *Zones) Same(name string, offset int, changes []Change, from, to time.Time) bool {
+	loc, ok := z.Get(name)
+
+	return ok && same(loc, offset, changes, from, to)
+}
+
+// Rules returns the rules of loc from one time to another, as Match takes them.
+func Rules(loc *time.Location, from, to time.Time) (offset int, changes []Change) {
+	at := from.In(loc)
+	_, offset = at.Zone()
+	last := offset
+
+	for {
+		_, end := at.ZoneBounds()
+		if end.IsZero() || end.After(to) {
+			return offset, changes
+		}
+
+		at = end.In(loc)
+		if _, own := at.Zone(); own != last {
+			changes = append(changes, Change{end, own})
+			last = own
+		}
+	}
+}
+
+func (z *Zones) equal(a, b string, from time.Time) bool {
+	loc, _ := z.Get(a)
+	to := Max.In(time.UTC)
+	offset, changes := Rules(loc, from, to)
+
+	return z.Same(b, offset, changes, from, to)
 }
 
 func same(loc *time.Location, offset int, changes []Change, from, to time.Time) bool {
