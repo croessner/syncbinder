@@ -51,7 +51,7 @@ func (f *fixture) serve() {
 	log := slog.New(slog.NewTextHandler(f.Output(), nil))
 
 	f.both = map[string]*davserver.Server{
-		"caldav": davserver.NewCalDAV(f.s, f.u.Tenant, "-//Test//EN", log), "carddav": davserver.NewCardDAV(f.s, "-//Test//EN", log),
+		"caldav": davserver.NewCalDAV(f.s, f.u.Tenant, "-//Test//EN", "https://example.org", log), "carddav": davserver.NewCardDAV(f.s, "-//Test//EN", "https://example.org", log),
 	}
 }
 
@@ -261,7 +261,7 @@ func TestObjects(t *testing.T) {
 		t.Error(seen)
 	}
 
-	f.want(403, "REPORT", cal, `<sync-collection`+xmlns+`><sync-token>data:,c/1/1</sync-token><prop/></sync-collection>`, nil, "valid-sync-token")
+	f.want(403, "REPORT", cal, `<sync-collection`+xmlns+`><sync-token>data:,c/1/1</sync-token><sync-level>1</sync-level><prop/></sync-collection>`, nil, "valid-sync-token")
 }
 
 // TestMerge writes through a program that forgets what it does not know.

@@ -64,12 +64,8 @@ func ParseUpTo(r io.Reader, most int) (*Node, error) {
 
 	for {
 		t, err := dec.Token()
-
-		switch {
-		case errors.Is(err, io.EOF) && len(stack) == 0:
-			return root, nil
-		case err != nil:
-			return nil, fmt.Errorf("%w: %w", ErrSyntax, err)
+		if err != nil {
+			return ended(root, len(stack) == 0, err)
 		}
 
 		switch t := t.(type) {
@@ -81,25 +77,41 @@ func ParseUpTo(r io.Reader, most int) (*Node, error) {
 			}
 
 			n := start(t)
-
-			if len(stack) == 0 {
+			if stack = append(stack, n); len(stack) == 1 {
 				root = n
 			} else {
-				parent := stack[len(stack)-1]
-				n.before, parent.after = parent.after, ""
-				parent.Add(n)
+				stack[len(stack)-2].put(n)
 			}
-
-			stack = append(stack, n)
 		case xml.EndElement:
 			stack = stack[:len(stack)-1]
 		case xml.CharData:
 			if len(stack) > 0 {
 				stack[len(stack)-1].Text += string(t)
 				stack[len(stack)-1].after += string(t)
+			} else if !blank(string(t), root == nil) {
+				return nil, fmt.Errorf("%w: text outside of the document", ErrSyntax)
 			}
 		}
 	}
+}
+
+// ended is what remains when there is nothing more to read.
+func ended(root *Node, whole bool, err error) (*Node, error) {
+	if whole && errors.Is(err, io.EOF) {
+		return root, nil
+	}
+
+	return nil, fmt.Errorf("%w: %w", ErrSyntax, err)
+}
+
+// blank reports whether text may stand outside of the document: space, and a byte
+// order mark at the very beginning.
+func blank(text string, first bool) bool {
+	if first {
+		text = strings.TrimPrefix(text, "\uFEFF")
+	}
+
+	return strings.Trim(text, " \t\r\n") == ""
 }
 
 func start(t xml.StartElement) *Node {
@@ -112,6 +124,12 @@ func start(t xml.StartElement) *Node {
 	}
 
 	return n
+}
+
+// put adds a child that was read.
+func (n *Node) put(child *Node) {
+	child.before, n.after = n.after, ""
+	n.Add(child)
 }
 
 // New makes an element with children.

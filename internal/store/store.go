@@ -460,26 +460,51 @@ type Change struct {
 // Change calls f with the locked account and keeps the changes unless f
 // returns an error.
 func (s *Store) Change(ctx context.Context, tenant string, id int64, f func(*Change) error) error {
+	return s.ChangeAll(ctx, tenant, []int64{id}, func(all []*Change) error { return f(all[0]) })
+}
+
+// ChangeAll is Change for several accounts at once. Their changes count
+// together or not at all.
+func (s *Store) ChangeAll(ctx context.Context, tenant string, ids []int64, f func([]*Change) error) error {
 	return wrap(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		a, err := one(ctx, tx, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND id = $2 FOR UPDATE`, tenant, id)
-		if err != nil {
+		all := make([]*Change, len(ids))
+
+		// Always in the same order, so that nobody waits for each other.
+		for _, id := range slices.Sorted(slices.Values(ids)) {
+			a, err := one(ctx, tx, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND id = $2 FOR UPDATE`, tenant, id)
+			if err != nil {
+				return err
+			}
+
+			all[slices.Index(ids, id)] = &Change{View{Account: a, q: tx}, a.Seq}
+		}
+
+		if err := f(all); err != nil {
 			return err
 		}
 
-		c := &Change{View{Account: a, q: tx}, a.Seq}
-		if err := f(c); err != nil {
-			return err
+		for _, c := range all {
+			if err := c.finish(ctx, tx); err != nil {
+				return err
+			}
 		}
 
-		if _, err := tx.Exec(ctx, `UPDATE accounts SET seq = $3, states = $4, zones = $5, time_zone = $6 WHERE tenant = $1 AND id = $2`,
-			tenant, id, a.Seq, a.States, a.Zones, a.TimeZone); err != nil || a.Seq == c.before {
-			return err
-		}
-
-		_, err = tx.Exec(ctx, `SELECT pg_notify($1, $2)`, Channel, fmt.Sprint(id))
-
-		return err
+		return nil
 	}))
+}
+
+// finish stores the counters of the account and tells the other instances.
+func (c *Change) finish(ctx context.Context, tx pgx.Tx) error {
+	a := c.Account
+
+	if _, err := tx.Exec(ctx, `UPDATE accounts SET seq = $3, states = $4, zones = $5, time_zone = $6 WHERE tenant = $1 AND id = $2`,
+		a.Tenant, a.ID, a.Seq, a.States, a.Zones, a.TimeZone); err != nil || a.Seq == c.before {
+		return err
+	}
+
+	_, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, Channel, fmt.Sprint(a.ID))
+
+	return err
 }
 
 // next is the number of a new change of a kind.

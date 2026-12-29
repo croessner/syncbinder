@@ -84,11 +84,39 @@ func (q *request) known(s *resource) (token, bool) {
 	return t, ok && t.collection == s.c.ID && t.access == s.r.Access()
 }
 
+// syncLevel checks the form of the request (RFC 6578, section 3.2) and returns
+// how deep it goes.
+func (q *request) syncLevel() (string, error) {
+	depth, levels := q.r.Header.Get("Depth"), q.body.All(davxml.DAV, "sync-level")
+
+	for _, one := range []string{"sync-token", "prop"} {
+		if len(q.body.All(davxml.DAV, one)) != 1 {
+			return "", refuse(http.StatusBadRequest, "exactly one "+one+" is needed")
+		}
+	}
+
+	switch {
+	case len(levels) == 0 && depth == "1":
+		return "1", nil // as older programs say it (appendix A)
+	case len(levels) != 1:
+		return "", refuse(http.StatusBadRequest, "exactly one sync-level is needed")
+	case depth != "" && depth != "0":
+		return "", refuse(http.StatusBadRequest, "the depth has to be 0; sync-level says how deep")
+	}
+
+	return levels[0].Value(), nil
+}
+
 func (q *request) sync() error {
+	level, err := q.syncLevel()
+	if err != nil {
+		return err
+	}
+
 	most := limit(q.body.Get(davxml.DAV, "limit").Get(davxml.DAV, "nresults"), maxResults)
 	invalid := condition(http.StatusForbidden, dav("valid-sync-token"), "the changes since then are not known any more")
 
-	if level := q.body.Get(davxml.DAV, "sync-level"); level != nil && level.Value() != "1" && level.Value() != "infinite" {
+	if level != "1" && level != "infinite" {
 		return refuse(http.StatusBadRequest, "the level has to be 1 or infinite")
 	}
 

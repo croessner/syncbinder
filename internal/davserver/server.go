@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -34,6 +35,7 @@ type Server struct {
 	service *groupware.Service
 	log     *slog.Logger
 	prodID  string
+	origin  string // where clients reach the server
 	// scheduling says that the server sends messages about events.
 	scheduling bool
 }
@@ -65,8 +67,8 @@ type format interface {
 }
 
 // NewCalDAV returns the server for the calendars of a tenant.
-func NewCalDAV(s *groupware.Service, t *groupware.Tenant, prodID string, log *slog.Logger) *Server {
-	all := &Server{service: s, log: log, prodID: prodID, tree: tree{
+func NewCalDAV(s *groupware.Service, t *groupware.Tenant, prodID, origin string, log *slog.Logger) *Server {
+	all := &Server{service: s, log: log, prodID: prodID, origin: origin, tree: tree{
 		root: "caldav", homes: "calendars", space: davxml.CalDAV, collection: store.Calendar, kinds: []store.Kind{store.Calendar, store.TaskList}, contentType: calendarType,
 		features: "1, 3, access-control, extended-mkcol, calendar-access, calendarserver-sharing", format: calendars{prodID},
 	}}
@@ -79,8 +81,8 @@ func NewCalDAV(s *groupware.Service, t *groupware.Tenant, prodID string, log *sl
 }
 
 // NewCardDAV returns the server for address books.
-func NewCardDAV(s *groupware.Service, prodID string, log *slog.Logger) *Server {
-	return &Server{service: s, log: log, prodID: prodID, tree: tree{
+func NewCardDAV(s *groupware.Service, prodID, origin string, log *slog.Logger) *Server {
+	return &Server{service: s, log: log, prodID: prodID, origin: origin, tree: tree{
 		root: "carddav", homes: "addressbooks", space: davxml.CardDAV, collection: store.AddressBook, kinds: []store.Kind{store.AddressBook}, contentType: cardType,
 		features: "1, 3, access-control, extended-mkcol, addressbook", format: contacts{prodID},
 	}}
@@ -135,7 +137,7 @@ func (t *tree) href(a address) string {
 	return "/" + t.root + "/"
 }
 
-// place finds the address of an encoded path or of a whole URL.
+// place finds the address of an encoded path.
 func (t *tree) place(ref string) address {
 	u, err := url.Parse(ref)
 	if err != nil {
@@ -159,6 +161,31 @@ func (t *tree) place(ref string) address {
 	}
 
 	return t.inside(parts)
+}
+
+// refer finds the address that a reference in a request means. One to another
+// server leads nowhere here.
+func (q *request) refer(ref string) address {
+	u, err := url.Parse(strings.TrimSpace(ref))
+	if err != nil || u.Scheme != "" && u.Scheme != "https" && u.Scheme != "http" {
+		return address{}
+	}
+
+	if u.Host != "" && !sameHost(u.Host, q.r.Host) {
+		if o, err := url.Parse(q.origin); err != nil || !sameHost(u.Host, o.Host) {
+			return address{}
+		}
+	}
+
+	return q.place(u.EscapedPath())
+}
+
+// sameHost compares two hosts of http and https. A proxy may speak another one
+// of the two, so the default ports say nothing.
+func sameHost(a, b string) bool {
+	plain := func(s string) string { return strings.TrimSuffix(strings.TrimSuffix(s, ":443"), ":80") }
+
+	return strings.EqualFold(plain(a), plain(b))
 }
 
 // inside finds the address of a path below the root.
@@ -251,7 +278,7 @@ var methods = map[string]func(*request) error{
 	"PROPFIND":      (*request).propfind, "PROPPATCH": (*request).proppatch, "REPORT": (*request).report,
 	"MKCOL": (*request).makeCollection, "MKCALENDAR": (*request).makeCollection,
 	http.MethodGet: (*request).get, http.MethodHead: (*request).get, http.MethodPut: (*request).put, http.MethodDelete: (*request).remove,
-	"COPY": (*request).transfer, "MOVE": (*request).transfer,
+	"COPY": (*request).transfer, "MOVE": (*request).transfer, "ACL": (*request).setACL,
 }
 
 func (t *tree) allow(l level) string {
@@ -263,7 +290,7 @@ func (t *tree) allow(l level) string {
 	case atOutbox:
 		all += ", POST"
 	case atCollection:
-		if all += ", DELETE, MKCOL"; t.collection == store.Calendar {
+		if all += ", DELETE, COPY, MOVE, ACL, MKCOL"; t.collection == store.Calendar {
 			all += ", MKCALENDAR, POST"
 		}
 	case atObject:
@@ -301,12 +328,29 @@ func (q *request) answer() error {
 	case q.at.level == nowhere || q.at.level >= atHome && q.at.account != q.person.Account || !q.scheduling && (q.at.level == atInbox || q.at.level == atOutbox):
 		return refuse(http.StatusNotFound, "there is nothing at this address")
 	case run == nil || !strings.Contains(", "+q.allow(q.at.level)+",", ", "+q.r.Method+","):
-		q.w.Header().Set("Allow", q.allow(q.at.level))
-
 		return refuse(http.StatusMethodNotAllowed, "the method is not possible here")
 	}
 
-	if q.r.Method != http.MethodPut && q.at.level != atOutbox {
+	if err := q.takeBody(); err != nil {
+		return err
+	}
+
+	if err := q.meet(q.destination()); err != nil {
+		return err
+	}
+
+	return run(q)
+}
+
+// takeBody reads the XML of a request. Methods that take other text read it on
+// their own.
+func (q *request) takeBody() error {
+	if slices.Contains([]string{http.MethodGet, http.MethodHead, http.MethodDelete, "COPY", "MOVE"}, q.r.Method) {
+		// RFC 4918, section 8.4.
+		if n, _ := io.ReadFull(q.r.Body, make([]byte, 1)); n > 0 {
+			return refuse(http.StatusUnsupportedMediaType, "the method has no body")
+		}
+	} else if q.r.Method != http.MethodPut && (q.r.Method != http.MethodPost || q.at.level != atOutbox) {
 		body, err := davxml.Parse(http.MaxBytesReader(q.w, q.r.Body, maxBody))
 
 		var large *http.MaxBytesError
@@ -321,11 +365,7 @@ func (q *request) answer() error {
 		q.body = body
 	}
 
-	if err := q.meet(q.destination()); err != nil {
-		return err
-	}
-
-	return run(q)
+	return nil
 }
 
 func (q *request) fail(err error) {
@@ -335,6 +375,10 @@ func (q *request) fail(err error) {
 		q.log.Error("request failed", "protocol", q.root, "method", q.r.Method, "account", q.person.Name, "error", err)
 	} else {
 		q.log.Debug("request refused", "protocol", q.root, "method", q.r.Method, "account", q.person.Name, "status", f.status, "reason", f.text)
+	}
+
+	if f.status == http.StatusMethodNotAllowed {
+		q.w.Header().Set("Allow", q.allow(q.at.level))
 	}
 
 	if f.status == http.StatusServiceUnavailable {
@@ -362,9 +406,32 @@ func (q *request) xml(status int, n *node) {
 	}
 }
 
-// read calls f with the account as it is.
+// read calls f with the account as it is, if the conditions in the headers
+// hold.
 func (q *request) read(f func(*groupware.Reader) error) error {
-	return q.service.Read(q.ctx, q.user, f)
+	return q.service.Read(q.ctx, q.user, func(r *groupware.Reader) error {
+		if err := q.condition(r); err != nil {
+			return err
+		}
+
+		if q.r.Method == "PROPFIND" || q.r.Method == "REPORT" {
+			s, err := q.open(r, q.at)
+			if err != nil {
+				return err
+			}
+
+			var tags []string
+			if s.entry != nil {
+				tags = etags(q.collection, r.Access(), s.entry)
+			}
+
+			if err := q.fits(true, tags...); err != nil {
+				return err
+			}
+		}
+
+		return f(r)
+	})
 }
 
 // write calls f if the header If holds.

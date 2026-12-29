@@ -26,6 +26,8 @@ type resource struct {
 	c     *store.Collection // at a collection and in it
 	entry *store.Entry      // at an object
 	items []*store.Item     // its contents, if known
+	// text is what GET returns, once somebody asked.
+	text, contentType string
 }
 
 // property returns the contents of a live property, nil if the resource has
@@ -62,6 +64,45 @@ func text(space, local string, f func(q *request, s *resource) string) property 
 	}
 }
 
+// worded is a text of a collection. If a program said in which language it is,
+// or wrote one of its own for a collection of somebody else, that is kept among
+// the properties without a meaning.
+func worded(n davxml.Name, from string) property {
+	return func(_ *request, s *resource) (*node, error) {
+		now := jsobj.Text(s.c.Data, from)
+
+		if raw, ok := jsobj.Inner(s.c.Data, groupware.DAVProperties)[deadName(n)].(string); ok {
+			if own, err := davxml.Parse(strings.NewReader(raw)); err != nil || own.Text == now || !s.r.IsOwner() && from == "description" {
+				return own, err
+			}
+		}
+
+		if now == "" {
+			return nil, nil //nolint:nilnil // the resource has no such property
+		}
+
+		return davxml.Text(n.Space, n.Local, now), nil
+	}
+}
+
+// shown is a property of the text that GET returns.
+func shown(f func(text, contentType string) *node) property {
+	return func(q *request, s *resource) (*node, error) {
+		if err := q.load(s); err != nil {
+			return nil, err
+		}
+
+		if s.text == "" {
+			var err error
+			if s.text, s.contentType, err = q.tree.write(q.ctx, s.r, s.c, s.items, nil); err != nil {
+				return nil, err
+			}
+		}
+
+		return f(s.text, s.contentType), nil
+	}
+}
+
 func fixed(make func(q *request, s *resource) *node) property {
 	return func(q *request, s *resource) (*node, error) { return make(q, s), nil }
 }
@@ -71,23 +112,26 @@ func own(q *request, l level) string { return q.href(address{level: l, account: 
 // common are the live properties of both protocols.
 var common = map[davxml.Name]property{
 	name(davxml.DAV, "resourcetype"): resourceType,
-	name(davxml.DAV, "displayname"): text(davxml.DAV, "displayname", func(q *request, s *resource) string {
-		switch s.at.level {
-		case atPrincipal, atHome:
-			if h := q.host(s.at.account); h != nil {
-				return h.Shown()
-			}
-
-			return cmp.Or(q.person.DisplayName, q.person.Name)
-		case atCollection:
-			return jsobj.Text(s.c.Data, "name")
+	name(davxml.DAV, "displayname"): func(q *request, s *resource) (*node, error) {
+		if s.at.level == atCollection {
+			return worded(name(davxml.DAV, "displayname"), "name")(q, s)
 		}
 
-		return ""
-	}),
-	name(davxml.DAV, "getetag"): only(at(atObject), text(davxml.DAV, "getetag", func(q *request, s *resource) string { return etags(q.collection, s.r.Access(), s.entry)[0] })),
-	name(davxml.DAV, "getcontenttype"): only(at(atObject), text(davxml.DAV, "getcontenttype", func(q *request, _ *resource) string {
-		return q.contentType
+		if s.at.level != atPrincipal && s.at.level != atHome {
+			return nil, nil //nolint:nilnil // the resource has no such property
+		}
+
+		shown := cmp.Or(q.person.DisplayName, q.person.Name)
+		if h := q.host(s.at.account); h != nil {
+			shown = h.Shown()
+		}
+
+		return davxml.Text(davxml.DAV, "displayname", shown), nil
+	},
+	name(davxml.DAV, "getetag"):        only(at(atObject), text(davxml.DAV, "getetag", func(q *request, s *resource) string { return etags(q.collection, s.r.Access(), s.entry)[0] })),
+	name(davxml.DAV, "getcontenttype"): only(at(atObject), shown(func(_, contentType string) *node { return davxml.Text(davxml.DAV, "getcontenttype", contentType) })),
+	name(davxml.DAV, "getcontentlength"): only(at(atObject), shown(func(text, _ string) *node {
+		return davxml.Text(davxml.DAV, "getcontentlength", strconv.Itoa(len(text)))
 	})),
 	name(davxml.DAV, "current-user-principal"): fixed(func(q *request, _ *resource) *node {
 		return dav("current-user-principal", davxml.Href(own(q, atPrincipal)))
@@ -114,20 +158,18 @@ var common = map[davxml.Name]property{
 			n.Add(dav("privilege", dav(p)))
 		}
 
-		for _, p := range map[level][]string{atInbox: {"schedule-deliver"}, atOutbox: {"schedule-send"}}[s.at.level] {
+		for _, p := range aggregated[s.at.level] {
 			n.Add(dav("privilege", davxml.New(davxml.CalDAV, p)))
 		}
 
-		if s.at.level == atCollection && s.c.Kind == store.Calendar {
+		if q.collection == store.Calendar { // a part of read (RFC 4791, section 6.1.1)
 			n.Add(dav("privilege", davxml.New(davxml.CalDAV, "read-free-busy")))
 		}
 
 		return n
 	}),
-	name(davxml.DAV, "supported-privilege-set"): only(owned, fixed(func(q *request, _ *resource) *node { return supportedPrivileges(q) })),
-	name(davxml.DAV, "acl"): only(atHomeOf, fixed(func(*request, *resource) *node {
-		return dav("acl", dav("ace", dav("principal", dav("property", dav("owner"))), dav("grant", dav("privilege", dav("all"))), dav("protected")))
-	})),
+	name(davxml.DAV, "supported-privilege-set"): only(owned, fixed(supportedPrivileges)),
+	name(davxml.DAV, "acl"):                     only(atHomeOf, acl),
 	name(davxml.DAV, "acl-restrictions"): only(owned, fixed(func(*request, *resource) *node {
 		return dav("acl-restrictions", dav("grant-only"), dav("no-invert"))
 	})),
@@ -190,19 +232,31 @@ func quota(local string, left bool) property {
 	}
 }
 
-func supportedPrivileges(q *request) *node {
-	one := func(name, text string, more ...*node) *node {
-		return dav("supported-privilege", append([]*node{dav("privilege", dav(name)), davxml.Text(davxml.DAV, "description", text)}, more...)...)
+func supportedPrivileges(q *request, s *resource) *node {
+	in := func(space, name, text string, more ...*node) *node {
+		return dav("supported-privilege", append([]*node{dav("privilege", davxml.New(space, name)), davxml.Text(davxml.DAV, "description", text).With("xml:lang", "en")}, more...)...)
 	}
+	one := func(name, text string, more ...*node) *node { return in(davxml.DAV, name, text, more...) }
 
 	read := one("read", "Read")
 	if q.collection == store.Calendar {
-		read.Add(dav("supported-privilege", dav("privilege", davxml.New(davxml.CalDAV, "read-free-busy")), davxml.Text(davxml.DAV, "description", "Read free and busy times")))
+		read.Add(in(davxml.CalDAV, "read-free-busy", "Read free and busy times"))
 	}
 
-	return dav("supported-privilege-set", one("all", "Everything", read, one("write", "Write", one("write-properties", "Change properties"),
-		one("write-content", "Change contents"), one("bind", "Add"), one("unbind", "Remove")), one("read-acl", "Read the rights"),
-		one("read-current-user-privilege-set", "Read the own rights")))
+	all := one("all", "Everything", read, one("write", "Write", one("write-properties", "Change properties"),
+		one("write-content", "Change contents"), one("bind", "Add"), one("unbind", "Remove")), one("read-acl", "Read the rights"), one("write-acl", "Change the rights"),
+		one("read-current-user-privilege-set", "Read the own rights"))
+
+	if names := aggregated[s.at.level]; names != nil {
+		var parts []*node
+		for i, text := range []string{"invitations", "answers", "questions for free times"} {
+			parts = append(parts, in(davxml.CalDAV, names[i+1], "Exchange "+text))
+		}
+
+		all.Add(in(davxml.CalDAV, names[0], "Exchange messages", parts...))
+	}
+
+	return dav("supported-privilege-set", all)
 }
 
 // live finds a live property.
@@ -271,7 +325,9 @@ func (q *request) names(s *resource, all bool) (names []davxml.Name) {
 
 	if s.at.level == atCollection {
 		for _, dead := range jsobj.Keys(s.c.Data[groupware.DAVProperties]) {
-			names = append(names, nameOf(dead))
+			if n := nameOf(dead); q.live(n) == nil {
+				names = append(names, n)
+			}
 		}
 	}
 
@@ -473,6 +529,13 @@ func (q *request) object(in *resource, e *store.Entry) *resource {
 	return &resource{at: address{atObject, q.person.Account, in.at.collection, e.Name}, r: in.r, c: in.c, entry: e}
 }
 
+// wantsText reports whether a request asks for properties of the text of objects.
+func (q *request) wantsText(want *node) bool {
+	p := want.Get(davxml.DAV, "prop")
+
+	return p == nil || p.Get(davxml.DAV, "getcontentlength") != nil || p.Get(davxml.DAV, "getcontenttype") != nil
+}
+
 func (q *request) propfind() error {
 	depth := q.r.Header.Get("Depth")
 	if depth != "0" && depth != "1" {
@@ -505,16 +568,12 @@ func (q *request) propfind() error {
 			all = append(all, in...)
 		}
 
-		for _, s := range all {
+		return q.each(all, q.wantsText(want), func(s *resource) (bool, error) {
 			n, err := q.describe(s, want)
-			if err != nil {
-				return err
-			}
-
 			out.Add(n)
-		}
 
-		return nil
+			return true, err
+		})
 	}); err != nil {
 		return err
 	}

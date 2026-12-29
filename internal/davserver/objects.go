@@ -6,6 +6,7 @@ package davserver
 
 import (
 	"errors"
+	"fmt"
 	"mime"
 	"net/http"
 	"slices"
@@ -67,11 +68,14 @@ func (q *request) fits(exists bool, tags ...string) error {
 	}
 
 	if _, found := has("If-None-Match", "W/"); found {
-		return groupware.ErrPrecondition
+		return errKnown
 	}
 
 	return nil
 }
+
+// errKnown says that the client has the resource already.
+var errKnown = fmt.Errorf("%w: If-None-Match", groupware.ErrPrecondition)
 
 func (q *request) get() error {
 	var text, contentType string
@@ -105,7 +109,7 @@ func (q *request) get() error {
 
 		return err
 	}); err != nil {
-		if errors.Is(err, groupware.ErrPrecondition) && q.r.Header.Get("If-Match") == "" {
+		if errors.Is(err, errKnown) {
 			q.w.WriteHeader(http.StatusNotModified)
 
 			return nil
@@ -155,8 +159,7 @@ func (q *request) put() error {
 		return refuse(http.StatusBadRequest, "the whole object is needed")
 	}
 
-	// Files in the text take a third more room than their contents.
-	text, err := q.readBody(int64(2*q.user.Tenant.Limits.ItemBytes + q.user.Tenant.Limits.FileBytes*3/2))
+	text, err := q.readBody(q.most())
 	if err != nil {
 		return err
 	}
@@ -224,6 +227,14 @@ func (q *request) remove() error {
 			return err
 		}
 
+		if q.scheduling && s.c.Kind == store.Calendar {
+			if home, err := w.Home(q.ctx); err != nil {
+				return err
+			} else if home != nil && home.ID == s.c.ID {
+				return condition(http.StatusForbidden, davxml.New(davxml.CalDAV, "default-calendar-needed"), "invitations arrive in this calendar")
+			}
+		}
+
 		return w.DeleteCollection(q.ctx, s.c, true)
 	}); err != nil {
 		return err
@@ -234,12 +245,38 @@ func (q *request) remove() error {
 	return nil
 }
 
-// transfer answers COPY and MOVE. The path of the destination counts; its host
-// may be a name that only a proxy before this server knows.
+// transfer answers COPY and MOVE.
 func (q *request) transfer() error {
 	to := q.destination()
 
+	if err := q.possible(to); err != nil {
+		return err
+	}
+
+	there := q.visitor(to)
+	if there == nil {
+		return refuse(http.StatusConflict, "the collection of the destination does not exist")
+	}
+
+	created, err := q.bring(there, to)
+	if err != nil {
+		return err
+	}
+
+	q.w.WriteHeader(map[bool]int{true: http.StatusCreated, false: http.StatusNoContent}[created])
+
+	return nil
+}
+
+// possible refuses destinations that no object can go to.
+func (q *request) possible(to address) error {
 	switch {
+	case q.r.Header.Get("Destination") == "":
+		return refuse(http.StatusBadRequest, "the destination is missing")
+	case q.at.level != atObject:
+		// RFC 4918, section 9.8: to know the method does not mean that everything
+		// can be copied.
+		return refuse(http.StatusForbidden, "only single objects can be copied and moved")
 	case to.level == nowhere:
 		return refuse(http.StatusBadGateway, "the destination is not on this server")
 	case to.level != atObject:
@@ -250,19 +287,16 @@ func (q *request) transfer() error {
 		return refuse(http.StatusForbidden, "source and destination are the same")
 	}
 
-	there := q.visitor(to)
-	if there == nil {
-		return refuse(http.StatusConflict, "the collection of the destination does not exist")
+	return nil
+}
+
+// bring copies or moves the object to the collection of a user.
+func (q *request) bring(there *groupware.User, to address) (created bool, err error) {
+	if there.Account != q.user.Account {
+		return q.across(there, to)
 	}
 
-	created := false
-
-	if there.Account != q.user.Account {
-		var err error
-		if created, err = q.across(there, to); err != nil {
-			return err
-		}
-	} else if err := q.write(func(w *groupware.Writer) error {
+	err = q.write(func(w *groupware.Writer) error {
 		s, err := q.open(&w.Reader, q.at)
 		if err != nil {
 			return err
@@ -279,6 +313,10 @@ func (q *request) transfer() error {
 			return err
 		}
 
+		if q.r.Method == "MOVE" && !w.IsOwner() && c.ID != s.c.ID {
+			return errLeaves
+		}
+
 		if c.Kind != s.c.Kind {
 			return icalconv.ErrComponent
 		}
@@ -288,13 +326,9 @@ func (q *request) transfer() error {
 		}
 
 		return err
-	}); err != nil {
-		return err
-	}
+	})
 
-	q.w.WriteHeader(map[bool]int{true: http.StatusCreated, false: http.StatusNoContent}[created])
-
-	return nil
+	return created, err
 }
 
 // destination is where COPY and MOVE go to.
@@ -304,7 +338,7 @@ func (q *request) destination() address {
 		return address{}
 	}
 
-	return q.place(ref)
+	return q.refer(ref)
 }
 
 // overwrite refuses to replace an object if the client does not want that.
@@ -334,7 +368,7 @@ func (q *request) condition(r *groupware.Reader) error {
 				return errIf
 			}
 
-			at, rest = q.place(ref), strings.TrimSpace(more)
+			at, rest = q.refer(ref), strings.TrimSpace(more)
 		}
 
 		holds, more, err := q.list(r, at, rest)

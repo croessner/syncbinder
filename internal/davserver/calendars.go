@@ -6,6 +6,7 @@ package davserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 	"github.com/croessner/syncbinder/internal/davxml"
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/icalconv"
+	"github.com/croessner/syncbinder/internal/itip"
 	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
@@ -80,7 +82,7 @@ func (f calendars) read(ctx context.Context, w *groupware.Writer, c *store.Colle
 
 	return jsobj.Text(sent[0], "uid"), func(here, elsewhere []*store.Item) ([]groupware.Incoming, error) {
 		before, err := shown(here)
-		if err != nil {
+		if err = errors.Join(err, organizedByOwner(&w.Reader, here, sent)); err != nil {
 			return nil, err
 		}
 
@@ -111,6 +113,28 @@ func (f calendars) read(ctx context.Context, w *groupware.Writer, c *store.Colle
 
 		return all, nil
 	}, nil
+}
+
+// organizedByOwner refuses an event that somebody puts into the calendar of
+// another person in the name of a third one (caldav-sharing, section 5.5.5).
+func organizedByOwner(r *groupware.Reader, here []*store.Item, sent []groupware.Object) error {
+	if r.IsOwner() {
+		return nil
+	}
+
+	allowed := groupware.AddressesOf(r.Name)
+	for _, i := range here {
+		allowed = append(allowed, jsobj.Text(i.Data, "organizerCalendarAddress"))
+	}
+
+	for _, o := range sent {
+		who := jsobj.Text(o, "organizerCalendarAddress")
+		if who != "" && !slices.ContainsFunc(allowed, func(a string) bool { return itip.Same(a, who) }) {
+			return condition(http.StatusForbidden, davxml.New(davxml.CalDAV, "valid-organizer"), "the organizer has to be the owner of the calendar")
+		}
+	}
+
+	return nil
 }
 
 func embed(ctx context.Context, r *groupware.Reader, items []*store.Item) (all []groupware.Object, err error) {
@@ -218,8 +242,14 @@ type period struct{ from, to time.Time }
 func parseRange(n *node) (p period, err error) {
 	for name, side := range map[string]*time.Time{"start": &p.from, "end": &p.to} {
 		if v, ok := n.Attr(name); ok {
-			if *side, err = time.Parse("20060102T150405Z", v); err != nil {
+			if *side, err = utc(v); err != nil {
 				return p, invalidFilter(davxml.CalDAV, "a time has to be in UTC")
+			}
+
+			if side.Before(caltime.Min.In(time.UTC)) {
+				return p, condition(http.StatusForbidden, davxml.New(davxml.CalDAV, "min-date-time"), "the time is too early")
+			} else if side.After(caltime.Max.In(time.UTC)) {
+				return p, condition(http.StatusForbidden, davxml.New(davxml.CalDAV, "max-date-time"), "the time is too late")
 			}
 		}
 	}
@@ -229,6 +259,16 @@ func parseRange(n *node) (p period, err error) {
 	}
 
 	return p, nil
+}
+
+// utc reads a time in UTC. time.Parse alone would take fractions too.
+func utc(v string) (time.Time, error) {
+	t, err := time.Parse("20060102T150405Z", v)
+	if err == nil && stamp(t) != v {
+		err = caltime.ErrLocal
+	}
+
+	return t, err
 }
 
 // closed reads a period that needs both sides.
@@ -407,9 +447,7 @@ var calendarProperties = map[davxml.Name]property{
 
 		return "INDIVIDUAL"
 	})),
-	name(davxml.CalDAV, "calendar-description"): only(at(atCollection), text(davxml.CalDAV, "calendar-description", func(_ *request, s *resource) string {
-		return jsobj.Text(s.c.Data, "description")
-	})),
+	name(davxml.CalDAV, "calendar-description"): only(at(atCollection), worded(name(davxml.CalDAV, "calendar-description"), "description")),
 	name(davxml.CalDAV, "calendar-timezone"): only(at(atCollection), func(q *request, s *resource) (*node, error) {
 		zone := jsobj.Text(s.c.Data, "timeZone")
 		if zone == "" {

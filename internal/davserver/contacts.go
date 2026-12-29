@@ -141,10 +141,8 @@ func (f contacts) write(ctx context.Context, r *groupware.Reader, _ *store.Colle
 func (f contacts) properties() map[davxml.Name]property { return contactProperties }
 
 var contactProperties = map[davxml.Name]property{
-	name(davxml.CardDAV, "addressbook-home-set"): homeSet(davxml.CardDAV, "addressbook-home-set"),
-	name(davxml.CardDAV, "addressbook-description"): only(at(atCollection), text(davxml.CardDAV, "addressbook-description", func(_ *request, s *resource) string {
-		return jsobj.Text(s.c.Data, "description")
-	})),
+	name(davxml.CardDAV, "addressbook-home-set"):    homeSet(davxml.CardDAV, "addressbook-home-set"),
+	name(davxml.CardDAV, "addressbook-description"): only(at(atCollection), worded(name(davxml.CardDAV, "addressbook-description"), "description")),
 	name(davxml.CardDAV, "supported-address-data"): only(at(atCollection), fixed(func(*request, *resource) *node {
 		one := func(version string) *node {
 			return davxml.New(davxml.CardDAV, "address-data-type").With("content-type", cardType).With("version", version)
@@ -156,7 +154,13 @@ var contactProperties = map[davxml.Name]property{
 	name(davxml.CardDAV, "max-resource-size"):       only(at(atCollection), text(davxml.CardDAV, "max-resource-size", maxResource)),
 }
 
-func maxResource(q *request, _ *resource) string { return strconv.Itoa(q.user.Tenant.Limits.ItemBytes) }
+func maxResource(q *request, _ *resource) string { return strconv.FormatInt(q.most(), 10) }
+
+// most is how many bytes the text of an object may have. Files in the text take
+// a third more room than their contents. What it becomes is bounded as well.
+func (q *request) most() int64 {
+	return int64(2*q.user.Tenant.Limits.ItemBytes + q.user.Tenant.Limits.FileBytes*3/2)
+}
 
 func (f contacts) report(ctx context.Context, q *request, name string) error {
 	if name == "addressbook-multiget" {

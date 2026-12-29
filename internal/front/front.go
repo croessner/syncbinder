@@ -136,7 +136,7 @@ func New(s *groupware.Service, t *groupware.Tenant, c *config.Tenant, m *Metrics
 	f := &Front{
 		Tenant: t, settings: c, service: s, metrics: m, log: log, login: k,
 		dav: map[string]*davserver.Server{
-			config.CalDAV: davserver.NewCalDAV(s, t, ProdID(), log), config.CardDAV: davserver.NewCardDAV(s, ProdID(), log),
+			config.CalDAV: davserver.NewCalDAV(s, t, ProdID(), c.PublicURL, log), config.CardDAV: davserver.NewCardDAV(s, ProdID(), c.PublicURL, log),
 		},
 		asking: gate.New(c.Limits.Concurrent, (c.Limits.Concurrent+1)/2, slotWait),
 		places: gate.New(c.Limits.Concurrent, c.Limits.ConcurrentPerUser, slotWait),

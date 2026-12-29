@@ -51,7 +51,7 @@ func (f *fixture) other() *httptest.Server {
 	}
 
 	log := slog.New(slog.DiscardHandler)
-	cal, card := davserver.NewCalDAV(s, u.Tenant, "x", log), davserver.NewCardDAV(s, "x", log)
+	cal, card := davserver.NewCalDAV(s, u.Tenant, "x", "https://example.org", log), davserver.NewCardDAV(s, "x", "https://example.org", log)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, password, _ := r.BasicAuth(); password != "synthetic" {

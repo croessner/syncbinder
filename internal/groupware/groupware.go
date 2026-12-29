@@ -317,27 +317,50 @@ type Writer struct {
 // Write calls f with the account of the user and keeps the changes unless f
 // returns an error.
 func (s *Service) Write(ctx context.Context, u *User, f func(*Writer) error) error {
-	var w *Writer
+	return s.write(ctx, []*User{u}, func(all []*Writer) error { return f(all[0]) })
+}
 
-	err := s.Store.Change(ctx, u.Tenant.Name, u.Account, func(c *store.Change) error {
-		r, err := s.reader(ctx, u, &c.View)
-		if err != nil {
-			return err
+// WriteBoth is Write for a user in two accounts. The changes count together or
+// not at all.
+func (s *Service) WriteBoth(ctx context.Context, a, b *User, f func(a, b *Writer) error) error {
+	return s.write(ctx, []*User{a, b}, func(all []*Writer) error { return f(all[0], all[1]) })
+}
+
+func (s *Service) write(ctx context.Context, users []*User, f func([]*Writer) error) error {
+	var (
+		ids = make([]int64, len(users))
+		all = make([]*Writer, len(users))
+	)
+
+	for i, u := range users {
+		ids[i] = u.Account
+	}
+
+	err := s.Store.ChangeAll(ctx, users[0].Tenant.Name, ids, func(changes []*store.Change) error {
+		for i, c := range changes {
+			r, err := s.reader(ctx, users[i], &c.View)
+			if err != nil {
+				return err
+			}
+
+			all[i] = &Writer{Reader: r, c: c, files: map[string]*store.File{}}
 		}
 
-		w = &Writer{Reader: r, c: c, files: map[string]*store.File{}}
-
-		return f(w)
+		return f(all)
 	})
-	if err == nil && w.sent && s.Sent != nil {
+	if err != nil {
+		return err
+	}
+
+	if s.Sent != nil && slices.ContainsFunc(all, func(w *Writer) bool { return w.sent }) {
 		s.Sent()
 	}
 
-	if err == nil && w.mailed && s.Mailed != nil {
-		s.Mailed(u.Tenant.Name)
+	if s.Mailed != nil && slices.ContainsFunc(all, func(w *Writer) bool { return w.mailed }) {
+		s.Mailed(users[0].Tenant.Name)
 	}
 
-	return err
+	return nil
 }
 
 // Location returns the time zone for events without one: that of the calendars

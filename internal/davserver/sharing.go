@@ -47,6 +47,15 @@ func (q *request) meet(also ...address) error {
 	return nil
 }
 
+// meetAll reads who shares something with the user, whatever the address is.
+func (q *request) meetAll() (err error) {
+	if q.hosts == nil {
+		q.hosts, err = q.service.Hosts(q.ctx, q.person)
+	}
+
+	return err
+}
+
 // visitor is the user in the account where a collection lies, nil if it is not
 // shared with them.
 func (q *request) visitor(a address) *groupware.User {
@@ -157,6 +166,12 @@ func (q *request) guests(f func(*resource) error) error {
 	}
 
 	return nil
+}
+
+// aggregated are the privileges that others contain (RFC 6638, section 6.3).
+var aggregated = map[level][]string{
+	atInbox:  {"schedule-deliver", "schedule-deliver-invite", "schedule-deliver-reply", "schedule-query-freebusy"},
+	atOutbox: {"schedule-send", "schedule-send-invite", "schedule-send-reply", "schedule-send-freebusy"},
 }
 
 // privileges are what the user may do with a resource (RFC 3744).
@@ -383,6 +398,10 @@ func (q *request) post() error {
 			return err
 		}
 
+		if err := q.fits(true); err != nil {
+			return err
+		}
+
 		have, err := q.shares(s)
 		if err != nil {
 			return err
@@ -430,7 +449,11 @@ func (q *request) sharee(ref string) (string, error) {
 
 	if id, ok := strings.CutPrefix(ref, urn); ok {
 		found, err = q.service.Principals(q.ctx, q.person, []string{groupware.PrincipalOf(id)})
-	} else if a := q.place(ref); a.level == atPrincipal {
+	} else if a := q.refer(ref); a.level == atPrincipal {
+		if err := q.meetAll(); err != nil {
+			return "", err
+		}
+
 		if h := q.host(a.account); h != nil {
 			return h.PrincipalID(), nil
 		}
@@ -453,41 +476,38 @@ func (q *request) sharee(ref string) (string, error) {
 // across copies or moves an object between two accounts: it is written as a
 // program would write it that read it before.
 func (q *request) across(there *groupware.User, to address) (created bool, err error) {
-	var text string
-
-	if err := q.read(func(r *groupware.Reader) (err error) {
-		text, err = q.leaving(r)
-
-		return err
-	}); err != nil {
-		return false, err
-	}
-
-	if err := q.service.Write(q.ctx, there, func(w *groupware.Writer) error {
-		q.organize(w)
-
-		if created, err = q.store(w, to, text, q.overwrite); err == nil {
-			err = q.tagAt(w, to)
-		}
-
-		return err
-	}); err != nil || q.r.Method != "MOVE" {
-		return created, err
-	}
-
-	return created, q.write(func(w *groupware.Writer) error {
-		s, err := q.open(&w.Reader, q.at)
+	err = q.service.WriteBoth(q.ctx, q.user, there, func(from, into *groupware.Writer) error {
+		text, err := q.leaving(&from.Reader)
 		if err != nil {
 			return err
 		}
 
-		if err := q.matches(s.entry); err != nil {
+		q.organize(into)
+
+		if created, err = q.store(into, to, text, q.overwrite); err == nil {
+			err = q.tagAt(into, to)
+		}
+
+		if err != nil || q.r.Method != "MOVE" {
 			return err
 		}
 
-		return w.DeleteResource(q.ctx, s.c, s.entry)
+		q.organize(from)
+
+		s, err := q.open(&from.Reader, q.at)
+		if err != nil {
+			return err
+		}
+
+		return from.DeleteResource(q.ctx, s.c, s.entry)
 	})
+
+	return created, err
 }
+
+// errLeaves refuses to move an object out of a collection of somebody else
+// (caldav-sharing, section 5.5.5).
+var errLeaves = condition(http.StatusForbidden, dav("need-privileges"), "the object cannot leave its collection")
 
 // leaving returns the text of an object that goes to another account.
 func (q *request) leaving(r *groupware.Reader) (string, error) {
@@ -503,8 +523,8 @@ func (q *request) leaving(r *groupware.Reader) (string, error) {
 	}
 
 	if !r.IsOwner() {
-		if q.r.Method == "MOVE" && r.Rights(s.c)&groupware.MayWriteAll == 0 {
-			return "", condition(http.StatusForbidden, dav("need-privileges"), "the object cannot leave its collection")
+		if q.r.Method == "MOVE" {
+			return "", errLeaves
 		}
 
 		if slices.ContainsFunc(s.items, func(i *store.Item) bool { return i.Private }) {

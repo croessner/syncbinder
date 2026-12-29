@@ -36,7 +36,15 @@ func collation(n *node) (func(string) string, bool) {
 
 // checkFilter refuses a filter that cannot be evaluated.
 func checkFilter(n *node) error {
+	if len(n.Children) > 1 && n.Get(n.Name.Space, "is-not-defined") != nil {
+		return invalidFilter(n.Name.Space, "is-not-defined stands alone")
+	}
+
 	for _, c := range n.Children {
+		if err := nested(n, c); err != nil {
+			return err
+		}
+
 		switch c.Name.Local {
 		case "comp-filter", "prop-filter", "param-filter":
 			if v, _ := c.Attr("name"); v == "" {
@@ -58,6 +66,29 @@ func checkFilter(n *node) error {
 		if err := checkFilter(c); err != nil {
 			return err
 		}
+	}
+
+	return nil
+}
+
+// within says in which component others lie.
+var within = map[string][]string{
+	"VCALENDAR": {""}, "VEVENT": {"VCALENDAR"}, "VTODO": {"VCALENDAR"}, "VJOURNAL": {"VCALENDAR"}, "VFREEBUSY": {"VCALENDAR"}, "VTIMEZONE": {"VCALENDAR"},
+	"VALARM": {"VEVENT", "VTODO"}, "STANDARD": {"VTIMEZONE"}, "DAYLIGHT": {"VTIMEZONE"},
+}
+
+// nested refuses a filter for a component where it cannot be (RFC 4791, section
+// 7.8).
+func nested(n, c *node) error {
+	if c.Name.Local != "comp-filter" {
+		return nil
+	}
+
+	outer, _ := n.Attr("name")
+	inner, _ := c.Attr("name")
+
+	if in, known := within[strings.ToUpper(inner)]; known && !slices.Contains(in, strings.ToUpper(outer)) {
+		return invalidFilter(n.Name.Space, inner+" cannot be there")
 	}
 
 	return nil

@@ -5,6 +5,7 @@
 package davserver
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 
@@ -26,7 +27,6 @@ var conditions = []struct {
 	{groupware.ErrTooLarge, http.StatusForbidden, "", "max-resource-size"},
 	{groupware.ErrOverQuota, http.StatusInsufficientStorage, davxml.DAV, "quota-not-exceeded"},
 	{groupware.ErrTooMany, http.StatusForbidden, davxml.SyncBinder, "too-many"},
-	{groupware.ErrForbidden, http.StatusForbidden, davxml.DAV, "need-privileges"},
 	{groupware.ErrCalculate, http.StatusForbidden, davxml.DAV, "number-of-matches-within-limits"},
 	{icalconv.ErrResource, http.StatusForbidden, "", "valid-calendar-object-resource"},
 	{icalconv.ErrComponent, http.StatusForbidden, "", "supported-calendar-component"},
@@ -46,7 +46,15 @@ func (q *request) explain(err error) *failure {
 	)
 
 	if errors.As(err, &f) {
+		if f.cond.Is(davxml.DAV, "need-privileges") {
+			return q.needs(f.text)
+		}
+
 		return f
+	}
+
+	if errors.Is(err, groupware.ErrForbidden) {
+		return q.needs(err.Error())
 	}
 
 	if errors.As(err, &zone) {
@@ -62,12 +70,7 @@ func (q *request) explain(err error) *failure {
 
 	for _, c := range conditions {
 		if errors.Is(err, c.err) {
-			space := c.space
-			if space == "" {
-				space = q.space
-			}
-
-			return condition(c.status, davxml.New(space, c.name), err.Error())
+			return condition(c.status, davxml.New(cmp.Or(c.space, q.space), c.name), err.Error())
 		}
 	}
 
@@ -87,9 +90,36 @@ func (q *request) explain(err error) *failure {
 	return refuse(http.StatusInternalServerError, "")
 }
 
+// needs says which privilege is missing (RFC 3744, section 7.1.1).
+func (q *request) needs(text string) *failure {
+	at, privilege := q.at, "write-content"
+
+	switch q.r.Method {
+	case "PROPPATCH":
+		privilege = "write-properties"
+	case "MKCOL", "MKCALENDAR":
+		at, privilege = address{level: atHome, account: at.account}, "bind"
+	case http.MethodDelete, "MOVE":
+		privilege = "unbind"
+
+		if at.level == atObject {
+			at.level, at.name = atCollection, ""
+		}
+	case "COPY":
+		at, privilege = q.destination(), "bind"
+		if at.level == atObject {
+			at.level, at.name = atCollection, ""
+		}
+	case http.MethodPost, "ACL":
+		privilege = "write-acl"
+	}
+
+	return condition(http.StatusForbidden, dav("need-privileges", dav("resource", davxml.Href(q.href(at)), dav("privilege", dav(privilege)))), text)
+}
+
 // collectionName returns the name of a collection of the user.
 func (q *request) collectionName(id string) (name string, err error) {
-	err = q.read(func(r *groupware.Reader) error {
+	err = q.service.Read(q.ctx, q.user, func(r *groupware.Reader) error {
 		all, err := q.collections(r)
 
 		for _, c := range all {

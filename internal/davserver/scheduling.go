@@ -5,7 +5,6 @@
 package davserver
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -260,7 +259,7 @@ func (q *request) freeTime() error {
 
 // question reads the request.
 func (q *request) question(text string) (*contentline.Component, period, error) {
-	wrong := condition(http.StatusBadRequest, davxml.New(davxml.CalDAV, "valid-scheduling-message"), "a VFREEBUSY of the method REQUEST with ORGANIZER, ATTENDEE, DTSTART and DTEND in UTC is needed")
+	wrong := condition(http.StatusBadRequest, davxml.New(davxml.CalDAV, "valid-scheduling-message"), "a VFREEBUSY of the method REQUEST with UID, DTSTAMP, ORGANIZER, ATTENDEE, DTSTART and DTEND in UTC is needed")
 
 	all, err := contentline.Parse(text, contentline.DefaultLimits)
 	if err != nil || len(all) != 1 {
@@ -273,9 +272,17 @@ func (q *request) question(text string) (*contentline.Component, period, error) 
 	}
 
 	ask := parts[0]
+	_, err = utc(ask.Value("DTSTAMP"))
 
-	from, err1 := time.Parse("20060102T150405Z", ask.Value("DTSTART"))
-	to, err2 := time.Parse("20060102T150405Z", ask.Value("DTEND"))
+	// RFC 5546, section 3.3.2.
+	if err != nil || slices.ContainsFunc([]string{"UID", "DTSTAMP", "DTSTART", "DTEND", "ORGANIZER"}, func(one string) bool {
+		return len(named(ask.Properties, one)) != 1 || ask.Value(one) == ""
+	}) {
+		return nil, period{}, wrong
+	}
+
+	from, err1 := utc(ask.Value("DTSTART"))
+	to, err2 := utc(ask.Value("DTEND"))
 	people := len(slices.DeleteFunc(slices.Clone(ask.Properties), func(p contentline.Property) bool { return p.Name != "ATTENDEE" }))
 
 	p := period{from, to}
@@ -348,11 +355,8 @@ func (q *request) timesOf(address string, p period) (status string, times []*gro
 // hostOf is the user in the account of a person who shows them the free time,
 // nil if there is none.
 func (q *request) hostOf(id string) (*groupware.User, error) {
-	if q.hosts == nil {
-		var err error
-		if q.hosts, err = q.service.Hosts(q.ctx, q.person); err != nil {
-			return nil, err
-		}
+	if err := q.meetAll(); err != nil {
+		return nil, err
 	}
 
 	for _, h := range q.hosts {
@@ -374,7 +378,7 @@ func reply(prodID string, ask *contentline.Component, who contentline.Property, 
 	busy := &contentline.Component{Name: "VFREEBUSY"}
 	cal.Components = append(cal.Components, busy)
 
-	busy.Add("UID", cmp.Or(ask.Value("UID"), "none"))
+	busy.Add("UID", ask.Value("UID"))
 	busy.Add("DTSTAMP", stamp(time.Now()))
 	busy.Add("DTSTART", stamp(p.from))
 	busy.Add("DTEND", stamp(p.to))
@@ -403,8 +407,8 @@ func reply(prodID string, ask *contentline.Component, who contentline.Property, 
 func (q *request) reportInbox() error {
 	out := dav("multistatus")
 
-	for _, ref := range q.body.All(davxml.DAV, "href") {
-		out.Add(dav("response", davxml.Href(ref.Value()), statusLine(http.StatusNotFound)))
+	for _, ref := range q.references() {
+		out.Add(dav("response", davxml.Href(q.path(ref)), statusLine(http.StatusNotFound)))
 	}
 
 	q.xml(http.StatusMultiStatus, out)

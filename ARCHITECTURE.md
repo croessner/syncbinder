@@ -304,7 +304,9 @@ These are technical choices too, not confirmed one by one.
 
 - A shared calendar appears in the home of the person who got it, because programs look nowhere else. It is there with its rights as WebDAV privileges, and the extension of Apple's Calendar Server for shares names the owner. A share is never offered first and accepted later: it is there.
 - That extension also lets the owner share a calendar, for reading or for writing, and names persons by their exact login. Finer rights that somebody has over JMAP stay as long as the kind does not change. If one of the named persons does not exist, nothing changes.
-- Address books are shared over JMAP and the administration only, because no program was found that does it over CardDAV. The proxy extension for delegates and the method `ACL` are not offered.
+- The method `ACL` (RFC 3744) shares calendars and address books with persons, groups and everybody: to read free and busy times, to read, or to write. Entries that forbid something or mean everybody else are refused, as `DAV:acl-restrictions` announces.
+- Nobody can move an event out of the calendar of somebody else, and what somebody else writes there with an organizer has to name the owner of the calendar as such. Both come from the extension for shares.
+- The proxy extension for delegates is not offered.
 
 **Persons in JMAP**
 

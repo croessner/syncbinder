@@ -7,6 +7,7 @@ package davserver
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -89,14 +90,16 @@ func (q *request) each(all []*resource, data bool, f func(*resource) (bool, erro
 
 		if data {
 			for _, s := range part {
-				if s.items == nil && !s.entry.Gone {
+				if s.entry != nil && s.items == nil && !s.entry.Gone {
 					uids, with[s.entry.UID] = append(uids, s.entry.UID), append(with[s.entry.UID], s)
 				}
 			}
 		}
 
 		if len(uids) > 0 {
-			items, err := part[0].r.ItemsWith(q.ctx, part[0].c.Kind.Of(), uids...)
+			first := part[slices.IndexFunc(part, func(s *resource) bool { return s.entry != nil })]
+
+			items, err := first.r.ItemsWith(q.ctx, first.c.Kind.Of(), uids...)
 			if err != nil {
 				return err
 			}
@@ -116,7 +119,7 @@ func (q *request) each(all []*resource, data bool, f func(*resource) (bool, erro
 				return err
 			}
 
-			s.items = nil
+			s.items, s.text = nil, ""
 		}
 	}
 
@@ -154,7 +157,7 @@ func (q *request) candidates(r *groupware.Reader) (*resource, []*resource, error
 // named returns the name of the object that an address in a request means, ""
 // if it does not lie where the request goes.
 func (q *request) named(ref *node) string {
-	a := q.place(ref.Value())
+	a := q.refer(ref.Value())
 	if a.level != atObject || a.account != q.person.Account || a.collection != q.at.collection || q.at.level == atObject && a != q.at {
 		return ""
 	}
@@ -162,10 +165,37 @@ func (q *request) named(ref *node) string {
 	return a.name
 }
 
+// path is a reference of the client in the form of all others in the answer (RFC
+// 4918, section 8.3).
+func (q *request) path(ref *node) string {
+	if a := q.refer(ref.Value()); a.level != nowhere {
+		return q.href(a)
+	}
+
+	if u, err := url.Parse(ref.Value()); err == nil && strings.HasPrefix(u.EscapedPath(), "/") {
+		return u.EscapedPath()
+	}
+
+	return ref.Value()
+}
+
+// references are the addresses that the client names, each once.
+func (q *request) references() []*node {
+	known := map[string]bool{}
+
+	return slices.DeleteFunc(q.body.All(davxml.DAV, "href"), func(ref *node) bool {
+		p := q.path(ref)
+		twice := known[p]
+		known[p] = true
+
+		return twice
+	})
+}
+
 // multiget returns the objects that the client names.
 func (q *request) multiget() error {
 	out := dav("multistatus")
-	refs := q.body.All(davxml.DAV, "href")
+	refs := q.references()
 	names := []string{}
 
 	for _, ref := range refs {
@@ -183,7 +213,7 @@ func (q *request) multiget() error {
 		for _, ref := range refs {
 			n := found[q.named(ref)]
 			if n == nil {
-				n = dav("response", davxml.Href(ref.Value()), statusLine(http.StatusNotFound))
+				n = dav("response", davxml.Href(q.path(ref)), statusLine(http.StatusNotFound))
 			}
 
 			out.Add(n)
@@ -331,7 +361,7 @@ func (q *request) follow(r *groupware.Reader, at address, want *node) (*node, er
 
 		if len(w.Children) > 0 {
 			for i, ref := range p.Children {
-				if a := q.place(ref.Value()); ref.Is(davxml.DAV, "href") && a.level != nowhere {
+				if a := q.refer(ref.Value()); ref.Is(davxml.DAV, "href") && a.level != nowhere {
 					if p.Children[i], err = q.follow(r, a, w); err != nil {
 						return nil, err
 					}
@@ -505,6 +535,7 @@ func (q *request) searchable() error {
 
 	if add(davxml.DAV, "displayname", "Name"); q.collection == store.Calendar {
 		add(davxml.CalDAV, "calendar-user-address-set", "Address")
+		add(davxml.CalDAV, "calendar-user-type", "Kind")
 	}
 
 	q.xml(http.StatusOK, out)
@@ -512,8 +543,8 @@ func (q *request) searchable() error {
 	return nil
 }
 
-// aclPrincipals answers acl-principal-prop-set. The rights of others are not
-// told as an ACL, so there is only the owner.
+// aclPrincipals answers acl-principal-prop-set. Of those who share a
+// collection only the owner has a principal that everybody can see.
 func (q *request) aclPrincipals() error {
 	return q.principal(func(s *resource) (bool, error) {
 		_, err := q.open(s.r, q.at)
