@@ -123,14 +123,15 @@ func list(v any, at string, each func(v any, at string) error) error {
 }
 
 func uri(v any, at string, _ *caltime.Zones) error {
-	if s, ok := v.(string); !ok || !isURI(s) {
+	if s, ok := v.(string); !ok || !IsURI(s) {
 		return wrong(at, "not a URI")
 	}
 
 	return nil
 }
 
-func isURI(s string) bool {
+// IsURI reports whether s is a URI with a scheme.
+func IsURI(s string) bool {
 	u, err := url.Parse(s)
 
 	return err == nil && u.Scheme != "" && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r == 0x7f })
@@ -681,6 +682,14 @@ func Simplify(e Object) Object {
 	simplify(e, event)
 
 	return e
+}
+
+// SimplifyParticipant is Simplify for a participant.
+func SimplifyParticipant(o Object) Object {
+	o = jsobj.Clone(o)
+	simplify(o, participant)
+
+	return o
 }
 
 var nested = map[string]*schema{

@@ -1,0 +1,1019 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+package icalconv
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/croessner/syncbinder/internal/caltime"
+	"github.com/croessner/syncbinder/internal/contentline"
+	"github.com/croessner/syncbinder/internal/jscal"
+	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/recur"
+)
+
+type lookup func(tzid string) (place, error)
+
+// Read converts a calendar object resource: all events of one UID. It is one
+// event, with its exceptions if it recurs, or several single occurrences of a
+// series that is not there.
+func (c *Converter) Read(text string) ([]Object, error) {
+	all, err := contentline.Parse(text, contentline.DefaultLimits)
+
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	case len(all) != 1 || all[0].Name != "VCALENDAR":
+		return nil, invalid("VCALENDAR", "not exactly one")
+	case all[0].Get("METHOD") != nil:
+		return nil, fmt.Errorf("%w: METHOD is not allowed", ErrResource)
+	}
+
+	events, zones, err := sortComponents(all[0])
+	if err != nil {
+		return nil, err
+	}
+
+	// The zone depends on the time that the events cover. For that, any zone
+	// is near enough.
+	rough, err := c.readAll(events, func(string) (place, error) { return c.place(caltime.UTC), nil })
+	if err != nil {
+		return nil, err
+	}
+
+	from, to, recurs := c.span(rough)
+	found := map[string]place{}
+
+	objects, err := c.readAll(events, func(tzid string) (place, error) {
+		if p, ok := found[tzid]; ok {
+			return p, nil
+		}
+
+		var own *foreign
+
+		if z := zones[tzid]; z != nil {
+			var err error
+			if own, err = parseZone(z); err != nil {
+				return place{}, err
+			}
+		}
+
+		p, err := c.resolve(tzid, own, from, to, recurs)
+		found[tzid] = p
+
+		return p, err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	for _, o := range objects {
+		put(o, "prodId", contentline.Unescape(all[0].Value("PRODID")))
+
+		if err := c.validate(o); err != nil {
+			return nil, err
+		}
+	}
+
+	return objects, nil
+}
+
+func sortComponents(cal *contentline.Component) ([]*contentline.Component, map[string]*contentline.Component, error) {
+	var events []*contentline.Component
+
+	zones := map[string]*contentline.Component{}
+
+	for _, c := range cal.Components {
+		switch {
+		case c.Name == "VTIMEZONE":
+			zones[contentline.Unescape(c.Value("TZID"))] = c
+		case c.Name == "VEVENT":
+			events = append(events, c)
+		case !strings.HasPrefix(c.Name, "X-"):
+			return nil, nil, fmt.Errorf("%w: %s", ErrComponent, c.Name)
+		}
+	}
+
+	if len(events) == 0 {
+		return nil, nil, fmt.Errorf("%w: no event", ErrResource)
+	}
+
+	for _, e := range events {
+		if uid := e.Value("UID"); uid == "" || uid != events[0].Value("UID") {
+			return nil, nil, fmt.Errorf("%w: not one UID", ErrResource)
+		}
+	}
+
+	return events, zones, nil
+}
+
+func (c *Converter) span(events []Object) (from, to time.Time, recurs bool) {
+	open := false
+
+	for i, e := range events {
+		s, err := jscal.Open(e, c.Zones, time.UTC)
+		if err != nil {
+			continue // the validation tells more
+		}
+
+		a, b, err := s.Span()
+		if err != nil {
+			continue
+		}
+
+		recurs, open = recurs || s.Recurs(), open || b.IsZero()
+
+		if i == 0 || a.Before(from) {
+			from = a
+		}
+
+		if b.After(to) {
+			to = b
+		}
+	}
+
+	if open {
+		to = caltime.Max.In(time.UTC)
+	}
+
+	return from, to, recurs
+}
+
+func (c *Converter) readAll(events []*contentline.Component, find lookup) ([]Object, error) {
+	var (
+		base   *event
+		single []*event
+	)
+
+	for _, comp := range events {
+		e, err := c.readEvent(comp, find)
+		if err != nil {
+			return nil, err
+		}
+
+		switch {
+		case comp.Get("RECURRENCE-ID") != nil:
+			single = append(single, e)
+		case base != nil:
+			return nil, fmt.Errorf("%w: two events without RECURRENCE-ID", ErrResource)
+		default:
+			base = e
+		}
+	}
+
+	var all []Object
+
+	seen := map[caltime.Local]bool{}
+
+	for _, e := range single {
+		id, err := e.recurrence(base)
+		if err != nil {
+			return nil, err
+		}
+
+		if seen[id] {
+			return nil, fmt.Errorf("%w: two events with the same RECURRENCE-ID", ErrResource)
+		}
+
+		seen[id] = true
+
+		if base != nil {
+			base.override(id, e)
+		} else {
+			all = append(all, e.finish())
+		}
+	}
+
+	if base != nil {
+		all = []Object{base.finish()}
+	}
+
+	// All occurrences have the same privacy; the strictest one wins.
+	strict := slices.MaxFunc(all, func(a, b Object) int { return strictness(a) - strictness(b) })
+	for _, o := range all {
+		put(o, "privacy", str(strict, "privacy"))
+	}
+
+	return all, nil
+}
+
+func strictness(o Object) int {
+	return slices.Index([]string{"", "public", "private", "secret"}, str(o, "privacy"))
+}
+
+// event reads a VEVENT.
+type event struct {
+	*part
+	conv  *Converter
+	comp  *contentline.Component
+	find  lookup
+	start value
+	zone  place // no name means none
+
+	overrides Object
+}
+
+// A moment is a time of the event with the zone that it is given in.
+type moment struct {
+	value
+	zone place
+}
+
+func (e *event) moment(p *contentline.Property, v string) (moment, error) {
+	t, err := parseTime(v)
+	if err != nil {
+		return moment{}, err
+	}
+
+	m := moment{value: t}
+
+	switch tzid := p.Param("TZID"); {
+	case t.date:
+	case t.utc:
+		m.zone = e.conv.place(caltime.UTC)
+	case tzid != "":
+		m.zone, err = e.find(tzid)
+	}
+
+	return m, err
+}
+
+func (m moment) at() time.Time {
+	switch {
+	case m.zone.own != nil:
+		return m.zone.own.in(m.local)
+	case m.zone.loc != nil:
+		return m.local.In(m.zone.loc)
+	default:
+		return m.local.In(time.UTC)
+	}
+}
+
+// here is the local time of the event at m. It is false if that local time
+// means another moment, because the clock shows it twice.
+func (e *event) here(m moment) (caltime.Local, bool) {
+	switch {
+	case m.date && !e.start.date:
+		return m.local + e.start.local.Clock(), true
+	case m.zone.name == "" || e.zone.name == "" || m.zone.name == e.zone.name && m.zone.own == nil:
+		return m.local, true
+	}
+
+	l := caltime.Of(m.at(), e.zone.loc)
+
+	return l, l.In(e.zone.loc).Equal(m.at())
+}
+
+func (c *Converter) readEvent(comp *contentline.Component, find lookup) (*event, error) {
+	e := &event{part: newPart(comp), conv: c, comp: comp, find: find}
+	e.o["@type"], e.o["uid"], e.o["version"] = "Event", contentline.Unescape(comp.Value("UID")), jscal.Version
+
+	if err := errors.Join(e.times(), e.stamps()); err != nil {
+		return nil, err
+	}
+
+	e.describe(comp)
+	e.places()
+
+	if err := e.people(); err != nil {
+		return nil, err
+	}
+
+	for _, p := range comp.Properties {
+		if f, ok := simple[p.Name]; ok {
+			f(e, p)
+		} else if !slices.Contains(elsewhere, p.Name) && !e.link(p) {
+			e.keep(p)
+		}
+	}
+
+	e.alarms()
+
+	for _, inner := range comp.Components {
+		if inner.Name != "VALARM" && inner.Name != "VLOCATION" && inner.Name != "PARTICIPANT" {
+			e.component = append(e.component, componentToJCal(inner))
+		}
+	}
+
+	if err := e.series(); err != nil {
+		return nil, err
+	}
+
+	e.extensions(comp, e.o)
+
+	return e, nil
+}
+
+// elsewhere are the properties of an event that are not read one by one.
+var elsewhere = []string{
+	"UID", "DTSTART", "DTEND", "DURATION", "DTSTAMP", "CREATED", "LAST-MODIFIED", "DESCRIPTION", "STYLED-DESCRIPTION",
+	"LOCATION", "GEO", "ATTENDEE", "ORGANIZER", "RRULE", "RDATE", "EXDATE", "RECURRENCE-ID", "JSPROP", "SHOW-WITHOUT-TIME",
+}
+
+// simple converts the properties that stand for themselves. Values that
+// JSCalendar does not know are preserved.
+var simple = map[string]func(*event, contentline.Property){
+	"SUMMARY": func(e *event, p contentline.Property) {
+		if e.o["title"] == nil {
+			e.o["title"] = contentline.Unescape(p.Value)
+			put(e.o, "locale", p.Param("LANGUAGE"))
+			e.rest("title", p, "LANGUAGE")
+		}
+	},
+	"CATEGORIES": func(e *event, p contentline.Property) {
+		for _, v := range contentline.Split(p.Value, ',') {
+			if v = contentline.Unescape(v); v != "" {
+				e.collection("keywords")[v] = true
+			}
+		}
+	},
+	"CONCEPT": func(e *event, p contentline.Property) {
+		if !jscal.IsURI(p.Value) {
+			e.keep(p)
+
+			return
+		}
+
+		e.collection("categories")[p.Value] = true
+	},
+	"CLASS": func(e *event, p contentline.Property) {
+		if privacy, ok := classes[strings.ToUpper(p.Value)]; ok {
+			e.o["privacy"] = privacy
+		} else {
+			e.o["privacy"] = "private"
+			e.keep(p)
+		}
+	},
+	"COLOR":    func(e *event, p contentline.Property) { put(e.o, "color", contentline.Unescape(p.Value)) },
+	"SEQUENCE": func(e *event, p contentline.Property) { e.integer("sequence", p, 1<<53-1) },
+	"PRIORITY": func(e *event, p contentline.Property) { e.integer("priority", p, 9) },
+	"STATUS": func(e *event, p contentline.Property) {
+		if s := strings.ToLower(p.Value); s == "confirmed" || s == "cancelled" || s == "tentative" {
+			e.o["status"] = s
+		} else {
+			e.keep(p)
+		}
+	},
+	"TRANSP": func(e *event, p contentline.Property) {
+		if s, ok := map[string]string{"OPAQUE": "busy", "TRANSPARENT": "free"}[strings.ToUpper(p.Value)]; ok {
+			e.o["freeBusyStatus"] = s
+		} else {
+			e.keep(p)
+		}
+	},
+	"RELATED-TO": func(e *event, p contentline.Property) {
+		uid := contentline.Unescape(p.Value)
+		if uid == "" {
+			return
+		}
+
+		e.collection("relatedTo")[uid] = relationOf(p)
+		e.rest(jsobj.Pointer("relatedTo", uid), p, "RELTYPE")
+	},
+	"CONFERENCE": func(e *event, p contentline.Property) {
+		if !jscal.IsURI(p.Value) {
+			e.keep(p)
+
+			return
+		}
+
+		o := Object{"uri": p.Value}
+		put(o, "name", p.Param("LABEL"))
+
+		if f := p.ParamValues("FEATURE"); f != nil {
+			o["features"] = setOf(lower(f))
+		}
+
+		key := e.add("virtualLocations", p.Param("JSID"), p.Value, o)
+		e.rest(jsobj.Pointer("virtualLocations", key), p, "LABEL", "FEATURE")
+	},
+}
+
+var classes = map[string]string{"PUBLIC": "public", "PRIVATE": "private", "CONFIDENTIAL": "secret"}
+
+func relationOf(p contentline.Property) Object {
+	if types := p.ParamValues("RELTYPE"); types != nil {
+		return Object{"relation": setOf(lower(types))}
+	}
+
+	return Object{}
+}
+
+func (e *event) integer(name string, p contentline.Property, most uint64) {
+	if n, err := strconv.ParseUint(strings.TrimSpace(p.Value), 10, 53); err == nil && n <= most {
+		e.o[name] = float64(n)
+	}
+}
+
+func (e *event) stamps() error {
+	stamps := map[string]string{"CREATED": "created", "LAST-MODIFIED": "updated", "DTSTAMP": "updated"}
+
+	for _, name := range []string{"CREATED", "LAST-MODIFIED", "DTSTAMP"} {
+		if v := e.comp.Value(name); v != "" {
+			s, err := parseStamp(v)
+			if err != nil {
+				return err
+			}
+
+			e.o[stamps[name]] = s
+		}
+	}
+
+	if e.o["updated"] == nil {
+		e.o["updated"] = e.conv.Now().UTC().Format("2006-01-02T15:04:05Z")
+	}
+
+	return nil
+}
+
+func (e *event) times() error {
+	p := e.comp.Get("DTSTART")
+	if p == nil {
+		return invalid("DTSTART", "missing")
+	}
+
+	m, err := e.moment(p, p.Value)
+	if err != nil {
+		return err
+	}
+
+	e.start, e.zone = m.value, m.zone
+
+	// A zone that only its own rules describe: the event is kept in UTC.
+	if m.zone.own != nil {
+		e.start.local = caltime.Of(m.at(), time.UTC)
+		e.zone = e.conv.place(caltime.UTC)
+	}
+
+	e.o["start"] = e.start.local.String()
+	put(e.o, "timeZone", e.zone.name)
+	e.rest("start", *p)
+
+	switch {
+	case e.start.date:
+		e.o["showWithoutTime"] = true
+	case strings.EqualFold(e.comp.Value("SHOW-WITHOUT-TIME"), "TRUE"):
+		e.o["showWithoutTime"] = true
+	}
+
+	return e.length()
+}
+
+func (e *event) length() error {
+	if p := e.comp.Get("DTEND"); p != nil {
+		m, err := e.moment(p, p.Value)
+		if err != nil {
+			return err
+		}
+
+		return e.end(p, m)
+	}
+
+	if p := e.comp.Get("DURATION"); p != nil {
+		d, err := caltime.ParseDuration(strings.TrimPrefix(p.Value, "+"), false)
+		if err != nil {
+			return invalid("DURATION", p.Value)
+		}
+
+		e.o["duration"] = d.String()
+
+		return nil
+	}
+
+	if e.start.date {
+		e.o["duration"] = "P1D"
+	}
+
+	return nil
+}
+
+func (e *event) end(p *contentline.Property, m moment) error {
+	if m.date != e.start.date {
+		return invalid("DTEND", "not of the same kind as DTSTART")
+	}
+
+	if m.date {
+		d := caltime.DaysBetween(e.start.local, m.local)
+		if d.Negative || d.Days == 0 {
+			d = caltime.Duration{Days: 1}
+		}
+
+		e.o["duration"] = d.String()
+
+		return nil
+	}
+
+	var d caltime.Duration
+
+	if e.zone.name == "" || m.zone.name == "" {
+		d = caltime.Between(e.start.local, nil, m.local, nil)
+	} else {
+		d = caltime.Duration{Seconds: int64(m.at().Sub(e.start.local.In(e.zone.loc)) / time.Second)}
+		d.Negative = d.Seconds < 0
+	}
+
+	if d.Negative {
+		d = caltime.Duration{}
+	}
+
+	e.o["duration"] = d.String()
+
+	if e.zone.name != "" && m.zone.name != "" && m.zone.own == nil && m.zone.name != e.zone.name {
+		e.o["endTimeZone"] = m.zone.name
+	}
+
+	if e.converted == nil {
+		e.converted = Object{}
+	}
+
+	end := Object{"name": "dtend"}
+	if left := parameters(*p, silent...); left != nil {
+		end["parameters"] = left
+	}
+
+	e.converted["duration"] = end
+
+	return nil
+}
+
+var geoForm = regexp.MustCompile(`^\+?(-?\d+(?:\.\d+)?);\+?(-?\d+(?:\.\d+)?)$`)
+
+func geo(p *contentline.Property) string {
+	if p == nil {
+		return ""
+	}
+
+	m := geoForm.FindStringSubmatch(strings.TrimSpace(p.Value))
+	if m == nil {
+		return ""
+	}
+
+	return "geo:" + m[1] + "," + m[2]
+}
+
+func (e *event) places() {
+	rooms := map[string]string{} // name to key
+
+	for _, c := range e.comp.Components {
+		if c.Name == "VLOCATION" {
+			key, name := e.room(c)
+			rooms[name] = key
+		}
+	}
+
+	location, point := e.comp.Get("LOCATION"), e.comp.Get("GEO")
+
+	if len(rooms) > 0 {
+		if derived(location) {
+			put(e.o, "mainLocationId", rooms[contentline.Unescape(location.Value)])
+
+			location = nil
+		}
+
+		if derived(point) {
+			point = nil
+		}
+	}
+
+	o := Object{}
+	put(o, "coordinates", geo(point))
+
+	p := point
+
+	if location != nil && location.Value != "" {
+		p = location
+		o["name"] = contentline.Unescape(p.Value)
+	}
+
+	if len(o) == 0 {
+		return
+	}
+
+	key := e.add("locations", p.Param("JSID"), p.Value, o)
+	e.rest(jsobj.Pointer("locations", key), *p)
+
+	if len(rooms) > 0 {
+		e.o["mainLocationId"] = key
+	}
+}
+
+// identity is the key that a component names itself, and whether its UID says
+// something else.
+func identity(c *contentline.Component) (key string, other bool) {
+	uid := contentline.Unescape(c.Value("UID"))
+	if id := contentline.Unescape(c.Value("JSID")); jscal.IsID(id) {
+		return id, uid != "" && uid != id
+	}
+
+	if jscal.IsID(uid) {
+		return uid, false
+	}
+
+	return "", uid != ""
+}
+
+func (e *event) room(c *contentline.Component) (key, name string) {
+	t := newPart(c)
+	id, other := identity(c)
+
+	for _, p := range c.Properties {
+		switch p.Name {
+		case "NAME":
+			t.o["name"] = contentline.Unescape(p.Value)
+			t.rest("name", p)
+		case "LOCATION-TYPE":
+			for _, v := range contentline.Split(p.Value, ',') {
+				if v = contentline.Unescape(v); v != "" {
+					t.collection("locationTypes")[v] = true
+				}
+			}
+		case "COORDINATES":
+			if strings.HasPrefix(p.Value, "geo:") {
+				t.o["coordinates"] = p.Value
+			}
+		case "GEO":
+			if t.o["coordinates"] == nil {
+				put(t.o, "coordinates", geo(&p))
+			}
+		case "JSID", "JSPROP":
+		case "UID":
+			if other {
+				t.keep(p)
+			}
+		default:
+			if !t.link(p) {
+				t.keep(p)
+			}
+		}
+	}
+
+	e.inner(t, c)
+
+	return e.add("locations", id, c.String(), t.finish()), str(t.o, "name")
+}
+
+// inner preserves the components in a component and adds its extensions.
+func (e *event) inner(t *part, c *contentline.Component) {
+	for _, inner := range c.Components {
+		t.component = append(t.component, componentToJCal(inner))
+	}
+
+	e.extensions(c, t.o)
+}
+
+// extensions adds what JSPROP properties hold. They only add what is not there.
+func (e *event) extensions(c *contentline.Component, o Object) {
+	for _, p := range c.Properties {
+		pointer := p.Param("JSPTR")
+		if p.Name != "JSPROP" || pointer == "" || strings.HasPrefix(pointer, "iCalendar") {
+			continue
+		}
+
+		var v any
+		if err := json.Unmarshal([]byte(contentline.Unescape(p.Value)), &v); err != nil || v == nil {
+			continue
+		}
+
+		if jsobj.Get(o, jsobj.Path(pointer)...) != nil {
+			continue
+		}
+
+		if patched, err := jsobj.Apply(o, Object{pointer: v}); err == nil {
+			for k, v := range patched {
+				o[k] = v
+			}
+		}
+	}
+}
+
+func (e *event) alarms() {
+	uids := map[string]string{} // UID to key
+	related := map[string][]contentline.Property{}
+
+	for _, c := range e.comp.Components {
+		if c.Name != "VALARM" {
+			continue
+		}
+
+		key, relations := e.alarm(c)
+		if key == "" {
+			e.component = append(e.component, componentToJCal(c))
+
+			continue
+		}
+
+		related[key] = relations
+
+		if uid := contentline.Unescape(c.Value("UID")); uid != "" {
+			uids[uid] = key
+		}
+	}
+
+	for key, relations := range related {
+		to := Object{}
+
+		for _, p := range relations {
+			if other, ok := uids[contentline.Unescape(p.Value)]; ok {
+				to[other] = relationOf(p)
+			}
+		}
+
+		if len(to) > 0 {
+			object(e.o["alerts"], key)["relatedTo"] = to
+		}
+	}
+}
+
+// alarm reads one alarm and returns its key, none if it does not convert.
+func (e *event) alarm(c *contentline.Component) (key string, relations []contentline.Property) {
+	t := newPart(c)
+
+	trigger, ok := triggerOf(c.Get("TRIGGER"))
+	if !ok {
+		return "", nil
+	}
+
+	t.o["trigger"] = trigger
+	t.rest("trigger", *c.Get("TRIGGER"), "RELATED")
+
+	id, other := identity(c)
+
+	for _, p := range c.Properties {
+		action := strings.ToLower(p.Value)
+
+		switch {
+		case p.Name == "TRIGGER" || p.Name == "JSID" || p.Name == "JSPROP" || p.Name == "UID" && !other:
+		case p.Name == "ACTION" && (action == "display" || action == "email"):
+			t.o["action"] = action
+		case p.Name == "RELATED-TO":
+			relations = append(relations, p)
+		case p.Name == "ACKNOWLEDGED":
+			if s, err := parseStamp(p.Value); err == nil {
+				t.o["acknowledged"] = s
+			}
+		default:
+			t.keep(p)
+		}
+	}
+
+	e.inner(t, c)
+
+	return e.add("alerts", id, c.String(), t.finish()), relations
+}
+
+func triggerOf(p *contentline.Property) (Object, bool) {
+	if p == nil {
+		return nil, false
+	}
+
+	if t, err := parseTime(p.Value); err == nil {
+		return Object{"@type": "AbsoluteTrigger", "when": stamp(t.local)}, !t.date
+	}
+
+	d, err := caltime.ParseDuration(p.Value, true)
+	if err != nil {
+		return nil, false
+	}
+
+	o := Object{"@type": "OffsetTrigger", "offset": d.String()}
+	if strings.EqualFold(p.Param("RELATED"), "END") {
+		o["relativeTo"] = "end"
+	}
+
+	return o, true
+}
+
+// series reads the rule, the additional times and the exclusions.
+func (e *event) series() error {
+	if e.comp.Get("RECURRENCE-ID") != nil {
+		return nil
+	}
+
+	if p := e.comp.Get("RRULE"); p != nil {
+		o, until, err := parseRule(p.Value)
+		if err != nil {
+			return err
+		}
+
+		if until != nil {
+			if err := e.until(o, *until); err != nil {
+				return err
+			}
+		}
+
+		e.o["recurrenceRule"] = o
+	}
+
+	for i := range e.comp.Properties {
+		p := &e.comp.Properties[i]
+		if p.Name != "RDATE" && p.Name != "EXDATE" {
+			continue
+		}
+
+		for v := range strings.SplitSeq(p.Value, ",") {
+			if err := e.date(p, v); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func (e *event) date(p *contentline.Property, v string) error {
+	begin, end, period := strings.Cut(v, "/")
+
+	m, err := e.moment(p, begin)
+	if err != nil {
+		return err
+	}
+
+	l, exact := e.here(m)
+
+	if p.Name == "EXDATE" {
+		// The second of two equal times is no occurrence.
+		if exact {
+			e.patch(l, Object{"excluded": true})
+		}
+
+		return nil
+	}
+
+	if !exact {
+		return invalid("RDATE", "names a time that the clock shows twice, "+v)
+	}
+
+	patch := Object{}
+
+	if period {
+		d, err := caltime.ParseDuration(end, false)
+		if err != nil {
+			until, err := e.moment(p, end)
+			if err != nil {
+				return err
+			}
+
+			d = caltime.Duration{Seconds: max(0, int64(until.at().Sub(m.at())/time.Second))}
+		}
+
+		patch["duration"] = d.String()
+	}
+
+	if old, ok := object(e.overrides, l.String())["excluded"]; !ok || old != true {
+		e.patch(l, patch)
+	}
+
+	return nil
+}
+
+func (e *event) patch(l caltime.Local, patch Object) {
+	if e.overrides == nil {
+		e.overrides = Object{}
+	}
+
+	e.overrides[l.String()] = patch
+}
+
+// until sets the end of the rule in the local time of the event.
+func (e *event) until(o Object, end value) error {
+	switch {
+	case end.date && !e.start.date:
+		end.local += caltime.Date(1970, 1, 1, 23, 59, 59)
+	case end.utc && e.zone.name != "" && !e.start.date:
+		l, err := e.last(o, end.local.In(time.UTC))
+		if err != nil {
+			return err
+		}
+
+		end.local = l
+	case e.start.date:
+		end.local = end.local.Midnight()
+	}
+
+	o["until"] = end.local.String()
+
+	return nil
+}
+
+// last converts the end of a rule to local time, so that the same occurrences
+// lie before it. Near a change of the clock local times and moments can have
+// another order.
+func (e *event) last(o Object, end time.Time) (caltime.Local, error) {
+	l := caltime.Of(end, e.zone.loc)
+
+	_, before := end.Add(-24 * time.Hour).In(e.zone.loc).Zone()
+	if _, after := end.Add(24 * time.Hour).In(e.zone.loc).Zone(); before == after {
+		return l, nil
+	}
+
+	r, err := jscal.ParseRule(o)
+	if err != nil {
+		return l, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	i, err := recur.New(*r, e.start.local)
+	if err != nil {
+		return l, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	i.Seek(l.AddDays(-2))
+
+	in, out := caltime.Min, caltime.Max
+
+	for {
+		id, ok := i.Next()
+		if !ok || id > l.AddDays(2) {
+			break
+		}
+
+		if id.In(e.zone.loc).After(end) {
+			out = min(out, id)
+		} else {
+			in = max(in, id)
+		}
+	}
+
+	if in > out {
+		return l, invalid("RRULE", "UNTIL cannot be expressed in local time")
+	}
+
+	return max(in, min(l, out-1)), i.Err()
+}
+
+// recurrence reads the RECURRENCE-ID. The base is nil if the series is not
+// there.
+func (e *event) recurrence(base *event) (caltime.Local, error) {
+	p := e.comp.Get("RECURRENCE-ID")
+	if p.Param("RANGE") != "" {
+		return 0, invalid("RECURRENCE-ID", "RANGE is not supported")
+	}
+
+	m, err := e.moment(p, p.Value)
+	if err != nil {
+		return 0, err
+	}
+
+	if base != nil {
+		l, exact := base.here(m)
+		if !exact {
+			return 0, invalid("RECURRENCE-ID", "names a time that the clock shows twice")
+		}
+
+		return l, nil
+	}
+
+	if m.zone.own != nil {
+		m.local = caltime.Of(m.at(), time.UTC)
+	}
+
+	e.o["recurrenceId"] = m.local.String()
+	put(e.o, "recurrenceIdTimeZone", m.zone.name)
+
+	return m.local, nil
+}
+
+// override adds an occurrence that differs.
+func (e *event) override(id caltime.Local, other *event) {
+	// Whether DTEND or DURATION gave the length is no difference.
+	for _, one := range []*event{e, other} {
+		if d := object(one.converted, "duration"); d != nil && d["parameters"] == nil {
+			delete(one.converted, "duration")
+		}
+	}
+
+	from := jsobj.Clone(e.part.finish())
+	delete(from, "recurrenceRule")
+	delete(from, "recurrenceOverrides")
+	from["start"] = id.String()
+
+	to := other.finish()
+	if strictness(to) > strictness(e.o) {
+		e.o["privacy"] = to["privacy"]
+	}
+
+	patch := jsobj.Diff(from, to)
+	for p := range patch {
+		if !jscal.Patchable(p) {
+			delete(patch, p)
+		}
+	}
+
+	e.patch(id, patch)
+}
+
+func (e *event) finish() Object {
+	if e.overrides != nil {
+		e.o["recurrenceOverrides"] = e.overrides
+	}
+
+	return e.part.finish()
+}

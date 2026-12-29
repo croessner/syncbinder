@@ -1,0 +1,631 @@
+// Copyright (C) 2026 Christian Rößner
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+package icalconv
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/croessner/syncbinder/internal/caltime"
+	"github.com/croessner/syncbinder/internal/contentline"
+	"github.com/croessner/syncbinder/internal/jscal"
+	"github.com/croessner/syncbinder/internal/jsobj"
+)
+
+func (c *Converter) calendar(product string) *contentline.Component {
+	cal := &contentline.Component{Name: "VCALENDAR"}
+	cal.Add("VERSION", "2.0")
+	cal.Add("PRODID", contentline.Escape(cmpOr(product, c.ProdID)))
+
+	return cal
+}
+
+// Write converts the events of one UID, or occurrences of them, to an iCalendar
+// object.
+func (c *Converter) Write(events ...Object) (string, error) {
+	product := ""
+	if len(events) > 0 {
+		product = str(events[0], "prodId")
+	}
+
+	var (
+		cal   = c.calendar(product)
+		zones = zoneSet{}
+		comps []*contentline.Component
+	)
+
+	for _, e := range events {
+		all, err := c.writeSeries(e, zones)
+		if err != nil {
+			return "", err
+		}
+
+		comps = append(comps, all...)
+	}
+
+	cal.Components = append(c.writeZones(zones), comps...)
+
+	return cal.String(), nil
+}
+
+// A form is the value type of all local times of an event (section 3.2).
+type form int
+
+const (
+	inZone form = iota
+	floating
+	inUTC
+	dates
+)
+
+func midnight(v any) bool { s, _ := v.(string); return strings.HasSuffix(s, "T00:00:00") }
+
+func (c *Converter) formOf(e Object) form {
+	name, zoned := e["timeZone"].(string)
+
+	switch {
+	case !zoned && e["showWithoutTime"] == true && onlyDates(e):
+		return dates
+	case !zoned:
+		return floating
+	case name == caltime.UTC && !otherZones(e):
+		return inUTC
+	}
+
+	return inZone
+}
+
+// formLike is the form of an occurrence of an event with the form f. A patch
+// can remove the zone or name another one for this occurrence only.
+func (c *Converter) formLike(one Object, f form) form {
+	if f == inZone || f == floating {
+		if own := c.formOf(one); own == inZone || own == floating {
+			return own
+		}
+	}
+
+	return f
+}
+
+func onlyDates(e Object) bool {
+	whole := func(o Object) bool {
+		if v, ok := o["start"]; ok && !midnight(v) {
+			return false
+		}
+
+		d, _ := caltime.ParseDuration(str(o, "duration"), false)
+
+		return d.Seconds == 0 && o["timeZone"] == nil && o["showWithoutTime"] != false
+	}
+
+	if !whole(e) || e["recurrenceId"] != nil && (!midnight(e["recurrenceId"]) || e["recurrenceIdTimeZone"] != nil) {
+		return false
+	}
+
+	if v, ok := object(e, "recurrenceRule")["until"]; ok && !midnight(v) {
+		return false
+	}
+
+	for _, id := range keys(e["recurrenceOverrides"]) {
+		if !midnight(id) || !whole(object(e["recurrenceOverrides"], id)) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func otherZones(e Object) bool {
+	if e["endTimeZone"] != nil || e["recurrenceId"] != nil && e["recurrenceIdTimeZone"] != e["timeZone"] {
+		return true
+	}
+
+	for _, id := range keys(e["recurrenceOverrides"]) {
+		o := object(e["recurrenceOverrides"], id)
+		if o["timeZone"] != nil || o["endTimeZone"] != nil {
+			return true
+		}
+
+		if _, removed := o["timeZone"]; removed {
+			return true
+		}
+	}
+
+	return false
+}
+
+func when(name string, l caltime.Local, f form, zone any) contentline.Property {
+	p := contentline.Property{Name: name, Value: basic(l)}
+
+	switch z, _ := zone.(string); {
+	case f == dates:
+		p.Value = basicDate(l)
+
+		return p.With("VALUE", "DATE")
+	case f == inUTC || z == caltime.UTC:
+		p.Value += "Z"
+	case z != "":
+		return p.With("TZID", z)
+	}
+
+	return p
+}
+
+// writeSeries writes an event and one more for each occurrence that differs.
+func (c *Converter) writeSeries(e Object, zones zoneSet) ([]*contentline.Component, error) {
+	s, err := jscal.Open(e, c.Zones, time.UTC)
+	if err != nil {
+		return nil, fmt.Errorf("event: %w", err)
+	}
+
+	from, to, err := s.Span()
+	if err != nil {
+		return nil, fmt.Errorf("event: %w", err)
+	}
+
+	f := c.formOf(e)
+
+	main, err := c.writeEvent(e, f)
+	if err != nil {
+		return nil, err
+	}
+
+	zones.add(e["timeZone"], from, to)
+	zones.add(e["endTimeZone"], from, to)
+	zones.add(e["recurrenceIdTimeZone"], from, to)
+
+	if r, ok := e["recurrenceRule"].(Object); ok {
+		main.Add("RRULE", formatRule(r, c.until(e, r, f)))
+	}
+
+	all := []*contentline.Component{main}
+
+	for _, id := range keys(e["recurrenceOverrides"]) {
+		l, err := caltime.ParseLocal(id)
+		if err != nil {
+			return nil, fmt.Errorf("event: recurrence id: %w", err)
+		}
+
+		patch := object(e["recurrenceOverrides"], id)
+		if patch["excluded"] == true {
+			main.Append(when("EXDATE", l, f, e["timeZone"]))
+
+			continue
+		}
+
+		regular, err := s.IsRegular(l)
+		if err != nil {
+			return nil, fmt.Errorf("event: %w", err)
+		}
+
+		if !regular {
+			main.Append(when("RDATE", l, f, e["timeZone"]))
+		}
+
+		if len(patch) == 0 {
+			continue
+		}
+
+		one, _, err := s.Occurrence(id)
+		if err != nil {
+			return nil, fmt.Errorf("event: %w", err)
+		}
+
+		comp, err := c.writeEvent(one, c.formLike(one, f))
+		if err != nil {
+			return nil, err
+		}
+
+		zones.add(one["timeZone"], from, to)
+		zones.add(one["endTimeZone"], from, to)
+
+		all = append(all, comp)
+	}
+
+	return all, nil
+}
+
+func (c *Converter) until(e, r Object, f form) string {
+	l, err := caltime.ParseLocal(str(r, "until"))
+	if err != nil {
+		return ""
+	}
+
+	switch f {
+	case dates:
+		return basicDate(l)
+	case floating:
+		return basic(l)
+	default:
+		loc, _ := c.Zones.Get(str(e, "timeZone"))
+
+		return basicUTC(l.In(loc))
+	}
+}
+
+// decided are the properties of an event that are never taken from what is
+// preserved.
+var decided = []string{
+	"UID", "DTSTAMP", "DTSTART", "DTEND", "DURATION", "RECURRENCE-ID", "RRULE", "RDATE", "EXDATE", "SEQUENCE", "SUMMARY",
+	"CREATED", "LAST-MODIFIED", "METHOD",
+}
+
+func (c *Converter) writeEvent(e Object, f form) (*contentline.Component, error) {
+	w := newOut("VEVENT", e, decided...)
+	w.c.Add("UID", contentline.Escape(str(e, "uid")))
+
+	if s, ok := formatStamp(e["updated"]); ok {
+		w.c.Add("DTSTAMP", s)
+		w.c.Add("LAST-MODIFIED", s)
+	} else {
+		w.c.Add("DTSTAMP", basicUTC(c.Now()))
+	}
+
+	if s, ok := formatStamp(e["created"]); ok {
+		w.c.Add("CREATED", s)
+	}
+
+	if err := c.writeTimes(w, e, f); err != nil {
+		return nil, err
+	}
+
+	if title := str(e, "title"); title != "" {
+		p := contentline.Property{Name: "SUMMARY", Value: contentline.Escape(title)}
+		param(&p, "LANGUAGE", str(e, "locale"))
+		w.property("title", p)
+	}
+
+	w.describe(e)
+	w.words(e)
+	w.places(e)
+	w.people(e)
+	w.links(e)
+	w.alarms(e)
+
+	comp := w.finish()
+	c.extend(comp, e)
+
+	return comp, nil
+}
+
+func (c *Converter) writeTimes(w *out, e Object, f form) error {
+	start, err := caltime.ParseLocal(str(e, "start"))
+	if err != nil {
+		return fmt.Errorf("event: start: %w", err)
+	}
+
+	w.property("start", when("DTSTART", start, f, e["timeZone"]))
+
+	if id, err := caltime.ParseLocal(str(e, "recurrenceId")); err == nil {
+		own := f
+		if f == floating && e["recurrenceIdTimeZone"] != nil {
+			own = inZone
+		}
+
+		w.c.Append(when("RECURRENCE-ID", id, own, e["recurrenceIdTimeZone"]))
+	}
+
+	d, err := caltime.ParseDuration(cmpOr(str(e, "duration"), "PT0S"), false)
+	if err != nil {
+		return fmt.Errorf("event: duration: %w", err)
+	}
+
+	if e["showWithoutTime"] == true && f != dates {
+		w.c.Append(contentline.Property{Name: "SHOW-WITHOUT-TIME", Value: "TRUE"}.With("VALUE", "BOOLEAN"))
+	}
+
+	loc, _ := c.Zones.Get(str(e, "timeZone"))
+	other := str(e, "endTimeZone")
+
+	switch {
+	case f == dates:
+		w.property("duration", when("DTEND", start.AddDays(max(1, d.Days)), f, nil))
+	case other != "" && other != e["timeZone"]:
+		to, ok := c.Zones.Get(other)
+		if !ok {
+			return &ZoneError{other}
+		}
+
+		end := caltime.Of(start.Add(d, loc).In(loc), to)
+		w.property("duration", when("DTEND", end, inZone, other))
+	case d.Days != 0:
+		// Whole days follow the calendar, which only DURATION says.
+		w.property("duration", contentline.Property{Name: "DURATION", Value: d.String()})
+	case d.Seconds != 0:
+		w.property("duration", when("DTEND", start.Add(d, loc), f, e["timeZone"]))
+	}
+
+	return nil
+}
+
+// words writes the properties that stand for themselves.
+func (w *out) words(e Object) {
+	for _, v := range classWords {
+		if e["privacy"] == v.js && w.keptValue("CLASS") == "" {
+			w.c.Add("CLASS", v.ical)
+		}
+	}
+
+	if e["privacy"] != "private" {
+		w.kept = slices.DeleteFunc(w.kept, func(p contentline.Property) bool { return p.Name == "CLASS" })
+	}
+
+	w.text("color", "COLOR", str(e, "color"))
+
+	for _, p := range []pair{{"SEQUENCE", "sequence"}, {"PRIORITY", "priority"}} {
+		if n, ok := e[p.js].(float64); ok && n != 0 {
+			w.c.Add(p.ical, number(n))
+		}
+	}
+
+	switch s := str(e, "status"); s {
+	case "confirmed", "cancelled", "tentative":
+		w.c.Add("STATUS", strings.ToUpper(s))
+	}
+
+	switch str(e, "freeBusyStatus") {
+	case "busy":
+		w.c.Add("TRANSP", "OPAQUE")
+	case "free":
+		w.c.Add("TRANSP", "TRANSPARENT")
+	}
+
+	w.list("CATEGORIES", e["keywords"])
+
+	for _, uri := range keys(e["categories"]) {
+		w.c.Add("CONCEPT", uri)
+	}
+
+	for _, uid := range keys(e["relatedTo"]) {
+		p := contentline.Property{Name: "RELATED-TO", Value: contentline.Escape(uid)}
+		w.property(jsobj.Pointer("relatedTo", uid), related(p, object(e["relatedTo"], uid)))
+	}
+
+	for _, key := range keys(e["virtualLocations"]) {
+		o := object(e["virtualLocations"], key)
+		p := named(contentline.Property{Name: "CONFERENCE", Value: str(o, "uri")}, key).With("VALUE", "URI")
+		param(&p, "LABEL", str(o, "name"))
+
+		if f := upper(keys(o["features"])); len(f) > 0 {
+			p = p.With("FEATURE", f...)
+		}
+
+		w.property(jsobj.Pointer("virtualLocations", key), p)
+	}
+}
+
+// list writes the keys of a set as one property.
+func (w *out) list(name string, set any) {
+	all := keys(set)
+	for i := range all {
+		all[i] = contentline.Escape(all[i])
+	}
+
+	if len(all) > 0 {
+		w.c.Add(name, strings.Join(all, ","))
+	}
+}
+
+var classWords = []pair{{"PUBLIC", "public"}, {"PRIVATE", "private"}, {"CONFIDENTIAL", "secret"}}
+
+func related(p contentline.Property, o Object) contentline.Property {
+	if r := upper(keys(o["relation"])); len(r) > 0 {
+		p = p.With("RELTYPE", r...)
+	}
+
+	return p
+}
+
+var plainGeo = regexp.MustCompile(`^geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$`)
+
+// plain reports whether LOCATION and GEO say everything about a place.
+func plain(o Object) bool {
+	for name, v := range o {
+		switch name {
+		case "@type":
+		case "name":
+			if v == "" {
+				return false
+			}
+		case "coordinates":
+			if s, _ := v.(string); !plainGeo.MatchString(s) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
+func (w *out) places(e Object) {
+	all := e["locations"]
+	main := str(e, "mainLocationId")
+
+	for _, key := range keys(all) {
+		if main == "" && str(object(all, key), "name") != "" {
+			main = key
+		}
+	}
+
+	for _, key := range keys(all) {
+		o := object(all, key)
+		if key == main && plain(o) {
+			w.main(key, o, false)
+
+			continue
+		}
+
+		t := newOut("VLOCATION", o)
+		t.text("name", "NAME", str(o, "name"))
+		t.identify(key)
+
+		if s := str(o, "coordinates"); s != "" {
+			t.c.Append(contentline.Property{Name: "COORDINATES", Value: s}.With("VALUE", "URI"))
+		}
+
+		t.list("LOCATION-TYPE", o["locationTypes"])
+		t.links(o)
+		w.c.Components = append(w.c.Components, t.finish())
+
+		if key == main {
+			w.main(key, o, true)
+		}
+	}
+}
+
+func (w *out) main(key string, o Object, derived bool) {
+	name, m := str(o, "name"), plainGeo.FindStringSubmatch(str(o, "coordinates"))
+	mark := func(p contentline.Property) contentline.Property {
+		if derived {
+			return p.With("DERIVED", "TRUE")
+		}
+
+		return named(p, key)
+	}
+
+	if name != "" {
+		w.property(jsobj.Pointer("locations", key), mark(contentline.Property{Name: "LOCATION", Value: contentline.Escape(name)}))
+	}
+
+	if m != nil {
+		p := contentline.Property{Name: "GEO", Value: m[1] + ";" + m[2]}
+		if derived || name == "" {
+			p = mark(p)
+		}
+
+		w.c.Append(p)
+	}
+}
+
+func (w *out) alarms(e Object) {
+	all := e["alerts"]
+	uids := map[string]string{}
+
+	for _, key := range keys(all) {
+		uids[key] = key
+
+		if t := newOut("VALARM", object(all, key)); t.keptValue("UID") != "" {
+			uids[key] = t.keptValue("UID")
+		}
+	}
+
+	for _, key := range keys(all) {
+		o := object(all, key)
+		t := newOut("VALARM", o, "TRIGGER", "ACKNOWLEDGED")
+
+		trigger, ok := writeTrigger(object(o, "trigger"))
+		if !ok {
+			continue // JSPROP carries it
+		}
+
+		t.property("trigger", trigger)
+		t.identify(key)
+
+		action := strings.ToUpper(str(o, "action"))
+		if action != "" || t.keptValue("ACTION") == "" {
+			t.kept = slices.DeleteFunc(t.kept, func(p contentline.Property) bool { return p.Name == "ACTION" })
+			action = cmpOr(action, "DISPLAY")
+			t.c.Add("ACTION", contentline.Escape(action))
+		}
+
+		if s, ok := formatStamp(o["acknowledged"]); ok {
+			t.c.Add("ACKNOWLEDGED", s)
+		}
+
+		for _, other := range keys(o["relatedTo"]) {
+			if uid, ok := uids[other]; ok {
+				p := contentline.Property{Name: "RELATED-TO", Value: contentline.Escape(uid)}
+				t.c.Append(related(p, object(o["relatedTo"], other)))
+			}
+		}
+
+		t.require(action, cmpOr(str(e, "title"), "Alert"), e)
+		w.c.Components = append(w.c.Components, t.finish())
+	}
+}
+
+// require adds what iCalendar demands for an action and the alert lacks.
+func (w *out) require(action, title string, e Object) {
+	if (action == "DISPLAY" || action == "EMAIL") && w.keptValue("DESCRIPTION") == "" {
+		w.c.Add("DESCRIPTION", contentline.Escape(title))
+	}
+
+	if action == "EMAIL" {
+		if w.keptValue("SUMMARY") == "" {
+			w.c.Add("SUMMARY", contentline.Escape(title))
+		}
+
+		if w.keptValue("ATTENDEE") == "" {
+			w.c.Add("ATTENDEE", cmpOr(str(e, "organizerCalendarAddress"), "invalid:nomail"))
+		}
+	}
+}
+
+func writeTrigger(o Object) (contentline.Property, bool) {
+	p := contentline.Property{Name: "TRIGGER"}
+
+	switch str(o, "@type") {
+	case "", "OffsetTrigger":
+		p.Value = str(o, "offset")
+		if o["relativeTo"] == "end" {
+			p = p.With("RELATED", "END")
+		}
+	case "AbsoluteTrigger":
+		s, ok := formatStamp(o["when"])
+		p.Value = s
+
+		return p.With("VALUE", "DATE-TIME"), ok
+	default:
+		return p, false
+	}
+
+	return p, true
+}
+
+// ignored are the properties that the text says in another way, or on purpose
+// not at all.
+var ignored = []string{
+	"iCalendar", "recurrenceRule", "recurrenceOverrides", "recurrenceId", "recurrenceIdTimeZone", "prodId", "method", "version",
+	"start", "timeZone", "endTimeZone", "duration", "updated", "created", "mainLocationId",
+}
+
+// extend adds what the text does not say yet. It reads the component again and
+// compares: what is missing goes into JSPROP properties.
+func (c *Converter) extend(comp *contentline.Component, e Object) {
+	back, err := c.readEvent(comp, func(tzid string) (place, error) { return c.place(tzid), nil })
+	if err != nil {
+		return
+	}
+
+	want, got := jscal.Simplify(e), jscal.Simplify(back.finish())
+	for _, name := range ignored {
+		delete(want, name)
+		delete(got, name)
+	}
+
+	missing := jsobj.Diff(got, want)
+
+	for _, pointer := range keys(missing) {
+		v := missing[pointer]
+
+		path := jsobj.Path(pointer)
+		if v == nil || jsobj.Get(got, path...) != nil || slices.Contains(path, "iCalendar") {
+			continue
+		}
+
+		raw, err := json.Marshal(v)
+		if err != nil {
+			continue
+		}
+
+		comp.Append(contentline.Property{Name: "JSPROP", Value: contentline.Escape(string(raw))}.With("JSPTR", pointer))
+	}
+}

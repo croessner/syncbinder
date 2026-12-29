@@ -388,7 +388,8 @@ func (p *Property) String() string {
 			}, v)
 			v = encodeParam.Replace(v)
 
-			if strings.ContainsAny(v, ",;: ") {
+			// The conversion draft demands quotes for JSPTR.
+			if strings.ContainsAny(v, ",;: ") || param.Name == "JSPTR" {
 				v = `"` + v + `"`
 			}
 
