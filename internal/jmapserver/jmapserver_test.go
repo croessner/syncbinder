@@ -111,7 +111,7 @@ func (f *fixture) call(calls ...string) *result {
 
 	body := f.fill(`{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:calendars","urn:ietf:params:jmap:calendars:parse","urn:ietf:params:jmap:contacts"],"methodCalls":[` + strings.Join(all, ",") + `]}`)
 
-	w := f.do("POST", "/jmap/api/", body)
+	w := f.do("POST", "/jmap/api", body)
 	if w.Code != http.StatusOK {
 		f.Fatalf("status %d for %s: %s", w.Code, body, w.Body)
 	}
@@ -228,7 +228,7 @@ func TestSession(t *testing.T) {
 	}
 
 	(&result{f, s}).want(`primaryAccounts = {"urn:ietf:params:jmap:calendars":"max-1","urn:ietf:params:jmap:calendars:parse":"max-1","urn:ietf:params:jmap:contacts":"max-1"}`,
-		`apiUrl = "https://dav.example.org/jmap/api/"`, `capabilities/urn:ietf:params:jmap:calendars = {}`,
+		`apiUrl = "https://dav.example.org/jmap/api"`, `capabilities/urn:ietf:params:jmap:calendars = {}`,
 		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:calendars/minDateTime = "1900-01-01T00:00:00Z"`,
 		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:contacts/mayCreateAddressBook = true`, `accounts/max-1/name = "max@example.org"`)
 
@@ -237,11 +237,11 @@ func TestSession(t *testing.T) {
 		status                     int
 	}{
 		{"GET", "/jmap/other", "", "", 404},
-		{"GET", "/jmap/api/", "", "", 405},
-		{"POST", "/jmap/api/", "{}", "Content-Type: text/plain", 400},
-		{"POST", "/jmap/api/", "{", "", 400},
-		{"POST", "/jmap/api/", `{"using":["urn:x"],"methodCalls":[]}`, "", 400},
-		{"GET", "/jmap/eventsource/", "", "", 400},
+		{"GET", "/jmap/api", "", "", 405},
+		{"POST", "/jmap/api", "{}", "Content-Type: text/plain", 400},
+		{"POST", "/jmap/api", "{", "", 400},
+		{"POST", "/jmap/api", `{"using":["urn:x"],"methodCalls":[]}`, "", 400},
+		{"GET", "/jmap/eventsource", "", "", 400},
 		{"GET", "/jmap/download/other/x/y", "", "", 404},
 		{"GET", "/jmap/download/max-1/x/y", "", "", 404},
 		{"POST", "/jmap/upload/other/", "x", "", 404},
@@ -524,7 +524,7 @@ func TestEventSource(t *testing.T) {
 
 	<-ready
 
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/jmap/eventsource/?types=Calendar,ContactCard,Email&closeafter=state&ping=0", nil)
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/jmap/eventsource?types=Calendar,ContactCard,Email&closeafter=state&ping=0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

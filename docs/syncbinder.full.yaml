@@ -132,7 +132,7 @@ tenants:
         # protocol.
         resource: https://mail.example.com
         # resources:
-        #   jmap: https://mail.example.com/jmap/
+        #   jmap: https://mail.example.com/.well-known/jmap
         #   caldav: https://mail.example.com/caldav/
         #   carddav: https://mail.example.com/carddav/
         calendar_scopes:

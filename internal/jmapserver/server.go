@@ -25,8 +25,8 @@ import (
 const (
 	pathWellKnown = "/.well-known/jmap"
 	pathSession   = "/jmap/session"
-	pathAPI       = "/jmap/api/"
-	pathEvents    = "/jmap/eventsource/"
+	pathAPI       = "/jmap/api"
+	pathEvents    = "/jmap/eventsource"
 	pathUpload    = "/jmap/upload/"
 	pathDownload  = "/jmap/download/"
 

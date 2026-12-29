@@ -83,6 +83,7 @@ func TestOAuthDecisions(t *testing.T) {
 		"expired":               {200, "{" + strings.Replace(goodClaims, "1800000600", "1800000000", 1) + "}", Verdict{Result: Invalid, Cause: CauseExpired}},
 		"not yet valid":         {200, "{" + strings.Replace(goodClaims, "1799999000", "1800000001", 1) + "}", Verdict{Result: Invalid, Cause: CauseNotYetValid}},
 		"other issuer":          {200, "{" + strings.Replace(goodClaims, "https://id.example.test", "https://evil.example", 1) + "}", Verdict{Result: Invalid, Cause: CauseWrongIssuer}},
+		"no issuer":             {200, "{" + strings.Replace(goodClaims, `"iss":"https://id.example.test",`, "", 1) + "}", Verdict{Result: OK, Account: "anna@example.test", UniqueID: "u-anna", Cause: CauseOK}},
 		"other audience":        {200, "{" + strings.Replace(goodClaims, `"aud":"submission"`, `"aud":"api"`, 1) + "}", Verdict{Result: Invalid, Cause: CauseWrongAudience}},
 		"other token type":      {200, "{" + strings.Replace(goodClaims, `"Bearer"`, `"refresh_token"`, 1) + "}", Verdict{Result: Invalid, Cause: CauseWrongTokenType}},
 		"no subject":            {200, "{" + strings.Replace(goodClaims, `"sub":"u-anna",`, "", 1) + "}", Verdict{Result: Invalid, Cause: CauseNoUniqueID}},

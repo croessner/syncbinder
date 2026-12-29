@@ -33,7 +33,7 @@ import (
 const (
 	wellKnown = "/.well-known/"
 	metadata  = wellKnown + "oauth-protected-resource"
-	streams   = "/jmap/eventsource/"
+	streams   = "/jmap/eventsource"
 
 	// slotWait is the longest wait for a place.
 	slotWait   = 5 * time.Second

@@ -25,7 +25,8 @@ type OAuthConfig struct {
 	ClientID, ClientSecret string
 	// AccountClaim names the claim that holds the account ID.
 	AccountClaim string
-	// Issuer, when set, must match the token.
+	// Issuer, when set, must match the one that the answer names. It may name
+	// none (RFC 7662 section 2.2): then it is the word of the login server alone.
 	Issuer string
 	// Resources are the audiences the token may be meant for; one of them must
 	// be in it.
@@ -193,7 +194,7 @@ func (o *OAuth) checkClaims(c claims) *Verdict {
 		return fail(Invalid, CauseExpired)
 	case c.Nbf != nil && before(now, *c.Nbf, false):
 		return fail(Invalid, CauseNotYetValid)
-	case o.c.Issuer != "" && c.Iss != o.c.Issuer:
+	case o.c.Issuer != "" && c.Iss != "" && c.Iss != o.c.Issuer:
 		return fail(Invalid, CauseWrongIssuer)
 	case !audience(c.Aud, o.c.Resources):
 		return fail(Invalid, CauseWrongAudience)
