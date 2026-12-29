@@ -12,6 +12,7 @@ import (
 	"errors"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -99,8 +100,16 @@ func (c Config) Pool() (*pgxpool.Config, error) {
 	return pc, nil
 }
 
+// loopback says whether host is this computer.
+func loopback(host string) bool {
+	a, err := netip.ParseAddr(host)
+
+	return host == "localhost" || err == nil && a.IsLoopback()
+}
+
 // check asserts that the connection goes exactly where c says, and over the
-// network only to a server whose certificate is verified.
+// network only to a server whose certificate is verified. This computer
+// needs no TLS.
 func (c Config) check(cc *pgx.ConnConfig) error {
 	socket := strings.HasPrefix(cc.Host, "/")
 
@@ -111,7 +120,9 @@ func (c Config) check(cc *pgx.ConnConfig) error {
 		return errors.New("postgresql: connection identity differs from the configuration")
 	case len(cc.Fallbacks) != 0, socket && cc.TLSConfig != nil:
 		return errors.New("postgresql: connection has fallbacks or TLS on a socket")
-	case !socket && (cc.TLSConfig == nil || cc.TLSConfig.InsecureSkipVerify || cc.TLSConfig.ServerName != c.Host):
+	case cc.TLSConfig != nil && (cc.TLSConfig.InsecureSkipVerify || cc.TLSConfig.ServerName != c.Host):
+		return errors.New("postgresql: the certificate of the server would not be verified")
+	case !socket && !loopback(cc.Host) && cc.TLSConfig == nil:
 		return errors.New("postgresql: a network connection needs verified TLS")
 	}
 
