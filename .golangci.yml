@@ -51,3 +51,8 @@ formatters:
     goimports:
       local-prefixes:
         - github.com/croessner/syncbinder
+  exclusions:
+    generated: lax
+    # Formatting would make generated code differ from its recorded sums.
+    paths:
+      - '\.pb\.go$'
