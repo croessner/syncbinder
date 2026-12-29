@@ -51,6 +51,8 @@ func typeOf(p *store.Principal, h *groupware.Host) string {
 		return "group"
 	case h != nil && h.Kind == store.Equipment:
 		return "resource"
+	case h != nil && h.Kind == store.Directory:
+		return "other"
 	case strings.HasPrefix(p.ID, store.RoomPrefix):
 		return "location"
 	}

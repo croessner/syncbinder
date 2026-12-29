@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +49,27 @@ func (f *fakePasswords) Check(_ context.Context, name, password string, facts na
 
 func (f *fakePasswords) Lookup(_ context.Context, name string, facts nauthilus.Facts) nauthilus.Verdict {
 	return f.answer(f.people[name], f.people[name] != nil, facts)
+}
+
+func (f *fakePasswords) Accounts(_ context.Context, facts nauthilus.Facts) (all []string, v nauthilus.Verdict) {
+	if v = f.answer(&person{}, true, facts); v.Result != nauthilus.OK {
+		return nil, v
+	}
+
+	for name := range f.people {
+		all = append(all, name)
+	}
+
+	return all, v
+}
+
+func (f *fakePasswords) Person(ctx context.Context, name string, facts nauthilus.Facts) (nauthilus.Verdict, map[string][]string) {
+	v := f.Lookup(ctx, name, facts)
+	if v.Result != nauthilus.OK {
+		return v, nil
+	}
+
+	return v, map[string][]string{"sn": {"Muster"}, "givenName": {"Max"}, "mail": {" m@example.org ", "nonsense"}, "phone": {"1", "2"}}
 }
 
 func (*fakePasswords) Close() error { return nil }
@@ -266,5 +289,33 @@ func TestMark(t *testing.T) {
 	k.Key = []byte("other")
 	if first == k.mark("max", "one") {
 		t.Error("the mark does not depend on the key")
+	}
+}
+
+func TestPeople(t *testing.T) {
+	k, p, _ := newChecker(t)
+
+	// Two names of one person, and one that disappears before it is asked for.
+	p.people["gone"] = nil
+
+	got, err := k.People(t.Context(), config.DirectoryAttributes{Surname: "sn", GivenName: "givenName", Mail: "mail", Phone: "phone", Title: "title"})
+	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], groupware.Contact{Subject: "u1", Account: "max@example.org", Name: "Max Muster", Given: "Max", Surname: "Muster", Mails: []string{"m@example.org"}, Phones: []string{"1", "2"}}) {
+		t.Errorf("%+v %v", got, err)
+	}
+
+	if got, err = k.People(t.Context(), config.DirectoryAttributes{}); err != nil || !slices.Equal(got[0].Mails, []string{"max@example.org"}) {
+		t.Errorf("%+v %v", got, err)
+	}
+
+	p.people = nil
+
+	if _, err := k.People(t.Context(), config.DirectoryAttributes{}); err == nil {
+		t.Error("an empty list counts")
+	}
+
+	p.down = true
+
+	if _, err := k.People(t.Context(), config.DirectoryAttributes{}); err == nil {
+		t.Error("an outage counts")
 	}
 }

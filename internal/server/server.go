@@ -272,6 +272,7 @@ func run(ctx context.Context, st *store.Store, c *config.Config, log *slog.Logge
 		g.Go(func() error { return f.JMAP.RunPush(ctx) })
 		g.Go(func() error { return f.SendMails(ctx) })
 		g.Go(func() error { return f.RingAlerts(ctx) })
+		g.Go(func() error { return f.KeepDirectory(ctx) })
 	}
 
 	g.Go(func() error { return s.deliver(ctx) })

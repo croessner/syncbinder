@@ -244,6 +244,29 @@ func (s *Store) PutPlace(ctx context.Context, tenant string, a *Account) (*Accou
 	return s.put(ctx, tenant, a)
 }
 
+// ClaimPlace reports whether it is time to look after a place again, and that
+// nobody else will: more than a while passed since the last time, or it does not
+// exist yet.
+func (s *Store) ClaimPlace(ctx context.Context, tenant, subject string, after time.Duration) (bool, error) {
+	t, err := s.pool.Exec(ctx, `UPDATE accounts SET seen = now() WHERE tenant = $1 AND subject = $2 AND kind > 0 AND seen < now() - $3::interval`, tenant, subject, after)
+	if err != nil || t.RowsAffected() > 0 {
+		return err == nil, wrap(err)
+	}
+
+	if _, err = s.Find(ctx, tenant, subject); errors.Is(err, ErrNotFound) {
+		return true, nil
+	}
+
+	return false, err
+}
+
+// ReturnPlace makes it time to look after a place again in a while.
+func (s *Store) ReturnPlace(ctx context.Context, tenant, subject string, every, in time.Duration) error {
+	_, err := s.pool.Exec(ctx, `UPDATE accounts SET seen = now() - $3::interval WHERE tenant = $1 AND subject = $2 AND kind > 0`, tenant, subject, every-in)
+
+	return wrap(err)
+}
+
 // Places returns the accounts of a tenant that belong to no person.
 func (s *Store) Places(ctx context.Context, tenant string) ([]*Account, error) {
 	return all(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND kind > 0 ORDER BY lower(name), id`, tenant)

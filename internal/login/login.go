@@ -50,6 +50,8 @@ var names = map[string]string{config.CalDAV: "caldav", config.CardDAV: "carddav"
 type passwords interface {
 	Check(ctx context.Context, username, password string, f nauthilus.Facts) nauthilus.Verdict
 	Lookup(ctx context.Context, username string, f nauthilus.Facts) nauthilus.Verdict
+	Accounts(ctx context.Context, f nauthilus.Facts) ([]string, nauthilus.Verdict)
+	Person(ctx context.Context, username string, f nauthilus.Facts) (nauthilus.Verdict, map[string][]string)
 	Close() error
 }
 

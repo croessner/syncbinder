@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/croessner/syncbinder/internal/imip"
 )
@@ -218,6 +219,7 @@ func (t *Tenant) check(k *checker, at string) {
 
 	t.Push.check(k, at+"push.")
 	t.Mail.check(k, at+"mail.")
+	t.Directory.check(k, at+"directory.")
 
 	l := t.Limits
 	k.needed(at+"limits.", "item_size", l.ItemSize, "file_size", l.FileSize, "items", l.Items, "storage", l.Storage, "collections", l.Collections,
@@ -226,6 +228,16 @@ func (t *Tenant) check(k *checker, at string) {
 
 	if l.ItemSize > 64<<20 || l.FileSize > 512<<20 {
 		k.wrong(at+"limits", "item_size is at most 64MiB, file_size at most 512MiB")
+	}
+}
+
+func (d *Directory) check(k *checker, at string) {
+	if d.Name == "" && d.Attributes != (DirectoryAttributes{}) {
+		k.wrong(at+"name", "is needed for an address book of the organization")
+	}
+
+	if d.Refresh.Std() < time.Minute {
+		k.wrong(at+"refresh", "is at least 1m")
 	}
 }
 

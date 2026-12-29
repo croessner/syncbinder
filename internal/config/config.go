@@ -118,9 +118,31 @@ type Tenant struct {
 	MailStore       MailStore `yaml:"mail_store"`
 	Push            Push      `yaml:"push"`
 	Mail            Mail      `yaml:"mail"`
+	Directory       Directory `yaml:"directory"`
 	// PrincipalIDs is what identifies persons to JMAP clients: subject or name.
 	PrincipalIDs string `yaml:"principal_ids"`
 	Limits       Limits `yaml:"limits"`
+}
+
+// Directory is the address book of the organization. Without a name there is
+// none.
+type Directory struct {
+	Name    string   `yaml:"name"`
+	Refresh Duration `yaml:"refresh"`
+	// Attributes are the names of what Nauthilus says about a person.
+	Attributes DirectoryAttributes `yaml:"attributes"`
+}
+
+// DirectoryAttributes are the attributes by what they become.
+type DirectoryAttributes struct {
+	Mail         string `yaml:"mail"`
+	Phone        string `yaml:"phone"`
+	Mobile       string `yaml:"mobile"`
+	GivenName    string `yaml:"given_name"`
+	Surname      string `yaml:"surname"`
+	Organization string `yaml:"organization"`
+	Department   string `yaml:"department"`
+	Title        string `yaml:"title"`
 }
 
 // Listen is an address that serves a tenant.
@@ -274,6 +296,7 @@ func (t *Tenant) defaults() {
 		Login:     Login{Timeout: Duration(10 * time.Second), Tokens: Tokens{AccountClaim: "username", Cache: Duration(30 * time.Second)}},
 		MailStore: MailStore{Timeout: Duration(20 * time.Second)},
 		Mail:      Mail{Language: "en", PerDay: 1000, Invitations: Enter, SwitchPost: SwitchPost{Timeout: Duration(30 * time.Second)}},
+		Directory: Directory{Refresh: Duration(6 * time.Hour)},
 		Limits: Limits{
 			ItemSize: 1 << 20, FileSize: 25 << 20, Items: 100_000, Storage: 1 << 30, Collections: 250, Participants: 1000, Occurrences: 10_000,
 			SearchPeriod: 1098 * day, Concurrent: 64, ConcurrentPerUser: 8, EventStreams: 10_000, EventStreamsPerUser: 16,

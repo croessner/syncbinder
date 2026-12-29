@@ -179,6 +179,20 @@ func (s *Server) LookupIdentity(ctx context.Context, r *authv1.LookupIdentityReq
 	return decision(id, ok), nil
 }
 
+// ListAccounts lists the account names of all users.
+func (s *Server) ListAccounts(ctx context.Context, r *authv1.ListAccountsRequest) (*authv1.ListAccountsResponse, error) {
+	if err := s.service(ctx, Request{Protocol: r.GetProtocol(), Method: r.GetMethod()}); err != nil {
+		return nil, err
+	}
+
+	out := &authv1.ListAccountsResponse{}
+	for _, id := range s.users {
+		out.Accounts = append(out.Accounts, id.Account)
+	}
+
+	return out, nil
+}
+
 // service records a call and checks the caller's own credential.
 func (s *Server) service(ctx context.Context, r Request) error {
 	md, _ := metadata.FromIncomingContext(ctx)

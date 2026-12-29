@@ -43,6 +43,12 @@ const (
 	// slotWait is the longest wait for a place.
 	slotWait   = 5 * time.Second
 	healthTime = 2 * time.Second
+
+	// directoryLook is the pause before looking again whether the address book
+	// of the organization has to be renewed.
+	directoryLook = time.Minute
+	// directoryAgain is the pause after a failure.
+	directoryAgain = 5 * time.Minute
 )
 
 // Metrics are the counters of all tenants.
@@ -68,6 +74,7 @@ func NewMetrics(r *metrics.Registry) *Metrics {
 type checker interface {
 	Check(r *http.Request, protocol string) (*groupware.User, error)
 	Ways(protocol string) (password, token bool)
+	People(ctx context.Context, names config.DirectoryAttributes) ([]groupware.Contact, error)
 	Forget()
 	Close()
 }
@@ -247,6 +254,55 @@ func (f *Front) Mailed() {
 
 // RingAlerts rings the alerts of events until ctx ends.
 func (f *Front) RingAlerts(ctx context.Context) error { return f.clock.Run(ctx) }
+
+// KeepDirectory renews the address book of the organization until ctx ends.
+func (f *Front) KeepDirectory(ctx context.Context) error {
+	c := f.settings.Directory
+
+	// The settings may be new after a start.
+	every := min(directoryAgain, c.Refresh.Std())
+
+	for {
+		var err error
+
+		if c.Name == "" {
+			err = f.service.RemoveDirectory(ctx, f.Tenant)
+			if err == nil {
+				return nil
+			}
+		} else {
+			err = f.renewDirectory(ctx, c, every)
+			every = c.Refresh.Std()
+		}
+
+		if err != nil && ctx.Err() == nil {
+			f.log.Warn("address book of the organization not renewed", "error", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(directoryLook):
+		}
+	}
+}
+
+func (f *Front) renewDirectory(ctx context.Context, c config.Directory, every time.Duration) error {
+	due, err := f.service.DirectoryDue(ctx, f.Tenant, every)
+	if err != nil || !due {
+		return err
+	}
+
+	people, err := f.login.People(ctx, c.Attributes)
+	if err != nil {
+		return errors.Join(err, f.service.DirectoryFailed(ctx, f.Tenant, c.Refresh.Std(), directoryAgain))
+	}
+
+	n, err := f.service.PutDirectory(ctx, f.Tenant, c.Name, people)
+	f.log.Info("address book of the organization", "people", len(people), "written", n.Written, "removed", n.Removed, "refused", n.Refused, "complete", err == nil)
+
+	return err
+}
 
 // Changed says that an account changed, or anything if it is 0.
 func (f *Front) Changed(account int64) {

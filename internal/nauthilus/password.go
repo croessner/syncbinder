@@ -124,6 +124,9 @@ const maxReconnectDelay = 3 * time.Second
 // maxResponseBytes bounds one AuthResponse.
 const maxResponseBytes = 1 << 20
 
+// maxListBytes bounds a list of all accounts.
+const maxListBytes = 64 << 20
+
 // Close releases the connection.
 func (p *Password) Close() error {
 	if p.tokens != nil {
@@ -159,6 +162,12 @@ func (p *Password) Check(ctx context.Context, username, password string, f Facts
 // Lookup resolves username without a password, for a user whose access token
 // is already checked. An unknown user is Invalid.
 func (p *Password) Lookup(ctx context.Context, username string, f Facts) Verdict {
+	_, v := p.lookup(ctx, username, f)
+
+	return v
+}
+
+func (p *Password) lookup(ctx context.Context, username string, f Facts) (*authv1.AuthResponse, Verdict) {
 	req := &authv1.LookupIdentityRequest{
 		Username: username,
 		ClientIp: f.ClientIP, ClientPort: f.ClientPort, LocalIp: f.LocalIP, LocalPort: f.LocalPort,
@@ -173,10 +182,37 @@ func (p *Password) Lookup(ctx context.Context, username string, f Facts) Verdict
 
 	resp, err := p.client.LookupIdentity(ctx, req)
 	if err != nil {
-		return p.failed(ctx, err, used)
+		return nil, p.failed(ctx, err, used)
 	}
 
-	return p.decide(resp)
+	return resp, p.decide(resp)
+}
+
+// Accounts lists the account names that Nauthilus has for a protocol.
+func (p *Password) Accounts(ctx context.Context, f Facts) ([]string, Verdict) {
+	ctx, used := p.outgoing(ctx)
+
+	resp, err := p.client.ListAccounts(ctx, &authv1.ListAccountsRequest{ExternalSessionId: f.SessionID, Protocol: f.Protocol, Method: f.Method}, grpc.MaxCallRecvMsgSize(maxListBytes))
+	if err != nil {
+		return nil, p.failed(ctx, err, used)
+	}
+
+	return resp.GetAccounts(), Verdict{Result: OK, Cause: CauseOK}
+}
+
+// Person is Lookup with some attributes of the person.
+func (p *Password) Person(ctx context.Context, username string, f Facts) (Verdict, map[string][]string) {
+	resp, v := p.lookup(ctx, username, f)
+	if v.Result != OK {
+		return v, nil
+	}
+
+	all := map[string][]string{}
+	for name, values := range resp.GetAttributes() {
+		all[name] = values.GetValues()
+	}
+
+	return v, all
 }
 
 // outgoing names the tenant and tracks the token of a call.

@@ -158,14 +158,19 @@ const (
 	personID = "p_"
 	longID   = 255
 
-	// roomID begins the identifiers of rooms and equipment.
+	// roomID begins the identifiers of rooms and equipment, orgID that of the
+	// address book of the organization.
 	roomID = "room_"
+	orgID  = "org_"
 )
+
+// placed reports whether an identifier is that of something that is no person.
+func placed(id string) bool { return strings.HasPrefix(id, roomID) || strings.HasPrefix(id, orgID) }
 
 // escaped reports whether the identifier of a person looks like that of
 // something else.
 func escaped(id string) bool {
-	return strings.HasPrefix(id, groupID) || strings.HasPrefix(id, personID) || strings.HasPrefix(id, roomID)
+	return strings.HasPrefix(id, groupID) || strings.HasPrefix(id, personID) || placed(id)
 }
 
 // PublicID is the ID of a principal in JMAP, empty if it cannot have one.
@@ -201,7 +206,7 @@ func PrincipalOf(id string) string {
 		return store.GroupPrefix + string(name)
 	}
 
-	if strings.HasPrefix(id, roomID) {
+	if placed(id) {
 		return store.RoomPrefix + id
 	}
 
@@ -236,7 +241,7 @@ func (s *Service) Identify(ctx context.Context, u *User, ids []string, now bool)
 	var rest []string
 
 	for _, id := range ids {
-		if u.Tenant.ByName && !strings.HasPrefix(id, groupID) && !strings.HasPrefix(id, roomID) {
+		if u.Tenant.ByName && !strings.HasPrefix(id, groupID) && !placed(id) {
 			rest = append(rest, id)
 		} else if p := PrincipalOf(id); p != "" {
 			found[id] = store.Principal{ID: p}

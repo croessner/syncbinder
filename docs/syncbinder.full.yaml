@@ -104,6 +104,7 @@ tenants:
           scopes:
             - nauthilus:authenticate
             - nauthilus:lookup_identity
+            - nauthilus:list_accounts # only for the directory
           # tls:
           #   ca_file: /etc/syncbinder/tls/ca.pem
         # A name with a password:
@@ -203,6 +204,27 @@ tenants:
       # person. Changes and cancellations of events that are there, and
       # answers, are entered either way.
       # invitations: enter
+
+    # An address book with all people of the organization, which everybody can
+    # read. They are those whom Nauthilus lists for the protocol jmap-groupware
+    # (list_accounts), and SyncBinder asks for each of them once per refresh.
+    # Its own access needs the scope nauthilus:list_accounts for that. Without
+    # a name there is no such address book, and one from before is deleted.
+    directory:
+      name: Organization
+      # refresh: 6h
+      # What becomes of the attributes that Nauthilus returns for that protocol.
+      # All are optional. Without mail it is the account name, if that is an
+      # address.
+      attributes:
+        mail: mail
+        phone: telephoneNumber
+        mobile: mobile
+        given_name: givenName
+        surname: sn
+        organization: o
+        department: ou
+        title: title
 
     # The ID of a person in the JMAP objects about sharing: subject, or name
     # for the account name. It has to be the one that the mail store uses if
