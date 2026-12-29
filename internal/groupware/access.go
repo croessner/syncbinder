@@ -20,8 +20,8 @@ import (
 // Rights are what somebody may do in a collection.
 type Rights int32
 
-// The rights. A task list has all but MayReadFreeBusy. Those of an address book are MayReadItems, MayWriteAll, MayShare
-// and MayDelete.
+// The rights. A task list has all but MayReadFreeBusy. Those of an address book
+// are MayReadItems, MayWriteAll, MayShare and MayDelete.
 const (
 	MayReadFreeBusy Rights = 1 << iota
 	MayReadItems
@@ -122,7 +122,7 @@ func ReadRights(k store.Kind, v any) (all Rights, _ error) {
 
 // Grantees are the principals that the user is.
 func (u *User) Grantees() []string {
-	all := []string{store.PersonPrefix + u.Subject}
+	all := []string{store.PersonPrefix + u.Subject, store.Everybody}
 	for _, g := range u.Groups {
 		all = append(all, store.GroupPrefix+g)
 	}
@@ -157,7 +157,16 @@ const (
 	groupID  = "g_"
 	personID = "p_"
 	longID   = 255
+
+	// roomID begins the identifiers of rooms and equipment.
+	roomID = "room_"
 )
+
+// escaped reports whether the identifier of a person looks like that of
+// something else.
+func escaped(id string) bool {
+	return strings.HasPrefix(id, groupID) || strings.HasPrefix(id, personID) || strings.HasPrefix(id, roomID)
+}
 
 // PublicID is the ID of a principal in JMAP, empty if it cannot have one.
 func PublicID(principal string) string {
@@ -169,8 +178,12 @@ func PublicID(principal string) string {
 		return ""
 	}
 
+	if room, ok := strings.CutPrefix(principal, store.RoomPrefix); ok {
+		return room
+	}
+
 	subject := strings.TrimPrefix(principal, store.PersonPrefix)
-	if strings.HasPrefix(subject, groupID) || strings.HasPrefix(subject, personID) {
+	if escaped(subject) {
 		subject = personID + subject
 	}
 
@@ -188,6 +201,10 @@ func PrincipalOf(id string) string {
 		return store.GroupPrefix + string(name)
 	}
 
+	if strings.HasPrefix(id, roomID) {
+		return store.RoomPrefix + id
+	}
+
 	return store.PersonPrefix + strings.TrimPrefix(id, personID)
 }
 
@@ -199,7 +216,7 @@ func (t *Tenant) PublicID(p store.Principal) string {
 	}
 
 	id := strings.ToLower(p.Name)
-	if strings.HasPrefix(id, groupID) || strings.HasPrefix(id, personID) {
+	if escaped(id) {
 		id = personID + id
 	}
 
@@ -219,7 +236,7 @@ func (s *Service) Identify(ctx context.Context, u *User, ids []string, now bool)
 	var rest []string
 
 	for _, id := range ids {
-		if u.Tenant.ByName && !strings.HasPrefix(id, groupID) {
+		if u.Tenant.ByName && !strings.HasPrefix(id, groupID) && !strings.HasPrefix(id, roomID) {
 			rest = append(rest, id)
 		} else if p := PrincipalOf(id); p != "" {
 			found[id] = store.Principal{ID: p}

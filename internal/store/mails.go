@@ -25,6 +25,7 @@ const (
 type Mail struct {
 	ID         string // also of the message, before the @
 	Account    int64
+	Inside     int64 // the account that gets it without SwitchPost, 0 for a mail
 	Sender     string
 	Origin     string
 	Recipient  string
@@ -42,13 +43,13 @@ type Mail struct {
 	Reply      string
 }
 
-const mailColumns = `m.id, m.account, m.sender, m.origin, m.recipient, m.uid, m.method, m.calendar, m.content, m.created, m.dispatched, m.phase, m.attempts, m.seen,
+const mailColumns = `m.id, m.account, m.inside, m.sender, m.origin, m.recipient, m.uid, m.method, m.calendar, m.content, m.created, m.dispatched, m.phase, m.attempts, m.seen,
 	m.queue_id, m.status, m.reply`
 
 func scanMail(row pgx.CollectableRow) (*Mail, error) {
 	m := &Mail{}
 
-	return m, row.Scan(&m.ID, &m.Account, &m.Sender, &m.Origin, &m.Recipient, &m.UID, &m.Method, &m.Calendar, &m.Content, &m.Created, &m.Dispatched, &m.Phase, &m.Attempts,
+	return m, row.Scan(&m.ID, &m.Account, &m.Inside, &m.Sender, &m.Origin, &m.Recipient, &m.UID, &m.Method, &m.Calendar, &m.Content, &m.Created, &m.Dispatched, &m.Phase, &m.Attempts,
 		&m.Seen, &m.QueueID, &m.Status, &m.Reply)
 }
 
@@ -58,15 +59,15 @@ func (c *Change) Post(ctx context.Context, m *Mail) error {
 }
 
 func post(ctx context.Context, q querier, tenant string, account int64, m *Mail) error {
-	_, err := q.Exec(ctx, `INSERT INTO mails (tenant, id, account, sender, origin, recipient, uid, method, calendar, content) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		tenant, m.ID, account, m.Sender, m.Origin, m.Recipient, m.UID, m.Method, bytesOf(m.Calendar), m.Content)
+	_, err := q.Exec(ctx, `INSERT INTO mails (tenant, id, account, sender, origin, recipient, uid, method, calendar, content, inside) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		tenant, m.ID, account, m.Sender, m.Origin, m.Recipient, m.UID, m.Method, bytesOf(m.Calendar), m.Content, m.Inside)
 
 	return err
 }
 
 // Posted counts the mails that the account wrote in the last time.
 func (v *View) Posted(ctx context.Context, last time.Duration) (n int64, err error) {
-	err = v.q.QueryRow(ctx, `SELECT count(*) FROM mails WHERE tenant = $1 AND account = $2 AND created > now() - $3::interval`, v.Tenant, v.ID, last).Scan(&n)
+	err = v.q.QueryRow(ctx, `SELECT count(*) FROM mails WHERE tenant = $1 AND account = $2 AND inside = 0 AND created > now() - $3::interval`, v.Tenant, v.ID, last).Scan(&n)
 
 	return n, wrap(err)
 }

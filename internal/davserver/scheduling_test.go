@@ -239,3 +239,42 @@ func TestFreeTimeOfOthers(t *testing.T) {
 	f.want(403, "POST", out, ask(people), nil, "supported-calendar-data")
 	f.want(405, "POST", "/caldav/scheduling/1/inbox/", ask(people), kind)
 }
+
+func TestRooms(t *testing.T) {
+	f := newScheduling(t)
+
+	if err := f.s.PutPlace(t.Context(), f.u.Tenant, groupware.Place{Subject: "room_b", Kind: store.Room, Address: "berlin@example.org", Name: "Room Berlin"}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.want(207, "REPORT", "/caldav/principals/", `<principal-property-search`+xmlns+`><property-search><prop><displayname/></prop><match>berlin</match></property-search>`+
+		`<prop><displayname/><C:calendar-user-type/><C:calendar-user-address-set/></prop></principal-property-search>`, depth0, "Room Berlin", ">ROOM<", "mailto:berlin@example.org")
+
+	book := func(uid string) {
+		f.want(201, "PUT", cal+uid+".ics", vevent(uid, "DTSTART:21000105T100000Z\nDTEND:21000105T110000Z\nSUMMARY:Plan\nORGANIZER:mailto:max@example.org\n"+
+			"ATTENDEE;PARTSTAT=ACCEPTED:mailto:max@example.org\nATTENDEE;CUTYPE=ROOM;PARTSTAT=NEEDS-ACTION:mailto:berlin@example.org\n"), nil)
+
+		for range 2 { // the request and the reply
+			all, err := f.s.Store.TakeMails(t.Context(), "t", time.Hour, 10)
+			if err != nil || len(all) != 1 {
+				t.Fatal(len(all), err)
+			}
+
+			if ok, err := f.s.Hand(t.Context(), f.u.Tenant, all[0]); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+		}
+	}
+
+	book("a")
+	f.want(200, "GET", cal+"a.ics", "", nil, "CUTYPE=ROOM", "PARTSTAT=ACCEPTED;", "berlin@example.org")
+	book("b")
+	f.want(200, "GET", cal+"b.ics", "", nil, "PARTSTAT=DECLINED")
+
+	f.want(200, "POST", "/caldav/scheduling/1/outbox/", strings.ReplaceAll("BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\nMETHOD:REQUEST\nBEGIN:VFREEBUSY\nUID:q\nDTSTAMP:21000101T000000Z\n"+
+		"DTSTART:21000105T000000Z\nDTEND:21000106T000000Z\nORGANIZER:mailto:max@example.org\nATTENDEE:mailto:berlin@example.org\nEND:VFREEBUSY\nEND:VCALENDAR\n", "\n", "\r\n"),
+		[]string{"Content-Type: text/calendar; charset=utf-8"}, "FBTYPE=BUSY:21000105T100000Z/21000105T110000Z")
+
+	// Its calendar is not among those of the people.
+	f.want(207, "PROPFIND", home, "", depth1, "!Berlin")
+}

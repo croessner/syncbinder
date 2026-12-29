@@ -327,3 +327,24 @@ func TestSharedStream(t *testing.T) {
 		t.Error(text.String())
 	}
 }
+
+func TestRooms(t *testing.T) {
+	f := newFixture(t)
+
+	for _, p := range []groupware.Place{
+		{Subject: "room_b", Kind: store.Room, Address: "berlin@example.org", Name: "Berlin", About: "12 seats"}, {Subject: "room_c", Kind: store.Equipment, Address: "car@example.org", Name: "Car"},
+	} {
+		if err := f.s.PutPlace(t.Context(), f.u.Tenant, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	f.call("Principal/get", `{"ids":["room_b","room_c"]}`).
+		want(`list/0/type = "location"`, `list/0/description = "12 seats"`, `list/0/email = "berlin@example.org"`, "list/0/accounts = null", `list/1/type = "resource"`,
+			"list/0/capabilities/urn:ietf:params:jmap:calendars/mayGetAvailability = true", "list/0/capabilities/urn:ietf:params:jmap:calendars/mayShareWith = false")
+	f.call("Principal/query", `{"filter":{"type":"location"}}`).want(`ids = ["room_b"]`)
+	f.call("Principal/query", `{"filter":{"calendarAddress":"mailto:car@example.org"}}`).want(`ids = ["room_c"]`)
+	f.call("Principal/getAvailability", `{"id":"room_b","utcStart":"2026-02-01T00:00:00Z","utcEnd":"2026-02-02T00:00:00Z"}`).want("list = []")
+	f.call("Calendar/set", `{"create":{"c":{"name":"X","shareWith":{"room_b":{"mayReadItems":true}}}}}`).want(`notCreated/c/type = "forbidden"`)
+	f.call("Calendar/get", `{"accountId":"room_b","ids":null}`).want(`type = "accountNotFound"`)
+}

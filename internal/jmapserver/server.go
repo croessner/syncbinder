@@ -273,7 +273,7 @@ func (s *Server) ownAccount(u *groupware.User) sessionAccount {
 		all[capAvailability] = map[string]any{"maxAvailabilityDuration": longest(u)}
 	}
 
-	owned(all, u, u.Subject, u.Name)
+	owned(all, u, store.PersonPrefix+u.Subject, u.Name)
 
 	return sessionAccount{Name: u.Name, IsPersonal: true, Capabilities: all}
 }
@@ -283,13 +283,13 @@ func (s *Server) hostAccount(u *groupware.User, h *groupware.Host) sessionAccoun
 	there := *u
 	there.Calendars, there.Contacts = h.Calendars, h.Contacts
 	all := capabilitiesFor(&there, h.Delegate)
-	owned(all, u, h.Subject, h.Name)
+	owned(all, u, h.PrincipalID(), h.Name)
 
 	return sessionAccount{Name: h.Name, Capabilities: all}
 }
 
-func owned(all map[string]any, u *groupware.User, subject, name string) {
-	if id := u.Tenant.PublicID(store.Principal{ID: store.PersonPrefix + subject, Name: name}); id != "" {
+func owned(all map[string]any, u *groupware.User, principal, name string) {
+	if id := u.Tenant.PublicID(store.Principal{ID: principal, Name: name}); id != "" {
 		all[capOwner] = map[string]any{"accountIdForPrincipal": u.Subject, "principalId": id}
 	}
 }

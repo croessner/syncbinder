@@ -49,6 +49,8 @@ func (a *Admin) tools() []tool {
 			}},
 		{"account_get", "One account", "What an account holds: its calendars and address books with their settings and number of resources, and its use of the quota.", []string{"tenant", "subject"}, nil,
 			func(ctx context.Context, in arguments) (any, error) { return a.Account(ctx, in.Tenant, in.Subject) }},
+		{"rooms_list", "Rooms", "The rooms and the equipment that events of a tenant can book.", []string{"tenant"}, nil,
+			func(ctx context.Context, in arguments) (any, error) { return a.ListRooms(ctx, in.Tenant) }},
 		{"account_shares", "Shares of one account", "Who may do what in the calendars and address books of an account, and who acts for its owner in everything.", []string{"tenant", "subject"}, nil,
 			func(ctx context.Context, in arguments) (any, error) { return a.Sharing(ctx, in.Tenant, in.Subject) }},
 	}

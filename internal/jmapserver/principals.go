@@ -5,6 +5,7 @@
 package jmapserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -35,7 +36,7 @@ func (t *turn) host(ctx context.Context, p *store.Principal) (*groupware.Host, e
 	}
 
 	for _, h := range t.hosts {
-		if store.PersonPrefix+h.Subject == p.ID {
+		if h.PrincipalID() == p.ID {
 			return h, nil
 		}
 	}
@@ -43,39 +44,51 @@ func (t *turn) host(ctx context.Context, p *store.Principal) (*groupware.Host, e
 	return nil, nil //nolint:nilnil // there is none
 }
 
+// typeOf is the type of a principal, whose account is h if the user sees it.
+func typeOf(p *store.Principal, h *groupware.Host) string {
+	switch {
+	case strings.HasPrefix(p.ID, store.GroupPrefix):
+		return "group"
+	case h != nil && h.Kind == store.Equipment:
+		return "resource"
+	case strings.HasPrefix(p.ID, store.RoomPrefix):
+		return "location"
+	}
+
+	return "individual"
+}
+
 func (t *turn) viewPrincipal(ctx context.Context, p *store.Principal) (groupware.Object, error) {
-	id, group := t.login.Tenant.PublicID(*p), strings.HasPrefix(p.ID, store.GroupPrefix)
+	id := t.login.Tenant.PublicID(*p)
 	if id == "" {
 		return nil, nil //nolint:nilnil // it cannot be named
 	}
-
-	o := groupware.Object{"id": id, "type": "individual", "name": p.Display, "description": nil, "email": nil, "timeZone": nil, "accounts": nil}
-	if p.Display == "" {
-		o["name"] = p.Name
-	}
-
-	var address any
-
-	if group {
-		o["type"] = "group"
-	} else if all := groupware.AddressesOf(p.Name); len(all) > 0 {
-		address, o["email"] = all[0], strings.TrimPrefix(all[0], "mailto:")
-	}
-
-	self := p.ID == store.PersonPrefix+t.login.Subject
-	calendars := groupware.Object{"accountId": nil, "mayGetAvailability": self, "mayShareWith": !self, "calendarAddress": address}
-	contacts := groupware.Object{"accountId": nil, "mayShareWith": !self}
 
 	h, err := t.host(ctx, p)
 	if err != nil {
 		return nil, err
 	}
 
+	o := groupware.Object{"id": id, "type": typeOf(p, h), "name": cmp.Or(p.Display, p.Name), "description": nil, "email": nil, "timeZone": nil, "accounts": nil}
+
+	var address any
+
+	if all := groupware.AddressesOf(p.Name); len(all) > 0 && !strings.HasPrefix(p.ID, store.GroupPrefix) {
+		address, o["email"] = all[0], strings.TrimPrefix(all[0], "mailto:")
+	}
+
+	self := p.ID == store.PersonPrefix+t.login.Subject
+	share := !self && !strings.HasPrefix(p.ID, store.RoomPrefix) && p.ID != store.Everybody
+	calendars := groupware.Object{"accountId": nil, "mayGetAvailability": self, "mayShareWith": share, "calendarAddress": address}
+	contacts := groupware.Object{"accountId": nil, "mayShareWith": share}
+
 	switch {
 	case self:
 		calendars["accountId"], contacts["accountId"] = t.login.Subject, t.login.Subject
 		o["accounts"] = groupware.Object{t.login.Subject: t.srv.ownAccount(t.login)}
 	case h != nil:
+		o["description"] = orNull(h.About)
+
 		if h.Calendars {
 			calendars["accountId"] = h.Subject
 		}

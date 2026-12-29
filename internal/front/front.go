@@ -221,6 +221,7 @@ func (f *Front) openOffice() error {
 
 	f.office = &post.Office{
 		Store: f.service.Store, Tenant: f.Tenant.Name, Mailer: f.mailer, Timeout: c.Timeout.Std(), Log: f.log,
+		Inside:  func(ctx context.Context, m *store.Mail) (bool, error) { return f.service.Hand(ctx, f.Tenant, m) },
 		Changed: func(ctx context.Context, m *store.Mail) error { return f.service.Noted(ctx, f.Tenant.Name, m) },
 		Count:   func(result string) { f.metrics.mails.Inc(f.Tenant.Name, result) },
 	}

@@ -172,6 +172,35 @@ func StatusOf(e Object, own []string) (string, bool) {
 	return cmp.Or(jsobj.Text(p, status), needsAction), key != ""
 }
 
+// AnswerAll returns an event in which the participant with one of the addresses
+// gives the same answer to all occurrences, and is busy for them.
+func AnswerAll(e Object, own []string, answer string) Object {
+	e = jsobj.Clone(e)
+	mine := func(p Object) bool { return among(own, jsobj.Text(p, address)) }
+
+	People(e, func(p Object) {
+		if mine(p) {
+			p[status] = answer
+			delete(p, "expectReply")
+		}
+	})
+
+	key, _ := findOf(e, own)
+
+	delete(e, "freeBusyStatus")
+
+	for _, id := range jsobj.Keys(e[overrides]) {
+		patch := jsobj.Inner(e[overrides], id)
+		delete(patch, "freeBusyStatus")
+
+		for _, name := range []string{status, "expectReply"} {
+			delete(patch, jsobj.Pointer(participants, key, name))
+		}
+	}
+
+	return e
+}
+
 func invited(e Object, own []string) bool {
 	found := false
 

@@ -136,18 +136,25 @@ func (a *Admin) tenant(name string) (*groupware.Tenant, error) {
 	return a.Tenants[i], nil
 }
 
-// Account is a person.
+// Account is a person, or a room or another thing that has an account.
 type Account struct {
-	Subject   string    `json:"subject"`
-	Attribute string    `json:"attribute"`
-	Name      string    `json:"name"`
-	TimeZone  string    `json:"time_zone,omitzero"`
-	Created   time.Time `json:"created"`
-	Seen      time.Time `json:"seen"`
+	Subject     string    `json:"subject"`
+	Attribute   string    `json:"attribute"`
+	Name        string    `json:"name"`
+	Kind        string    `json:"kind"`
+	DisplayName string    `json:"display_name,omitzero"`
+	Description string    `json:"description,omitzero"`
+	TimeZone    string    `json:"time_zone,omitzero"`
+	Created     time.Time `json:"created"`
+	Seen        time.Time `json:"seen"`
 }
 
+const person = "person"
+
+var accountKinds = map[store.AccountKind]string{store.Human: person, store.Room: "room", store.Equipment: "equipment", store.Directory: "directory"}
+
 func showAccount(a *store.Account) Account {
-	return Account{a.Subject, a.Attribute, a.Name, a.TimeZone, a.Created.UTC().Truncate(time.Second), a.Seen.UTC().Truncate(time.Second)}
+	return Account{a.Subject, a.Attribute, a.Name, accountKinds[a.Kind], a.Display, a.About, a.TimeZone, a.Created.UTC().Truncate(time.Second), a.Seen.UTC().Truncate(time.Second)}
 }
 
 const mostAccounts = 1000
@@ -313,6 +320,10 @@ func (a *Admin) PutAccount(ctx context.Context, tenant, subject string, n NewAcc
 		return nil, err
 	}
 
+	if found.Kind != store.Human {
+		return nil, wrong("the account belongs to no person; a room changes by its address")
+	}
+
 	if n.Attribute != "" && n.Attribute != found.Attribute || n.Name != "" && n.Name != found.Name {
 		return nil, wrong("attribute and name of an account change by a login only")
 	}
@@ -323,20 +334,24 @@ func (a *Admin) PutAccount(ctx context.Context, tenant, subject string, n NewAcc
 	}
 
 	if n.TimeZone != nil {
-		if err := a.Service.Write(ctx, u, func(w *groupware.Writer) error {
-			if _, ok := w.Rules.Get(*n.TimeZone); !ok && *n.TimeZone != "" {
-				return wrong("the time zone is not known")
-			}
-
-			w.TimeZone = *n.TimeZone
-
-			return nil
-		}); err != nil {
+		if err := a.setZone(ctx, u, *n.TimeZone); err != nil {
 			return nil, err
 		}
 	}
 
 	return a.Account(ctx, tenant, subject)
+}
+
+func (a *Admin) setZone(ctx context.Context, u *groupware.User, name string) error {
+	return a.Service.Write(ctx, u, func(w *groupware.Writer) error {
+		if _, ok := w.Rules.Get(name); !ok && name != "" {
+			return wrong("the time zone is not known")
+		}
+
+		w.TimeZone = name
+
+		return nil
+	})
 }
 
 // DeleteAccount deletes an account with everything in it, and what others gave

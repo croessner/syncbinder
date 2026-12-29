@@ -41,6 +41,7 @@ type message struct {
 	itip.Message
 
 	origin, recipient string // mail addresses
+	inside            int64  // the account that gets it without a mail
 }
 
 func (w *Writer) side() *itip.Side {
@@ -56,7 +57,7 @@ func (w *Writer) side() *itip.Side {
 // prepare finds the messages that a draft needs, before anything is written. It
 // refuses the draft if somebody has no address that a message reaches, unless
 // the program wants to know that afterwards.
-func (b *batch) prepare(d *Draft) error {
+func (b *batch) prepare(ctx context.Context, d *Draft) error {
 	if d.Send == nil || b.kind != store.Event || b.w.over(d.Old, d.New) {
 		return nil
 	}
@@ -64,15 +65,7 @@ func (b *batch) prepare(d *Draft) error {
 	wish := *d.Send
 	wish.Without = append(slices.Clone(wish.Without), append(managed(d.Old), managed(d.New)...)...)
 
-	data := func(i *store.Item) Object {
-		if i == nil {
-			return nil
-		}
-
-		return i.Data
-	}
-
-	all, err := b.w.side().Messages(data(d.Old), data(d.New), wish)
+	all, err := b.w.side().Messages(dataOf(d.Old), dataOf(d.New), wish)
 	if err != nil {
 		return refused(err)
 	}
@@ -83,31 +76,67 @@ func (b *batch) prepare(d *Draft) error {
 		return nil
 	}
 
+	return b.address(ctx, d, all)
+}
+
+func dataOf(i *store.Item) Object {
+	if i == nil {
+		return nil
+	}
+
+	return i.Data
+}
+
+// address finds out where the messages of a draft go.
+func (b *batch) address(ctx context.Context, d *Draft, all []itip.Message) error {
 	mailing, own := b.w.User.Tenant.Mail, ""
 	if at := b.w.OwnerAddresses(); len(at) > 0 {
 		own, _ = imip.AddressOf(at[0])
 	}
+
+	rooms, err := b.rooms(ctx, all)
+	if err != nil {
+		return err
+	}
+
+	outside := int64(0)
 
 	for _, m := range all {
 		to, err := imip.AddressOf(m.To)
 
 		switch {
 		case err == nil && mailing != nil && own != "":
-			d.mails = append(d.mails, message{Message: m, origin: own, recipient: to})
+			one := message{Message: m, origin: own, recipient: to, inside: rooms[strings.ToLower(to)]}
+			if d.mails = append(d.mails, one); one.inside == 0 {
+				outside++
+			}
 		case d.SendAll:
 			return &Refusal{Kind: ErrNoMessage, Text: m.To}
 		}
 	}
 
-	if n := int64(len(d.mails)); n > 0 {
-		if b.posted += n; b.posted > mailing.PerDay {
-			b.posted -= n
+	if outside > 0 {
+		if b.posted += outside; b.posted > mailing.PerDay {
+			b.posted -= outside
 
 			return &Refusal{Kind: ErrTooMany, Text: "too many messages to participants in one day"}
 		}
 	}
 
 	return nil
+}
+
+// rooms returns the accounts of the rooms that messages go to, by address.
+func (b *batch) rooms(ctx context.Context, all []itip.Message) (map[string]int64, error) {
+	var names []string
+
+	for _, m := range all {
+		if to, err := imip.AddressOf(m.To); err == nil {
+			names = append(names, to)
+		}
+	}
+
+	return b.w.whole.Bookable(ctx, names)
 }
 
 // over reports whether all versions of an event have ended. Nobody is told of
@@ -181,7 +210,11 @@ func (p *postman) post(ctx context.Context, m message) error {
 	t := w.User.Tenant
 
 	events := make([]Object, 0, len(m.Events))
+
 	left := p.room
+	if m.inside != 0 {
+		left = 0 // a room reads no files
+	}
 
 	for _, e := range m.Events {
 		o, err := w.enclose(ctx, e, &left)
@@ -201,6 +234,12 @@ func (p *postman) post(ctx context.Context, m message) error {
 	calendar, err := c.WriteMessage(m.Method, m.Events...)
 	if err != nil {
 		return err
+	}
+
+	if m.inside != 0 {
+		return w.c.Post(ctx, &store.Mail{
+			ID: id, Sender: w.Name, Origin: m.origin, Recipient: m.recipient, UID: jsobj.Text(m.Events[0], "uid"), Method: m.Method, Content: []byte(calendar), Inside: m.inside,
+		})
 	}
 
 	content, err := imip.Write(w.Rules, imip.Mail{

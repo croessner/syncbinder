@@ -51,6 +51,9 @@ type Office struct {
 	Tenant  string
 	Mailer  Mailer
 	Timeout time.Duration // of one call
+	// Inside gives a message to an account of this server and reports whether it
+	// arrived. An error means that it has to be tried again.
+	Inside func(ctx context.Context, m *store.Mail) (bool, error)
 	// Changed is called when the status of a mail is another one.
 	Changed func(ctx context.Context, m *store.Mail) error
 	// Count counts the results.
@@ -142,9 +145,12 @@ func pause(attempt int, first, most time.Duration) time.Duration {
 func (o *Office) step(ctx context.Context, m *store.Mail) {
 	before, again := m.Status, time.Duration(0)
 
-	if m.Phase == store.Waiting {
+	switch {
+	case m.Inside != 0:
+		again = o.hand(ctx, m)
+	case m.Phase == store.Waiting:
 		again = o.send(ctx, m)
-	} else {
+	default:
 		again = o.follow(ctx, m)
 	}
 
@@ -160,6 +166,27 @@ func (o *Office) step(ctx context.Context, m *store.Mail) {
 			o.Log.Warn("status of a mail not shown", "id", m.ID, "error", err)
 		}
 	}
+}
+
+// hand gives a message to a room, or the answer of one to the organizer.
+func (o *Office) hand(ctx context.Context, m *store.Mail) time.Duration {
+	arrived, err := o.Inside(ctx, m)
+	m.Attempts++
+
+	switch {
+	case err != nil && time.Since(m.Created) <= followed:
+		o.Log.Warn("message not handed on", "id", m.ID, "method", m.Method, "attempt", m.Attempts, "error", err)
+
+		return pause(m.Attempts, 5*time.Second, 15*time.Minute)
+	case arrived:
+		m.Status = Delivered
+	default:
+		m.Status = Failed
+	}
+
+	m.Phase = store.Ended
+
+	return 0
 }
 
 func (o *Office) send(ctx context.Context, m *store.Mail) time.Duration {

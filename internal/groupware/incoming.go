@@ -84,14 +84,19 @@ func (s *Service) Receive(ctx context.Context, t *Tenant, m Letter) (*Outcome, e
 		return ignored("sender"), nil
 	}
 
-	u := &User{
+	return s.receive(ctx, ownerOf(t, a), m.Calendar, from)
+}
+
+// ownerOf is the owner of an account as a user.
+func ownerOf(t *Tenant, a *store.Account) *User {
+	return &User{
 		Tenant: t, Subject: a.Subject, Attribute: a.Attribute, Name: a.Name, DisplayName: a.Display, Groups: a.Groups, Account: a.ID, Calendars: true, Contacts: true,
 	}
+}
 
-	var o *Outcome
-
+func (s *Service) receive(ctx context.Context, u *User, calendar, from string) (o *Outcome, err error) {
 	err = s.Write(ctx, u, func(w *Writer) (err error) {
-		o, err = w.receive(ctx, m.Calendar, from)
+		o, err = w.receive(ctx, calendar, from)
 
 		return err
 	})
@@ -125,63 +130,99 @@ func (s *Service) author(ctx context.Context, t *Tenant, m Letter) (string, erro
 }
 
 func (w *Writer) receive(ctx context.Context, calendar, from string) (*Outcome, error) {
+	m, why, err := w.understand(ctx, calendar, from)
+	if m == nil {
+		return why, err
+	}
+
+	if len(m.items) == 0 && !w.User.Tenant.Enter {
+		return ignored("not_entered"), nil
+	}
+
+	w.from = &sender{nameOf(m.event, "mailto:"+from), from}
+
+	return w.enter(ctx, m.edits, m.items, m.home)
+}
+
+// understood is what a message means for a calendar.
+type understood struct {
+	method string
+	event  Object // the first one in it
+	edits  []itip.Edit
+	items  []*store.Item // with its UID
+	home   *store.Collection
+}
+
+// understand finds out what a message changes, or why it changes nothing.
+func (w *Writer) understand(ctx context.Context, calendar, from string) (*understood, *Outcome, error) {
 	home, err := w.Home(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if home == nil {
-		return ignored("no_calendar"), nil
+		return nil, ignored("no_calendar"), nil
 	}
 
 	c := &icalconv.Converter{Zones: w.Rules, Prefer: w.Prefer(home), Now: func() time.Time { return w.Now }}
 
 	events, err := c.Parse(calendar)
 	if err != nil {
-		return ignored("invalid"), nil //nolint:nilerr // it is the message that is wrong
+		return nil, ignored("invalid"), nil //nolint:nilerr // it is the message that is wrong
 	}
 
-	method := jsobj.Text(events[0], "method")
-	uid := jsobj.Text(events[0], "uid")
+	m := &understood{method: jsobj.Text(events[0], "method"), event: events[0], home: home}
 
 	for _, e := range events {
 		delete(e, "method")
 	}
 
-	items, err := w.whole.ItemsWith(ctx, store.Event, uid)
-	if err != nil {
-		return nil, err
+	if m.items, err = w.whole.ItemsWith(ctx, store.Event, jsobj.Text(events[0], "uid")); err != nil {
+		return nil, nil, err
 	}
 
-	stored := make([]Object, 0, len(items))
-	for _, i := range items {
+	stored := make([]Object, 0, len(m.items))
+	for _, i := range m.items {
 		stored = append(stored, i.Data)
 	}
 
-	edits, err := w.side().Take(method, "mailto:"+from, events, stored)
+	m.edits, err = w.side().Take(m.method, "mailto:"+from, events, stored)
 	for _, r := range reasons {
 		if errors.Is(err, r.err) {
-			return ignored(r.name), nil
+			return nil, ignored(r.name), nil
 		}
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	if len(items) == 0 && !w.User.Tenant.Enter {
-		return ignored("not_entered"), nil
-	}
-
-	w.from = &sender{nameOf(events[0], "mailto:"+from), from}
-
-	return w.enter(ctx, edits, items, home)
+	return m, nil, nil
 }
 
 // enter does what a message changes.
 func (w *Writer) enter(ctx context.Context, edits []itip.Edit, items []*store.Item, home *store.Collection) (*Outcome, error) {
-	var drafts []*Draft
+	drafts := draftsOf(edits, items, home)
 
+	if err := w.Apply(ctx, store.Event, drafts); err != nil {
+		return nil, err
+	}
+
+	for _, d := range drafts {
+		if d.Err != nil {
+			return nil, d.Err // all or nothing
+		}
+	}
+
+	if len(items) == 0 {
+		return &Outcome{Result: Entered}, nil
+	}
+
+	return &Outcome{Result: Updated}, nil
+}
+
+// draftsOf turns what a message changes into drafts.
+func draftsOf(edits []itip.Edit, items []*store.Item, home *store.Collection) (drafts []*Draft) {
 	in := []string{home.ID}
 	if len(items) > 0 {
 		in = items[0].In
@@ -209,21 +250,7 @@ func (w *Writer) enter(ctx context.Context, edits []itip.Edit, items []*store.It
 		drafts = append(drafts, d)
 	}
 
-	if err := w.Apply(ctx, store.Event, drafts); err != nil {
-		return nil, err
-	}
-
-	for _, d := range drafts {
-		if d.Err != nil {
-			return nil, d.Err // all or nothing
-		}
-	}
-
-	if len(items) == 0 {
-		return &Outcome{Result: Entered}, nil
-	}
-
-	return &Outcome{Result: Updated}, nil
+	return drafts
 }
 
 // Home is the calendar for invitations that arrive, nil if there is none.

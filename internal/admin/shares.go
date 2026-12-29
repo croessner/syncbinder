@@ -27,9 +27,9 @@ type Share struct {
 	Rights     []string  `json:"rights"`
 }
 
-// Principal is a person or a group.
+// Principal is a person, a group or everybody.
 type Principal struct {
-	ID   string `json:"id"` // person: and the subject, or group: and the name
+	ID   string `json:"id"` // person: and the subject, group: and the name, or everybody
 	Name string `json:"name"`
 }
 
@@ -41,7 +41,14 @@ type NewShare struct {
 // The two kinds of principals as the administration writes them.
 var principalKinds = map[string]string{"person:": store.PersonPrefix, "group:": store.GroupPrefix}
 
+// everybody is all users of the tenant.
+const everybody = "everybody"
+
 func showPrincipal(p store.Principal) Principal {
+	if p.ID == store.Everybody {
+		return Principal{everybody, p.Display}
+	}
+
 	id := p.ID
 
 	for shown, stored := range principalKinds {
@@ -54,18 +61,26 @@ func showPrincipal(p store.Principal) Principal {
 }
 
 func readPrincipal(id string) (string, error) {
+	if id == everybody {
+		return store.Everybody, nil
+	}
+
 	for shown, stored := range principalKinds {
 		if rest, ok := strings.CutPrefix(id, shown); ok && rest != "" {
 			return stored + rest, nil
 		}
 	}
 
-	return "", wrong("a principal is person: and a subject, or group: and a name")
+	return "", wrong("a principal is person: and a subject, group: and a name, or everybody")
 }
 
 // know makes a group known that nobody of was here yet. Nothing else can tell
 // whether it exists.
 func (a *Admin) know(ctx context.Context, t *groupware.Tenant, principal string) error {
+	if principal == store.Everybody {
+		return a.Service.Store.PutPrincipals(ctx, t.Name, groupware.Everybody)
+	}
+
 	name, ok := strings.CutPrefix(principal, store.GroupPrefix)
 	if !ok {
 		return nil
@@ -150,6 +165,8 @@ func (a *Admin) PutShare(ctx context.Context, tenant, subject, id, principal str
 		if err != nil {
 			return err
 		}
+
+		w.General = true
 
 		return w.Share(ctx, c, map[string]groupware.Rights{who: rights})
 	})

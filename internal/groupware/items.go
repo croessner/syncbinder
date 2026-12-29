@@ -126,7 +126,7 @@ func (b *batch) apply(ctx context.Context, drafts []*Draft) error {
 		}
 
 		if d.Err == nil {
-			d.Err = b.prepare(d)
+			d.Err = b.prepare(ctx, d)
 		}
 
 		if d.Err != nil && !isRefusal(d.Err) {

@@ -236,9 +236,12 @@ func (s *Service) Open(ctx context.Context, u *User, renamed func(before string)
 	})
 }
 
+// Everybody has no name, so that no group of the directory can have the same.
+var Everybody = store.Principal{ID: store.Everybody, Display: "Everybody"}
+
 // Know notes a person and their groups as principals.
 func (s *Service) Know(ctx context.Context, u *User) error {
-	all := []store.Principal{u.principal()}
+	all := []store.Principal{u.principal(), Everybody}
 	for _, g := range u.Groups {
 		all = append(all, store.Principal{ID: store.GroupPrefix + g, Name: g})
 	}
@@ -300,6 +303,8 @@ type Writer struct {
 	quiet  bool    // no news about events
 	from   *sender // whose mail makes the change, nil for the user
 
+	// General lets the user share with everybody.
+	General bool
 	// Sending says that the server sends the messages that changes of events
 	// need, and does the other work of an organizer, for programs that expect
 	// that (RFC 6638).

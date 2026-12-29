@@ -251,7 +251,7 @@ const (
 )
 
 func shareAddress(id, name string) string {
-	if strings.HasPrefix(id, store.PersonPrefix) {
+	if !strings.HasPrefix(id, store.GroupPrefix) {
 		if all := groupware.AddressesOf(name); len(all) > 0 {
 			return all[0]
 		}
@@ -432,7 +432,7 @@ func (q *request) sharee(ref string) (string, error) {
 		found, err = q.service.Principals(q.ctx, q.person, []string{groupware.PrincipalOf(id)})
 	} else if a := q.place(ref); a.level == atPrincipal {
 		if h := q.host(a.account); h != nil {
-			return store.PersonPrefix + h.Subject, nil
+			return h.PrincipalID(), nil
 		}
 	} else if ref != "" {
 		found, err = q.service.Named(q.ctx, q.person, ref)

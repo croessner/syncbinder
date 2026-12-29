@@ -395,7 +395,18 @@ var calendarProperties = map[davxml.Name]property{
 
 		return n.Add(davxml.Href(q.href(s.at)))
 	})),
-	name(davxml.CalDAV, "calendar-user-type"): only(at(atPrincipal), text(davxml.CalDAV, "calendar-user-type", func(*request, *resource) string { return "INDIVIDUAL" })),
+	name(davxml.CalDAV, "calendar-user-type"): only(at(atPrincipal), text(davxml.CalDAV, "calendar-user-type", func(q *request, s *resource) string {
+		if h := q.host(s.at.account); h != nil {
+			switch h.Kind {
+			case store.Room:
+				return "ROOM"
+			case store.Equipment:
+				return "RESOURCE"
+			}
+		}
+
+		return "INDIVIDUAL"
+	})),
 	name(davxml.CalDAV, "calendar-description"): only(at(atCollection), text(davxml.CalDAV, "calendar-description", func(_ *request, s *resource) string {
 		return jsobj.Text(s.c.Data, "description")
 	})),

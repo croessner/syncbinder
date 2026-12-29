@@ -42,6 +42,8 @@ CREATE TABLE accounts (
 	subject   text NOT NULL,
 	name      text NOT NULL,
 	display   text NOT NULL DEFAULT '',
+	kind      smallint NOT NULL DEFAULT 0, -- 0 is a person, 1 a room, 2 equipment, 3 the directory of the organization
+	about     text NOT NULL DEFAULT '', -- a description, of what is no person
 	groups    text[] NOT NULL DEFAULT '{}', -- at the last login
 	attribute text NOT NULL, -- that the subject comes from
 	seq       bigint NOT NULL,
@@ -182,8 +184,9 @@ CREATE TABLE file_uses (
 	FOREIGN KEY (tenant, account, object) REFERENCES objects ON DELETE CASCADE);
 CREATE INDEX file_uses_object ON file_uses (tenant, account, object);
 
--- The persons and groups that Nauthilus named. An id begins with p: and the
--- subject of a person, or with g: and the name of a group.
+-- The persons and groups that Nauthilus named, and the rooms. An id begins with
+-- p: and the subject of a person, with r: and that of a room, or with g: and the
+-- name of a group. The group without a name is everybody.
 CREATE TABLE principals (
 	tenant  text NOT NULL,
 	id      text NOT NULL,
@@ -279,11 +282,14 @@ CREATE TABLE outgoing (
 -- them. The same change writes the event and its mails. sender is the account
 -- name that sends, calendar the digest of the calendar data, by which a message
 -- that comes back is known. status is the one of iCalendar for the recipient.
--- content goes when SwitchPost has it.
+-- content goes when SwitchPost has it. What is for a room or comes from one does
+-- not leave the house: inside is the account that gets it, and content only the
+-- calendar data.
 CREATE TABLE mails (
 	tenant     text NOT NULL,
 	id         text NOT NULL,
 	account    bigint NOT NULL,
+	inside     bigint NOT NULL DEFAULT 0,
 	sender     text NOT NULL,
 	origin     text NOT NULL, -- the address in the envelope
 	recipient  text NOT NULL,

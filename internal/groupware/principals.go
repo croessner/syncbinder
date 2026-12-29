@@ -71,6 +71,9 @@ func (s *Service) Around(ctx context.Context, u *User) ([]store.Principal, error
 		return nil, err
 	}
 
+	// Nobody can share with everybody, so it would only be in the way.
+	own = slices.DeleteFunc(own, func(p store.Principal) bool { return p.ID == store.Everybody })
+
 	others, err := s.Store.Around(ctx, u.Tenant.Name, u.own(), u.Grantees())
 
 	for _, p := range others {
@@ -134,6 +137,10 @@ func (s *Service) Named(ctx context.Context, u *User, name string) ([]store.Prin
 	found, err := s.Store.PrincipalsNamed(ctx, u.Tenant.Name, name)
 	if err != nil {
 		return nil, err
+	}
+
+	if slices.ContainsFunc(found, func(p store.Principal) bool { return strings.HasPrefix(p.ID, store.RoomPrefix) }) {
+		return found, nil
 	}
 
 	// A name can pass to somebody else, and only the directory hears of it.

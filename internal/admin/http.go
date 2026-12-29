@@ -160,6 +160,8 @@ const (
 	piece = one + "/collections/{id}"
 	share = piece + "/shares/{principal}"
 	acts  = one + "/delegates/{principal}"
+	rooms = "/v1/tenants/{tenant}/rooms"
+	room  = rooms + "/{address}"
 )
 
 // operations are the calls of the API by pattern.
@@ -186,6 +188,18 @@ func (a *Admin) operations() map[string]operation {
 			}
 
 			return a.ListAccounts(ctx, c.tenant, c.URL.Query().Get("after"), limit)
+		},
+		"GET " + rooms: func(ctx context.Context, c *call) (any, error) { return a.ListRooms(ctx, c.tenant) },
+		"PUT " + room: func(ctx context.Context, c *call) (any, error) {
+			var n NewRoom
+			if err := c.json(&n); err != nil {
+				return nil, err
+			}
+
+			return a.PutRoom(ctx, c.tenant, c.PathValue("address"), n)
+		},
+		"DELETE " + room: func(ctx context.Context, c *call) (any, error) {
+			return nil, a.DeleteRoom(ctx, c.tenant, c.PathValue("address"))
 		},
 		incoming: func(ctx context.Context, c *call) (any, error) {
 			var m Message
@@ -409,7 +423,7 @@ func (a *Admin) explain(err error) *problem {
 
 func (a *Admin) answer(pattern string, run operation) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c := &call{r, r.PathValue("tenant"), r.PathValue("subject"), cmp.Or(r.PathValue("id"), r.PathValue("version"))}
+		c := &call{r, r.PathValue("tenant"), r.PathValue("subject"), cmp.Or(r.PathValue("id"), r.PathValue("version"), r.PathValue("address"))}
 		v, err := run(r.Context(), c)
 
 		if r.Method != http.MethodGet {

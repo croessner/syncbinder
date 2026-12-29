@@ -17,10 +17,23 @@ import (
 // The IDs of principals begin with one of these.
 const (
 	PersonPrefix = "p:" // before the subject
+	RoomPrefix   = "r:" // likewise
 	GroupPrefix  = "g:" // before the name
+
+	// Everybody is a group of all users of the tenant.
+	Everybody = GroupPrefix
 )
 
-// Principal is a person or a group that Nauthilus named.
+// PrincipalID is the ID of the principal that an account belongs to.
+func (a *Account) PrincipalID() string {
+	if a.Kind == Human {
+		return PersonPrefix + a.Subject
+	}
+
+	return RoomPrefix + a.Subject
+}
+
+// Principal is a person or a group that Nauthilus named, or a room.
 type Principal struct{ ID, Name, Display string }
 
 func scanPrincipal(row pgx.CollectableRow) (p Principal, err error) {
@@ -75,7 +88,7 @@ func (s *Store) Around(ctx context.Context, tenant string, account int64, grante
 	return all(ctx, s.pool, scanPrincipal, `SELECT id, name, display FROM principals p WHERE tenant = $1 AND (
 			EXISTS (SELECT 1 FROM shares s WHERE s.tenant = p.tenant AND s.grantee = p.id AND s.account = $2) OR
 			EXISTS (SELECT 1 FROM delegates d WHERE d.tenant = p.tenant AND d.grantee = p.id AND d.account = $2) OR
-			id IN (SELECT '`+PersonPrefix+`' || a.subject FROM accounts a WHERE a.tenant = $1 AND a.id IN (
+			id IN (SELECT CASE a.kind WHEN 0 THEN '`+PersonPrefix+`' ELSE '`+RoomPrefix+`' END || a.subject FROM accounts a WHERE a.tenant = $1 AND a.id IN (
 				SELECT account FROM shares WHERE tenant = $1 AND grantee = ANY($3) UNION SELECT account FROM delegates WHERE tenant = $1 AND grantee = ANY($3))))
 		ORDER BY lower(name), id LIMIT 1000`, tenant, account, grantees)
 }
@@ -425,7 +438,7 @@ func (c *Change) forsake(ctx context.Context, grantee string) error {
 		return err
 	}
 
-	for _, k := range []Kind{Calendar, AddressBook} {
+	for _, k := range []Kind{Calendar, TaskList, AddressBook} {
 		all, err := c.Collections(ctx, k)
 		if err != nil {
 			return err

@@ -76,6 +76,41 @@ paths:
       responses:
         "200": {description: What became of it., content: {application/json: {schema: {$ref: "#/components/schemas/Outcome"}}}}
         default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/rooms:
+    get:
+      operationId: listRooms
+      summary: The rooms and the equipment that events can book.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+      responses:
+        "200": {description: All of them by name., content: {application/json: {schema: {$ref: "#/components/schemas/RoomList"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/rooms/{address}:
+    put:
+      operationId: putRoom
+      summary: Create or change a room or a piece of equipment.
+      description: |
+        Events of the tenant book it by inviting its address. It accepts if it is free, and declines
+        otherwise. Everybody who may see when it is free can book it. For a new one that is everybody;
+        the shares of its account say who. No mail is sent to the address.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/address"}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NewRoom"}}}
+      responses:
+        "200": {description: The room., content: {application/json: {schema: {$ref: "#/components/schemas/Room"}}}}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: deleteRoom
+      summary: Delete a room with its calendar. The events stay with their organizers.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/address"}
+      responses:
+        "204": {description: Deleted.}
+        default: {$ref: "#/components/responses/Error"}
   /v1/tenants/{tenant}/accounts:
     get:
       operationId: listAccounts
@@ -179,7 +214,7 @@ paths:
     get:
       operationId: exportAccount
       summary: The whole account as a ZIP archive.
-      description: It has account.json, and for each collection a directory with collection.json and calendar.ics or contacts.vcf.
+      description: It has account.json, and for each collection a directory with collection.json and calendar.ics, tasks.ics or contacts.vcf. Shares are not in it.
       parameters:
         - {$ref: "#/components/parameters/tenant"}
         - {$ref: "#/components/parameters/subject"}
@@ -277,7 +312,8 @@ components:
     tenant: {name: tenant, in: path, required: true, schema: {type: string}}
     subject: {name: subject, in: path, required: true, description: The stable identifier., schema: {type: string}}
     collection: {name: id, in: path, required: true, description: The ID of the collection., schema: {type: string}}
-    principal: {name: principal, in: path, required: true, description: "`person:` and the subject of an account, or `group:` and the name of a group at the login server.", schema: {type: string}}
+    address: {name: address, in: path, required: true, description: "The mail address by which events name it.", schema: {type: string}}
+    principal: {name: principal, in: path, required: true, description: "`person:` and the subject of an account, `group:` and the name of a group at the login server, or `everybody` for all users of the tenant.", schema: {type: string}}
     replace: {name: replace, in: query, description: "Replace events and contacts that are there already, instead of leaving them as they are.", schema: {type: boolean, default: false}}
   responses:
     Error:
@@ -351,6 +387,31 @@ components:
             items: {type: integer}
             bytes: {type: integer}
             collections: {type: integer}
+    RoomList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/Room"}}
+    Room:
+      type: object
+      required: [address, subject, kind, name]
+      properties:
+        address: {type: string}
+        subject: {type: string, description: The subject of its account.}
+        kind: {type: string, enum: [room, equipment]}
+        name: {type: string}
+        description: {type: string}
+        time_zone: {type: string}
+    NewRoom:
+      type: object
+      additionalProperties: false
+      description: What is not said stays as it is.
+      properties:
+        subject: {type: string, description: "Only to restore a room from a backup, `room_` and letters or digits."}
+        kind: {type: string, enum: [room, equipment], description: A new one is a room if this is missing. It cannot change.}
+        name: {type: string, description: Needed for a new one.}
+        description: {type: string}
+        time_zone: {type: string, description: Empty takes it away.}
     AccountList:
       type: object
       required: [items]
@@ -359,21 +420,27 @@ components:
         next: {type: string, description: "There if more accounts follow, and then the value of after for them."}
     Account:
       type: object
-      required: [subject, attribute, name, created, seen]
+      required: [subject, attribute, name, kind, created, seen]
       properties:
         subject: {type: string}
         attribute: {type: string, description: The attribute at the login server that the subject comes from.}
-        name: {type: string, description: The account name of the last login.}
+        name: {type: string, description: "The account name of the last login, or the address of a room."}
+        kind: {type: string, enum: [person, room, equipment, directory]}
+        display_name: {type: string}
+        description: {type: string}
         time_zone: {type: string}
         created: {type: string, format: date-time}
         seen: {type: string, format: date-time}
     AccountDetails:
       type: object
-      required: [subject, attribute, name, created, seen, usage, collections]
+      required: [subject, attribute, name, kind, created, seen, usage, collections]
       properties:
         subject: {type: string}
         attribute: {type: string}
         name: {type: string}
+        kind: {type: string, enum: [person, room, equipment, directory]}
+        display_name: {type: string}
+        description: {type: string}
         time_zone: {type: string}
         created: {type: string, format: date-time}
         seen: {type: string, format: date-time}

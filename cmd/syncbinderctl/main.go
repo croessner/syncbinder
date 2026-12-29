@@ -65,7 +65,7 @@ func program() *cobra.Command {
 	f.StringVar(&c.keyFile, "key-file", env("SYNCBINDER_KEY_FILE", ""), "its key (SYNCBINDER_KEY_FILE)")
 	f.BoolVar(&c.json, "json", false, "write the answer of the server as JSON")
 
-	root.AddCommand(c.status(), c.tenants(), c.zones(), c.accounts(), c.collections(), c.shares(), c.delegates(), c.backup(), c.restore())
+	root.AddCommand(c.status(), c.tenants(), c.zones(), c.accounts(), c.rooms(), c.collections(), c.shares(), c.delegates(), c.backup(), c.restore())
 
 	return root
 }
@@ -201,8 +201,13 @@ func (c *ctl) showAccount(w io.Writer, raw []byte) error {
 		return err
 	}
 
+	from := a.Attribute
+	if from == "" {
+		from = a.Kind
+	}
+
 	rows := [][]string{
-		{"Subject", a.Subject + " (" + a.Attribute + ")"}, {"Name", a.Name}, {"Time zone", a.TimeZone},
+		{"Subject", a.Subject + " (" + from + ")"}, {"Name", strings.TrimSpace(a.Name + "  " + a.DisplayName)}, {"Time zone", a.TimeZone},
 		{"Last seen", a.Seen.Format("2006-01-02 15:04:05 MST")},
 		{"Holds", fmt.Sprintf("%d events and contacts (%d bytes), %d files (%d bytes)", a.Usage.Items, a.Usage.ItemBytes, a.Usage.Files, a.Usage.FileBytes)},
 	}
@@ -224,10 +229,10 @@ func (c *ctl) showAccount(w io.Writer, raw []byte) error {
 func (c *ctl) accounts() *cobra.Command {
 	list := command("list TENANT", "List the accounts of a tenant", func(cmd *cobra.Command, args []string) error {
 		all := admin.List[admin.Account]{Items: []admin.Account{}}
-		rows := [][]string{{"SUBJECT", "NAME", "LAST SEEN"}}
+		rows := [][]string{{"SUBJECT", "NAME", "KIND", "LAST SEEN"}}
 
 		if err := c.eachAccount(cmd.Context(), args[0], func(a admin.Account) error {
-			all.Items, rows = append(all.Items, a), append(rows, []string{a.Subject, a.Name, a.Seen.Format("2006-01-02 15:04")})
+			all.Items, rows = append(all.Items, a), append(rows, []string{a.Subject, a.Name, a.Kind, a.Seen.Format("2006-01-02 15:04")})
 
 			return nil
 		}); err != nil {
@@ -287,6 +292,65 @@ func (c *ctl) accounts() *cobra.Command {
 	drop.Flags().Bool("yes", false, "really delete it; this cannot be undone")
 
 	return group("accounts", "Accounts of a tenant", list, show, create, set, drop, c.export(true), c.load(true))
+}
+
+// rooms are the rooms and the equipment.
+func (c *ctl) rooms() *cobra.Command {
+	list := command("list TENANT", "List the rooms and the equipment of a tenant", func(cmd *cobra.Command, args []string) error {
+		var l admin.List[admin.Room]
+
+		raw, err := c.get(cmd.Context(), path("tenants", args[0], "rooms"), &l)
+		if err != nil {
+			return err
+		}
+
+		rows := [][]string{{"ADDRESS", "KIND", "NAME", "SUBJECT", "DESCRIPTION"}}
+		for _, r := range l.Items {
+			rows = append(rows, []string{r.Address, r.Kind, r.Name, r.Subject, r.Description})
+		}
+
+		return c.table(cmd.OutOrStdout(), raw, rows...)
+	})
+	set := command("set TENANT ADDRESS", "Create or change a room or a piece of equipment", func(cmd *cobra.Command, args []string) error {
+		n := map[string]any{}
+
+		for _, name := range []string{"name", "kind", "description", "time-zone"} {
+			if f := cmd.Flags().Lookup(name); f.Changed {
+				n[strings.ReplaceAll(name, "-", "_")] = f.Value.String()
+			}
+		}
+
+		raw, err := c.call(cmd.Context(), http.MethodPut, path("tenants", args[0], "rooms", args[1]), n)
+		if err != nil {
+			return err
+		}
+
+		_, err = cmd.OutOrStdout().Write(raw)
+
+		return err
+	})
+	set.Long = set.Short + `.
+
+Events of the tenant book it by inviting its address. Whoever may see when it is
+free can book it, and at first that is everybody. To change this, use
+"syncbinderctl shares" with the subject of the room.`
+	set.Flags().String("name", "", "name that people see")
+	set.Flags().String("kind", "room", "room or equipment; this cannot change later")
+	set.Flags().String("description", "", "such as the number of seats")
+	set.Flags().String("time-zone", "", "time zone of the place")
+
+	drop := command("delete TENANT ADDRESS", "Delete a room with its calendar", func(cmd *cobra.Command, args []string) error {
+		if err := sure(cmd); err != nil {
+			return err
+		}
+
+		_, err := c.call(cmd.Context(), http.MethodDelete, path("tenants", args[0], "rooms", args[1]), nil)
+
+		return err
+	})
+	drop.Flags().Bool("yes", false, "really delete it; this cannot be undone")
+
+	return group("rooms", "Rooms and equipment that events can book", list, set, drop)
 }
 
 // body leaves out what is not set, so that the server does not see it.
@@ -521,7 +585,7 @@ func (c *ctl) shares() *cobra.Command {
 
 		return c.table(cmd.OutOrStdout(), raw, rows...)
 	})
-	set := command("set TENANT SUBJECT ID PRINCIPAL RIGHTS", "Share a collection with person:SUBJECT or group:NAME", func(cmd *cobra.Command, args []string) error {
+	set := command("set TENANT SUBJECT ID PRINCIPAL RIGHTS", "Share a collection with person:SUBJECT, group:NAME or everybody", func(cmd *cobra.Command, args []string) error {
 		_, err := c.call(cmd.Context(), http.MethodPut, account(args[0], args[1], "collections", args[2], "shares", args[3]), map[string]any{"rights": strings.Split(args[4], ",")})
 
 		return err
@@ -640,15 +704,20 @@ func (c *ctl) restoreOne(cmd *cobra.Command, tenant, file, query string) error {
 		return err
 	}
 
-	n := admin.NewAccount{Attribute: was.Attribute, Name: was.Name}
-	if was.TimeZone != "" {
-		n.TimeZone = &was.TimeZone
+	at, n := account(tenant, was.Subject), map[string]any{"name": was.Name, "time_zone": was.TimeZone}
+
+	switch was.Kind {
+	case "", "person":
+		n["attribute"] = was.Attribute
+	default:
+		at = path("tenants", tenant, "rooms", was.Name)
+		n = map[string]any{"subject": was.Subject, "kind": was.Kind, "name": was.DisplayName, "description": was.Description, "time_zone": was.TimeZone}
 	}
 
 	var f *failure
 
 	if _, err := c.call(cmd.Context(), http.MethodGet, account(tenant, was.Subject), nil); errors.As(err, &f) && f.Code == "not_found" {
-		if _, err := c.call(cmd.Context(), http.MethodPut, account(tenant, was.Subject), body(n)); err != nil {
+		if _, err := c.call(cmd.Context(), http.MethodPut, at, n); err != nil {
 			return err
 		}
 	} else if err != nil {

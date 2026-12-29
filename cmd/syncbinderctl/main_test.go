@@ -247,6 +247,45 @@ func TestShares(t *testing.T) {
 	}
 }
 
+func TestRooms(t *testing.T) {
+	f := newFixture(t)
+
+	f.run("!name", "rooms", "set", "one", "berlin@example.com")
+	f.run("!kind", "rooms", "set", "one", "berlin@example.com", "--name", "Berlin", "--kind", "person")
+	f.run("!time_zone", "rooms", "set", "one", "berlin@example.com", "--name", "Berlin", "--time-zone", "Mars/Base")
+
+	if got := f.run("ADDRESS", "rooms", "list", "one"); strings.Contains(got, "berlin") {
+		t.Error("a refused room is there")
+	}
+
+	subject := regexp.MustCompile(`"subject": "(room_[^"]+)"`).FindStringSubmatch(f.run(`"kind": "room"`, "rooms", "set", "one", "berlin@example.com", "--name", "Berlin", "--description", "12 seats"))[1]
+	f.run(`"description": "12 seats"`, "rooms", "set", "one", "Berlin@example.com", "--name", "Room Berlin")
+	f.run("", "rooms", "set", "one", "beamer@example.com", "--name", "Beamer", "--kind", "equipment")
+	f.run("!exists", "rooms", "set", "one", "beamer@example.com", "--kind", "room")
+	f.run("!no person", "accounts", "set", "one", subject, "--time-zone", "Asia/Tokyo")
+
+	if got := f.run("Room Berlin", "rooms", "list", "one"); !strings.Contains(got, "equipment") {
+		t.Error(got)
+	}
+
+	f.run("everybody", "shares", "list", "one", subject)
+
+	id := regexp.MustCompile(`(?m)^(\S+)\s+calendar`).FindStringSubmatch(f.run("Room Berlin", "accounts", "show", "one", subject))[1]
+	f.run("", "shares", "set", "one", subject, id, "group:staff", "mayReadFreeBusy")
+	f.run("", "shares", "delete", "one", subject, id, "everybody")
+	f.run("", "collections", "import", "one", subject, id, func() string { f.file("events.ics", events); return f.at("events.ics") }())
+	f.run("!only the administration", "delegates", "add", "one", subject, "everybody")
+
+	f.run("2 accounts written", "backup", "one", f.at("backup"))
+	f.run("2 accounts read", "restore", "two", f.at("backup"))
+	f.run(subject, "rooms", "list", "two")
+	f.run("Holds      2 events", "accounts", "show", "two", subject)
+
+	f.run("!--yes", "rooms", "delete", "one", "berlin@example.com")
+	f.run("", "rooms", "delete", "one", "berlin@example.com", "--yes")
+	f.run("!no such room", "rooms", "delete", "one", "berlin@example.com", "--yes")
+}
+
 func TestZones(t *testing.T) {
 	f := newFixture(t)
 

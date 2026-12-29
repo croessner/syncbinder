@@ -305,7 +305,7 @@ func (q *request) timesOf(address string, p period) (status string, times []*gro
 
 		var r *groupware.Refusal
 
-		switch at := slices.IndexFunc(found, func(p store.Principal) bool { return strings.HasPrefix(p.ID, store.PersonPrefix) }); {
+		switch at := slices.IndexFunc(found, func(p store.Principal) bool { return !strings.HasPrefix(p.ID, store.GroupPrefix) }); {
 		case errors.As(err, &r):
 			return "5.1;Service unavailable", nil, nil // too many wrong names
 		case err != nil:
@@ -356,7 +356,7 @@ func (q *request) hostOf(id string) (*groupware.User, error) {
 	}
 
 	for _, h := range q.hosts {
-		if store.PersonPrefix+h.Subject == id && h.FreeBusy {
+		if h.PrincipalID() == id && h.FreeBusy {
 			return q.person.In(h.Account), nil
 		}
 	}
