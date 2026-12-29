@@ -65,7 +65,7 @@ type format interface {
 func NewCalDAV(s *groupware.Service, prodID string, log *slog.Logger) *Server {
 	return &Server{service: s, log: log, prodID: prodID, tree: tree{
 		root: "caldav", homes: "calendars", space: davxml.CalDAV, collection: store.Calendar, contentType: calendarType,
-		features: "1, 3, access-control, extended-mkcol, calendar-access", format: calendars{prodID},
+		features: "1, 3, access-control, extended-mkcol, calendar-access, calendarserver-sharing", format: calendars{prodID},
 	}}
 }
 
@@ -195,12 +195,17 @@ func condition(status int, cond *node, text string) *failure { return &failure{s
 type request struct {
 	*Server
 
-	ctx  context.Context //nolint:containedctx // it lives as long as the request
-	w    http.ResponseWriter
-	r    *http.Request
-	user *groupware.User
-	at   address
-	body *node
+	ctx context.Context //nolint:containedctx // it lives as long as the request
+	w   http.ResponseWriter
+	r   *http.Request
+	// person is who asks, user the same in the account that the address means.
+	person, user *groupware.User
+	hosts        []*groupware.Host
+	shared       map[*groupware.Reader]map[string]map[string]groupware.Rights
+	// access is that of the account that the request changes.
+	access string
+	at     address
+	body   *node
 	// quota is what the account holds, once somebody asked.
 	quota *store.Usage
 	// size counts the contents of objects in the answer.
@@ -208,7 +213,8 @@ type request struct {
 }
 
 var methods = map[string]func(*request) error{
-	"PROPFIND": (*request).propfind, "PROPPATCH": (*request).proppatch, "REPORT": (*request).report,
+	http.MethodPost: (*request).post,
+	"PROPFIND":      (*request).propfind, "PROPPATCH": (*request).proppatch, "REPORT": (*request).report,
 	"MKCOL": (*request).makeCollection, "MKCALENDAR": (*request).makeCollection,
 	http.MethodGet: (*request).get, http.MethodHead: (*request).get, http.MethodPut: (*request).put, http.MethodDelete: (*request).remove,
 	"COPY": (*request).transfer, "MOVE": (*request).transfer,
@@ -222,7 +228,7 @@ func (t *tree) allow(l level) string {
 		return "OPTIONS"
 	case atCollection:
 		if all += ", DELETE, MKCOL"; t.collection == store.Calendar {
-			all += ", MKCALENDAR"
+			all += ", MKCALENDAR, POST"
 		}
 	case atObject:
 		all += ", GET, HEAD, PUT, DELETE, COPY, MOVE"
@@ -243,7 +249,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, u *groupware.User
 	ctx, cancel := context.WithTimeout(r.Context(), groupware.RequestTime)
 	defer cancel()
 
-	q := &request{Server: s, ctx: ctx, w: w, r: r, user: u, at: s.place(r.URL.EscapedPath())}
+	q := &request{Server: s, ctx: ctx, w: w, r: r, person: u, user: u, at: s.place(r.URL.EscapedPath())}
 
 	w.Header().Set("DAV", s.features)
 
@@ -256,7 +262,7 @@ func (q *request) answer() error {
 	run := methods[q.r.Method]
 
 	switch {
-	case q.at.level == nowhere || q.at.level > atPrincipals && q.at.level != atHomes && q.at.account != q.user.Account:
+	case q.at.level == nowhere || q.at.level >= atHome && q.at.account != q.person.Account:
 		return refuse(http.StatusNotFound, "there is nothing at this address")
 	case run == nil || !strings.Contains(", "+q.allow(q.at.level)+",", ", "+q.r.Method+","):
 		q.w.Header().Set("Allow", q.allow(q.at.level))
@@ -279,6 +285,10 @@ func (q *request) answer() error {
 		q.body = body
 	}
 
+	if err := q.meet(q.destination()); err != nil {
+		return err
+	}
+
 	return run(q)
 }
 
@@ -286,9 +296,9 @@ func (q *request) fail(err error) {
 	f := q.explain(err)
 
 	if f.status >= http.StatusInternalServerError && f.status != http.StatusInsufficientStorage {
-		q.log.Error("request failed", "protocol", q.root, "method", q.r.Method, "account", q.user.Name, "error", err)
+		q.log.Error("request failed", "protocol", q.root, "method", q.r.Method, "account", q.person.Name, "error", err)
 	} else {
-		q.log.Debug("request refused", "protocol", q.root, "method", q.r.Method, "account", q.user.Name, "status", f.status, "reason", f.text)
+		q.log.Debug("request refused", "protocol", q.root, "method", q.r.Method, "account", q.person.Name, "status", f.status, "reason", f.text)
 	}
 
 	if f.status == http.StatusServiceUnavailable {
@@ -327,6 +337,8 @@ func (q *request) write(f func(*groupware.Writer) error) error {
 		if err := q.condition(&w.Reader); err != nil {
 			return err
 		}
+
+		q.access = w.Access()
 
 		return f(w)
 	})

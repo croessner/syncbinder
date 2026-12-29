@@ -147,7 +147,7 @@ func (q *request) candidates(r *groupware.Reader) (*resource, []*resource, error
 // if it does not lie where the request goes.
 func (q *request) named(ref *node) string {
 	a := q.place(ref.Value())
-	if a.level != atObject || a.account != q.user.Account || a.collection != q.at.collection || q.at.level == atObject && a != q.at {
+	if a.level != atObject || a.account != q.person.Account || a.collection != q.at.collection || q.at.level == atObject && a != q.at {
 		return ""
 	}
 
@@ -335,25 +335,36 @@ func (q *request) follow(r *groupware.Reader, at address, want *node) (*node, er
 	return response(q.href(at), found, missing), nil
 }
 
-// principal answers with the principal of the user, if wanted says so. There
-// are no others that the user may see.
-func (q *request) principal(wanted func(*resource) (bool, error)) error {
+// principal answers with the principals for which wanted says so: that of the
+// user, and more.
+func (q *request) principal(wanted func(*resource) (bool, error), more ...int64) error {
 	out := dav("multistatus")
 
 	if err := q.read(func(r *groupware.Reader) error {
-		s, err := q.open(r, address{level: atPrincipal, account: q.user.Account})
-		if err != nil {
-			return err
+		for _, account := range slices.Compact(append([]int64{q.person.Account}, more...)) {
+			s, err := q.open(r, address{level: atPrincipal, account: account})
+			if err != nil {
+				return err
+			}
+
+			ok, err := wanted(s)
+			if err != nil {
+				return err
+			}
+
+			if !ok {
+				continue
+			}
+
+			n, err := q.describe(s, dav("propfind", orEmpty(q.body.Get(davxml.DAV, "prop"))))
+			if err != nil {
+				return err
+			}
+
+			out.Add(n)
 		}
 
-		if ok, err := wanted(s); !ok || err != nil {
-			return err
-		}
-
-		n, err := q.describe(s, dav("propfind", orEmpty(q.body.Get(davxml.DAV, "prop"))))
-		out.Add(n)
-
-		return err
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -427,8 +438,14 @@ func (q *request) match() error {
 }
 
 // search answers principal-property-search (RFC 3744, section 9.4).
+// It finds the user and those who share something with them.
 func (q *request) search() error {
 	test, _ := q.body.Attr("test")
+
+	var hosts []int64
+	for _, h := range q.hosts {
+		hosts = append(hosts, h.ID)
+	}
 
 	return q.principal(func(s *resource) (bool, error) {
 		if q.at.level > atPrincipals && q.body.Get(davxml.DAV, "apply-to-principal-collection-set") == nil {
@@ -449,7 +466,7 @@ func (q *request) search() error {
 		}
 
 		return test != "anyof" && len(all) > 0, nil
-	})
+	}, hosts...)
 }
 
 // holds reports whether all properties of a part of a search contain the text.
@@ -485,11 +502,12 @@ func (q *request) searchable() error {
 	return nil
 }
 
-// aclPrincipals answers acl-principal-prop-set: all rights belong to the owner.
+// aclPrincipals answers acl-principal-prop-set. The rights of others are not
+// told as an ACL, so there is only the owner.
 func (q *request) aclPrincipals() error {
 	return q.principal(func(s *resource) (bool, error) {
 		_, err := q.open(s.r, q.at)
 
-		return err == nil, err
-	})
+		return err == nil && s.at.account == s.r.ID, err
+	}, q.user.Account)
 }

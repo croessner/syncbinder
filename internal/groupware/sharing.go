@@ -43,6 +43,11 @@ func (r *Reader) ShareWith(ctx context.Context) (map[string]map[string]Rights, e
 	return shares, nil
 }
 
+// Known returns the principals with these IDs that anybody has heard of.
+func (r *Reader) Known(ctx context.Context, ids []string) ([]store.Principal, error) {
+	return r.whole.Principals(ctx, ids)
+}
+
 // Share sets the rights of principals in a collection. Nobody can give a right
 // that they do not have themselves. Those without any lose the share.
 func (w *Writer) Share(ctx context.Context, c *store.Collection, want map[string]Rights) error {

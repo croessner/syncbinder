@@ -52,6 +52,10 @@ func (t *tree) setters() map[davxml.Name]setter {
 	all := map[davxml.Name]setter{
 		name(davxml.DAV, "displayname"): func(q *request, r *groupware.Reader, data groupware.Object, n *node) error {
 			if n == nil || n.Value() == "" {
+				if !r.IsOwner() {
+					return nil // it stays as it is
+				}
+
 				n = davxml.Text(davxml.DAV, "displayname", q.at.collection)
 			}
 
@@ -274,7 +278,7 @@ func (q *request) makeCollection() error {
 	}
 
 	err := q.write(func(w *groupware.Writer) error {
-		if _, err := w.CollectionNamed(q.ctx, q.collection, q.at.collection); err == nil {
+		if _, err := q.collectionNamed(&w.Reader, q.at.collection); err == nil {
 			return condition(http.StatusMethodNotAllowed, dav("resource-must-be-null"), "exists already")
 		}
 

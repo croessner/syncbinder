@@ -25,6 +25,7 @@ var conditions = []struct {
 	{groupware.ErrOtherContents, http.StatusForbidden, davxml.SyncBinder, "same-uid-elsewhere"},
 	{groupware.ErrTooLarge, http.StatusForbidden, "", "max-resource-size"},
 	{groupware.ErrOverQuota, http.StatusInsufficientStorage, davxml.DAV, "quota-not-exceeded"},
+	{groupware.ErrTooMany, http.StatusForbidden, davxml.SyncBinder, "too-many"},
 	{groupware.ErrForbidden, http.StatusForbidden, davxml.DAV, "need-privileges"},
 	{groupware.ErrCalculate, http.StatusForbidden, davxml.DAV, "number-of-matches-within-limits"},
 	{icalconv.ErrResource, http.StatusForbidden, "", "valid-calendar-object-resource"},
@@ -54,7 +55,7 @@ func (q *request) explain(err error) *failure {
 
 	if errors.As(err, &r) && errors.Is(r.Kind, groupware.ErrExists) && r.Entry != nil {
 		c, _ := q.collectionName(r.Entry.Collection)
-		at := davxml.Href(q.href(address{atObject, q.user.Account, c, r.Entry.Name}))
+		at := davxml.Href(q.href(address{atObject, q.person.Account, c, r.Entry.Name}))
 
 		return condition(http.StatusForbidden, davxml.New(q.space, "no-uid-conflict", at), "the collection has an object with this UID already")
 	}
@@ -93,7 +94,7 @@ func (q *request) collectionName(id string) (name string, err error) {
 
 		for _, c := range all {
 			if c.ID == id {
-				name = c.Name
+				name = homeName(r, c)
 			}
 		}
 

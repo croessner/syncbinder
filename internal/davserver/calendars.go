@@ -366,16 +366,20 @@ func limitOverrides(z *caltime.Zones, s *jscal.Series, e groupware.Object, loc *
 func (f calendars) properties() map[davxml.Name]property { return calendarProperties }
 
 var calendarProperties = map[davxml.Name]property{
-	name(davxml.CalDAV, "calendar-home-set"): only(at(atPrincipal), fixed(func(q *request, _ *resource) *node {
-		return davxml.New(davxml.CalDAV, "calendar-home-set", davxml.Href(own(q, atHome)))
-	})),
-	name(davxml.CalDAV, "calendar-user-address-set"): only(at(atPrincipal), fixed(func(q *request, _ *resource) *node {
+	name(davxml.CalDAV, "calendar-home-set"): homeSet(davxml.CalDAV, "calendar-home-set"),
+	name(davxml.CalDAV, "calendar-user-address-set"): only(at(atPrincipal), fixed(func(q *request, s *resource) *node {
 		n := davxml.New(davxml.CalDAV, "calendar-user-address-set")
-		for _, a := range q.user.Addresses() {
+
+		addresses := q.person.Addresses()
+		if h := q.host(s.at.account); h != nil {
+			addresses = groupware.AddressesOf(h.Name)
+		}
+
+		for _, a := range addresses {
 			n.Add(davxml.Href(a))
 		}
 
-		return n.Add(davxml.Href(own(q, atPrincipal)))
+		return n.Add(davxml.Href(q.href(s.at)))
 	})),
 	name(davxml.CalDAV, "calendar-user-type"): only(at(atPrincipal), text(davxml.CalDAV, "calendar-user-type", func(*request, *resource) string { return "INDIVIDUAL" })),
 	name(davxml.CalDAV, "calendar-description"): only(at(atCollection), text(davxml.CalDAV, "calendar-description", func(_ *request, s *resource) string {

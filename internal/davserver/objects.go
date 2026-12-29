@@ -14,14 +14,19 @@ import (
 
 	"github.com/croessner/syncbinder/internal/davxml"
 	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
 )
 
 // etags are those of all forms of an object: a contact has one for each version
 // of vCard, because the texts differ. The first is that of what a program gets
-// that asks for nothing special.
-func etags(k store.Kind, e *store.Entry) []string {
+// that asks for nothing special. access is that of the user in the account.
+func etags(k store.Kind, access string, e *store.Entry) []string {
 	n := strconv.FormatInt(e.Changed, 36)
+	if access != "" { // what others see also depends on their rights
+		n += "." + access
+	}
+
 	if k == store.AddressBook {
 		return []string{`"` + n + `"`, `"` + n + `-4"`}
 	}
@@ -36,7 +41,7 @@ func (q *request) matches(e *store.Entry) error {
 		return q.fits(false)
 	}
 
-	return q.fits(true, etags(q.collection, e)...)
+	return q.fits(true, etags(q.collection, q.access, e)...)
 }
 
 // fits checks both headers against the ETags of a resource. If-None-Match
@@ -72,7 +77,7 @@ func (q *request) get() error {
 			return err
 		}
 
-		want, tags := accepted(q.r), etags(q.collection, s.entry)
+		want, tags := accepted(q.r), etags(q.collection, r.Access(), s.entry)
 
 		tag := tags[0]
 		if want != nil {
@@ -152,19 +157,7 @@ func (q *request) put() error {
 	created := false
 
 	if err := q.write(func(w *groupware.Writer) error {
-		c, err := w.CollectionNamed(q.ctx, q.collection, q.at.collection)
-		if errors.Is(err, store.ErrNotFound) {
-			return refuse(http.StatusConflict, "the collection does not exist")
-		} else if err != nil {
-			return err
-		}
-
-		uid, convert, err := q.tree.read(q.ctx, w, c, text)
-		if err != nil {
-			return err
-		}
-
-		created, err = w.PutResource(q.ctx, c, q.at.name, uid, q.matches, convert)
+		created, err = q.store(w, q.at, text, q.matches)
 
 		return err
 	}); err != nil {
@@ -176,6 +169,23 @@ func (q *request) put() error {
 	q.w.WriteHeader(map[bool]int{true: http.StatusCreated, false: http.StatusNoContent}[created])
 
 	return nil
+}
+
+// store writes the text of an object to an address.
+func (q *request) store(w *groupware.Writer, to address, text string, match func(*store.Entry) error) (created bool, err error) {
+	c, err := q.collectionNamed(&w.Reader, to.collection)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, refuse(http.StatusConflict, "the collection does not exist")
+	} else if err != nil {
+		return false, err
+	}
+
+	uid, convert, err := q.tree.read(q.ctx, w, c, text)
+	if err != nil {
+		return false, err
+	}
+
+	return w.PutResource(q.ctx, c, to.name, uid, match, convert)
 }
 
 func (q *request) remove() error {
@@ -197,6 +207,14 @@ func (q *request) remove() error {
 			return err
 		}
 
+		if !w.IsOwner() { // the user does not want to see it any more
+			data := jsobj.Clone(s.c.Data)
+			data["isSubscribed"] = false
+			_, err := w.UpdateCollection(q.ctx, s.c, data)
+
+			return err
+		}
+
 		return w.DeleteCollection(q.ctx, s.c, true)
 	}); err != nil {
 		return err
@@ -210,22 +228,32 @@ func (q *request) remove() error {
 // transfer answers COPY and MOVE. The path of the destination counts; its host
 // may be a name that only a proxy before this server knows.
 func (q *request) transfer() error {
-	to := q.place(q.r.Header.Get("Destination"))
+	to := q.destination()
 
 	switch {
 	case to.level == nowhere:
 		return refuse(http.StatusBadGateway, "the destination is not on this server")
 	case to.level != atObject:
 		return refuse(http.StatusForbidden, "the destination has to be an object in a collection")
-	case to.account != q.user.Account:
+	case to.account != q.person.Account:
 		return condition(http.StatusForbidden, dav("need-privileges"), "the destination belongs to somebody else")
 	case to == q.at:
 		return refuse(http.StatusForbidden, "source and destination are the same")
 	}
 
+	there := q.visitor(to)
+	if there == nil {
+		return refuse(http.StatusConflict, "the collection of the destination does not exist")
+	}
+
 	created := false
 
-	if err := q.write(func(w *groupware.Writer) error {
+	if there.Account != q.user.Account {
+		var err error
+		if created, err = q.across(there, to); err != nil {
+			return err
+		}
+	} else if err := q.write(func(w *groupware.Writer) error {
 		s, err := q.open(&w.Reader, q.at)
 		if err != nil {
 			return err
@@ -235,20 +263,14 @@ func (q *request) transfer() error {
 			return err
 		}
 
-		c, err := w.CollectionNamed(q.ctx, q.collection, to.collection)
+		c, err := q.collectionNamed(&w.Reader, to.collection)
 		if errors.Is(err, store.ErrNotFound) {
 			return refuse(http.StatusConflict, "the collection of the destination does not exist")
 		} else if err != nil {
 			return err
 		}
 
-		created, err = w.Transfer(q.ctx, s.c, s.entry, c, to.name, q.r.Method == "MOVE", func(there *store.Entry) error {
-			if there != nil && q.r.Header.Get("Overwrite") == "F" {
-				return groupware.ErrPrecondition
-			}
-
-			return nil
-		})
+		created, err = w.Transfer(q.ctx, s.c, s.entry, c, to.name, q.r.Method == "MOVE", q.overwrite)
 
 		return err
 	}); err != nil {
@@ -256,6 +278,25 @@ func (q *request) transfer() error {
 	}
 
 	q.w.WriteHeader(map[bool]int{true: http.StatusCreated, false: http.StatusNoContent}[created])
+
+	return nil
+}
+
+// destination is where COPY and MOVE go to.
+func (q *request) destination() address {
+	ref := q.r.Header.Get("Destination")
+	if ref == "" {
+		return address{}
+	}
+
+	return q.place(ref)
+}
+
+// overwrite refuses to replace an object if the client does not want that.
+func (q *request) overwrite(there *store.Entry) error {
+	if there != nil && q.r.Header.Get("Overwrite") == "F" {
+		return groupware.ErrPrecondition
+	}
 
 	return nil
 }
@@ -350,7 +391,7 @@ func (q *request) states(r *groupware.Reader, at address) ([]string, error) {
 	case err != nil:
 		return nil, err
 	case s.entry != nil:
-		return etags(q.collection, s.entry), nil
+		return etags(q.collection, r.Access(), s.entry), nil
 	}
 
 	return []string{tokenOf(s).String()}, nil

@@ -23,27 +23,39 @@ import (
 type token struct {
 	collection string
 	at, since  int64
+	// access is what somebody else than the owner may see.
+	access string
 }
 
 func (t token) String() string {
-	return fmt.Sprintf("data:,%s/%d/%d", t.collection, t.at, t.since)
+	s := fmt.Sprintf("data:,%s/%d/%d", t.collection, t.at, t.since)
+	if t.access != "" {
+		s += "/" + t.access
+	}
+
+	return s
 }
 
 func tokenOf(s *resource) token {
 	n := s.r.SyncState(s.c)
 
-	return token{s.c.ID, n, n}
+	return token{s.c.ID, n, n, s.r.Access()}
 }
 
 func parseToken(text string) (t token, ok bool) {
 	parts := strings.Split(strings.TrimPrefix(text, "data:,"), "/")
-	if len(parts) != 3 {
+
+	switch len(parts) {
+	case 3:
+	case 4:
+		t.access = parts[3]
+	default:
 		return t, false
 	}
 
 	at, err1 := strconv.ParseInt(parts[1], 10, 64)
 	since, err2 := strconv.ParseInt(parts[2], 10, 64)
-	t = token{parts[0], at, since}
+	t.collection, t.at, t.since = parts[0], at, since
 
 	return t, err1 == nil && err2 == nil && at > 0 && since > 0 && t.String() == text
 }
@@ -58,6 +70,18 @@ func limit(n *node, most int) int {
 	}
 
 	return most
+}
+
+// known reads the token of the client.
+func (q *request) known(s *resource) (token, bool) {
+	text := q.body.Get(davxml.DAV, "sync-token").Value()
+	if text == "" {
+		return token{}, true
+	}
+
+	t, ok := parseToken(text)
+
+	return t, ok && t.collection == s.c.ID && t.access == s.r.Access()
 }
 
 func (q *request) sync() error {
@@ -76,13 +100,9 @@ func (q *request) sync() error {
 			return err
 		}
 
-		from := token{collection: s.c.ID}
-
-		if text := q.body.Get(davxml.DAV, "sync-token").Value(); text != "" {
-			var ok bool
-			if from, ok = parseToken(text); !ok || from.collection != s.c.ID {
-				return invalid
-			}
+		from, ok := q.known(s)
+		if !ok {
+			return invalid
 		}
 
 		entries, to, more, err := r.EntriesSince(q.ctx, s.c, from.at, from.since, most)
@@ -109,7 +129,7 @@ func (q *request) sync() error {
 			out.Add(q.cut())
 		}
 
-		out.Add(davxml.Text(davxml.DAV, "sync-token", token{s.c.ID, to, max(from.since, to)}.String()))
+		out.Add(davxml.Text(davxml.DAV, "sync-token", token{s.c.ID, to, max(from.since, to), r.Access()}.String()))
 
 		return nil
 	}); err != nil {

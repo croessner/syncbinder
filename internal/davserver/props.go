@@ -5,6 +5,7 @@
 package davserver
 
 import (
+	"cmp"
 	"errors"
 	"maps"
 	"net/http"
@@ -65,65 +66,51 @@ func fixed(make func(q *request, s *resource) *node) property {
 	return func(q *request, s *resource) (*node, error) { return make(q, s), nil }
 }
 
-func own(q *request, l level) string { return q.href(address{level: l, account: q.user.Account}) }
+func own(q *request, l level) string { return q.href(address{level: l, account: q.person.Account}) }
 
 // common are the live properties of both protocols.
 var common = map[davxml.Name]property{
-	name(davxml.DAV, "resourcetype"): fixed(func(q *request, s *resource) *node {
-		n := dav("resourcetype")
-
-		switch s.at.level {
-		case atObject:
-			return n
-		case atPrincipal:
-			return n.Add(dav("collection"), dav("principal"))
-		case atCollection:
-			return n.Add(dav("collection"), davxml.New(q.space, map[store.Kind]string{store.Calendar: "calendar", store.AddressBook: "addressbook"}[q.collection]))
-		}
-
-		return n.Add(dav("collection"))
-	}),
+	name(davxml.DAV, "resourcetype"): resourceType,
 	name(davxml.DAV, "displayname"): text(davxml.DAV, "displayname", func(q *request, s *resource) string {
 		switch s.at.level {
 		case atPrincipal, atHome:
-			if q.user.DisplayName != "" {
-				return q.user.DisplayName
+			if h := q.host(s.at.account); h != nil {
+				return h.Shown()
 			}
 
-			return q.user.Name
+			return cmp.Or(q.person.DisplayName, q.person.Name)
 		case atCollection:
 			return jsobj.Text(s.c.Data, "name")
 		}
 
 		return ""
 	}),
-	name(davxml.DAV, "getetag"): only(at(atObject), text(davxml.DAV, "getetag", func(q *request, s *resource) string { return etags(q.collection, s.entry)[0] })),
+	name(davxml.DAV, "getetag"): only(at(atObject), text(davxml.DAV, "getetag", func(q *request, s *resource) string { return etags(q.collection, s.r.Access(), s.entry)[0] })),
 	name(davxml.DAV, "getcontenttype"): only(at(atObject), text(davxml.DAV, "getcontenttype", func(q *request, _ *resource) string {
 		return q.contentType
 	})),
 	name(davxml.DAV, "current-user-principal"): fixed(func(q *request, _ *resource) *node {
 		return dav("current-user-principal", davxml.Href(own(q, atPrincipal)))
 	}),
-	name(davxml.DAV, "principal-URL"): only(at(atPrincipal), fixed(func(q *request, _ *resource) *node {
-		return dav("principal-URL", davxml.Href(own(q, atPrincipal)))
+	name(davxml.DAV, "principal-URL"): only(at(atPrincipal), fixed(func(q *request, s *resource) *node {
+		return dav("principal-URL", davxml.Href(q.href(s.at)))
 	})),
 	name(davxml.DAV, "principal-collection-set"): fixed(func(q *request, _ *resource) *node {
 		return dav("principal-collection-set", davxml.Href(q.href(address{level: atPrincipals})))
 	}),
 	name(davxml.DAV, "alternate-URI-set"): only(at(atPrincipal), fixed(func(*request, *resource) *node { return dav("alternate-URI-set") })),
 	name(davxml.DAV, "group-membership"):  only(at(atPrincipal), fixed(func(*request, *resource) *node { return dav("group-membership") })),
-	name(davxml.DAV, "owner"): only(owned, fixed(func(q *request, _ *resource) *node {
-		return dav("owner", davxml.Href(own(q, atPrincipal)))
+	name(davxml.DAV, "owner"): only(owned, fixed(func(q *request, s *resource) *node {
+		if s.at.level == atPrincipal {
+			return dav("owner", davxml.Href(q.href(s.at)))
+		}
+
+		return dav("owner", davxml.Href(q.href(address{level: atPrincipal, account: s.r.ID})))
 	})),
 	name(davxml.DAV, "current-user-privilege-set"): fixed(func(q *request, s *resource) *node {
 		n := dav("current-user-privilege-set")
 
-		names := []string{"read", "read-current-user-privilege-set"}
-		if owned(s) {
-			names = append(names, "all", "write", "write-properties", "write-content", "bind", "unbind", "read-acl")
-		}
-
-		for _, p := range names {
+		for _, p := range q.privileges(s) {
 			n.Add(dav("privilege", dav(p)))
 		}
 
@@ -134,7 +121,7 @@ var common = map[davxml.Name]property{
 		return n
 	}),
 	name(davxml.DAV, "supported-privilege-set"): only(owned, fixed(func(q *request, _ *resource) *node { return supportedPrivileges(q) })),
-	name(davxml.DAV, "acl"): only(owned, fixed(func(*request, *resource) *node {
+	name(davxml.DAV, "acl"): only(atHomeOf, fixed(func(*request, *resource) *node {
 		return dav("acl", dav("ace", dav("principal", dav("property", dav("owner"))), dav("grant", dav("privilege", dav("all"))), dav("protected")))
 	})),
 	name(davxml.DAV, "acl-restrictions"): only(owned, fixed(func(*request, *resource) *node {
@@ -154,11 +141,30 @@ var common = map[davxml.Name]property{
 	name(davxml.Server, "getctag"): only(at(atCollection), text(davxml.Server, "getctag", func(_ *request, s *resource) string {
 		return tokenOf(s).String()
 	})),
-	name(davxml.DAV, "quota-used-bytes"):      only(at(atHome, atCollection), quota("quota-used-bytes", false)),
-	name(davxml.DAV, "quota-available-bytes"): only(at(atHome, atCollection), quota("quota-available-bytes", true)),
+	name(davxml.DAV, "quota-used-bytes"):      only(collectionOf, quota("quota-used-bytes", false)),
+	name(davxml.DAV, "quota-available-bytes"): only(collectionOf, quota("quota-available-bytes", true)),
 }
 
 func owned(s *resource) bool { return s.at.level >= atHome || s.at.level == atPrincipal }
+
+// homeSet is where the collections of the user lie. Those of others are in the
+// same place, so the principals of others have none.
+func homeSet(space, local string) property {
+	return func(q *request, s *resource) (*node, error) {
+		if s.at.level != atPrincipal || s.at.account != q.person.Account {
+			return nil, nil //nolint:nilnil // the resource has no such property
+		}
+
+		return davxml.New(space, local, davxml.Href(own(q, atHome))), nil
+	}
+}
+
+// atHomeOf limits a property to what belongs to the user.
+func atHomeOf(s *resource) bool { return owned(s) && s.r.IsOwner() }
+
+func collectionOf(s *resource) bool {
+	return s.r.IsOwner() && (s.at.level == atHome || s.at.level == atCollection)
+}
 
 func quota(local string, left bool) property {
 	return func(q *request, s *resource) (*node, error) {
@@ -201,7 +207,20 @@ func (s *Server) live(n davxml.Name) property {
 		return p
 	}
 
+	if p := s.sharing()[n]; p != nil {
+		return p
+	}
+
 	return s.properties()[n]
+}
+
+// sharing are the properties for the sharing of calendars.
+func (t *tree) sharing() map[davxml.Name]property {
+	if t.collection == store.Calendar {
+		return sharingProperties
+	}
+
+	return nil
 }
 
 // quiet are the properties that allprop leaves out because it may (RFC 3744,
@@ -238,7 +257,7 @@ func nameOf(dead string) davxml.Name {
 }
 
 func (q *request) names(s *resource, all bool) (names []davxml.Name) {
-	for _, m := range []map[davxml.Name]property{common, q.properties()} {
+	for _, m := range []map[davxml.Name]property{common, q.properties(), q.sharing()} {
 		for n := range maps.Keys(m) {
 			if all || n.Space == davxml.DAV && !slices.Contains(quiet, n.Local) {
 				names = append(names, n)
@@ -286,7 +305,7 @@ func (q *request) describe(s *resource, want *node) (*node, error) {
 		p, err := q.part(s, n)
 		if errors.Is(err, groupware.ErrCalculate) {
 			// One object must not hide the others.
-			q.log.Warn("object cannot be written", "protocol", q.root, "account", q.user.Name, "name", s.at.name, "error", err)
+			q.log.Warn("object cannot be written", "protocol", q.root, "account", q.person.Name, "name", s.at.name, "error", err)
 
 			return dav("response", davxml.Href(q.href(s.at)), statusLine(http.StatusInternalServerError)), nil
 		}
@@ -392,14 +411,14 @@ func (q *request) load(s *resource) (err error) {
 func (q *request) open(r *groupware.Reader, a address) (*resource, error) {
 	s := &resource{at: a, r: r}
 
-	if a.level == nowhere || (a.level == atPrincipal || a.level >= atHome) && a.account != q.user.Account {
+	if a.level == nowhere || (a.level == atPrincipal && q.host(a.account) == nil || a.level >= atHome) && a.account != q.person.Account {
 		return nil, store.ErrNotFound
 	}
 
 	var err error
 
 	if a.level >= atCollection {
-		if s.c, err = r.CollectionNamed(q.ctx, q.collection, a.collection); err != nil {
+		if s.c, err = q.collectionNamed(r, a.collection); err != nil {
 			return nil, err
 		}
 	}
@@ -420,9 +439,9 @@ func (q *request) members(s *resource) (all []*resource, err error) {
 		add(address{level: atPrincipals})
 		add(address{level: atHomes})
 	case atPrincipals:
-		add(address{level: atPrincipal, account: q.user.Account})
+		add(address{level: atPrincipal, account: q.person.Account})
 	case atHomes:
-		add(address{level: atHome, account: q.user.Account})
+		add(address{level: atHome, account: q.person.Account})
 	case atHome:
 		found, err := s.r.Collections(q.ctx, q.collection)
 		if err != nil {
@@ -430,7 +449,7 @@ func (q *request) members(s *resource) (all []*resource, err error) {
 		}
 
 		for _, c := range found {
-			all = append(all, &resource{at: address{atCollection, q.user.Account, c.Name, ""}, r: s.r, c: c})
+			all = append(all, &resource{at: address{atCollection, q.person.Account, c.Name, ""}, r: s.r, c: c})
 		}
 	case atCollection:
 		found, err := s.r.Entries(q.ctx, s.c.ID, nil)
@@ -447,7 +466,7 @@ func (q *request) members(s *resource) (all []*resource, err error) {
 }
 
 func (q *request) object(in *resource, e *store.Entry) *resource {
-	return &resource{at: address{atObject, q.user.Account, in.c.Name, e.Name}, r: in.r, c: in.c, entry: e}
+	return &resource{at: address{atObject, q.person.Account, in.at.collection, e.Name}, r: in.r, c: in.c, entry: e}
 }
 
 func (q *request) propfind() error {
@@ -494,6 +513,17 @@ func (q *request) propfind() error {
 		return nil
 	}); err != nil {
 		return err
+	}
+
+	if q.at.level == atHome && depth == "1" {
+		if err := q.guests(func(s *resource) error {
+			n, err := q.describe(s, want)
+			out.Add(n)
+
+			return err
+		}); err != nil {
+			return err
+		}
 	}
 
 	q.xml(http.StatusMultiStatus, out)

@@ -141,9 +141,7 @@ func (f contacts) write(ctx context.Context, r *groupware.Reader, _ *store.Colle
 func (f contacts) properties() map[davxml.Name]property { return contactProperties }
 
 var contactProperties = map[davxml.Name]property{
-	name(davxml.CardDAV, "addressbook-home-set"): only(at(atPrincipal), fixed(func(q *request, _ *resource) *node {
-		return davxml.New(davxml.CardDAV, "addressbook-home-set", davxml.Href(own(q, atHome)))
-	})),
+	name(davxml.CardDAV, "addressbook-home-set"): homeSet(davxml.CardDAV, "addressbook-home-set"),
 	name(davxml.CardDAV, "addressbook-description"): only(at(atCollection), text(davxml.CardDAV, "addressbook-description", func(_ *request, s *resource) string {
 		return jsobj.Text(s.c.Data, "description")
 	})),

@@ -12,6 +12,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -149,6 +150,9 @@ func (a *Account) State(k Kind) int64 { return max(a.States[k-1], a.Floor) }
 func (a *Account) Empty() bool { return a.Seq == a.ID<<32 }
 
 const accountColumns = `tenant, id, subject, name, display, groups, attribute, seq, floor, states, zones, time_zone, created, seen`
+
+// Shown is the name of the person for people.
+func (a *Account) Shown() string { return cmp.Or(a.Display, a.Name) }
 
 func scanAccount(row pgx.CollectableRow) (*Account, error) {
 	a := &Account{}
