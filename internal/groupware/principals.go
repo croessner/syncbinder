@@ -132,11 +132,14 @@ func (s *Service) Named(ctx context.Context, u *User, name string) ([]store.Prin
 	}
 
 	found, err := s.Store.PrincipalsNamed(ctx, u.Tenant.Name, name)
-	if err != nil || slices.ContainsFunc(found, func(p store.Principal) bool { return strings.HasPrefix(p.ID, store.PersonPrefix) }) {
-		return found, err
+	if err != nil {
+		return nil, err
 	}
 
+	// A name can pass to somebody else, and only the directory hears of it.
 	if u.Tenant.Directory != nil {
+		found = slices.DeleteFunc(found, func(p store.Principal) bool { return strings.HasPrefix(p.ID, store.PersonPrefix) })
+
 		person, err := u.Tenant.Directory(ctx, u, name)
 		if err != nil {
 			return nil, err

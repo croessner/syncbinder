@@ -116,7 +116,9 @@ type Tenant struct {
 	Login           Login     `yaml:"login"`
 	MailStore       MailStore `yaml:"mail_store"`
 	Push            Push      `yaml:"push"`
-	Limits          Limits    `yaml:"limits"`
+	// PrincipalIDs is what identifies persons to JMAP clients: subject or name.
+	PrincipalIDs string `yaml:"principal_ids"`
+	Limits       Limits `yaml:"limits"`
 }
 
 // Listen is an address that serves a tenant.

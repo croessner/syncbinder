@@ -164,6 +164,8 @@ func TestPrincipals(t *testing.T) {
 	f.u.Tenant.Directory = func(_ context.Context, _ *groupware.User, name string) (*store.Person, error) {
 		if asked++; name == "new@example.org" {
 			return &store.Person{Subject: "new", Name: name, Display: "New"}, nil
+		} else if strings.EqualFold(name, "tom@example.org") {
+			return &store.Person{Subject: "tom", Name: "tom@example.org", Display: "TOM"}, nil
 		}
 
 		return nil, nil
@@ -204,6 +206,46 @@ func TestPrincipals(t *testing.T) {
 	}
 
 	f.call("Principal/query", `{"filter":{"name":"tom@example.org"}}`).want(`type = "rateLimit"`)
+}
+
+func TestPrincipalsByName(t *testing.T) {
+	f := newFixture(t)
+	f.u.Tenant.ByName = true
+	eva := f.as("eva", "Sales")
+
+	names := map[string]string{"new@example.org": "new", "tom@example.org": "tom2", "eva@example.org": "eva"}
+	f.u.Tenant.Directory = func(_ context.Context, _ *groupware.User, name string) (*store.Person, error) {
+		if names[name] == "" {
+			return nil, nil
+		}
+
+		return &store.Person{Subject: names[name], Name: name}, nil
+	}
+
+	f.as("tom") // whose name belongs to somebody else by now
+
+	f.call("Principal/query", `{"filter":{"email":"tom@example.org"}}`).want(`ids = ["tom@example.org"]`)
+	f.call("Principal/get", `{"ids":["max@example.org","new@example.org","max-1","NEW@example.org","nobody@example.org"],"properties":["email"]}`).
+		want(`list/0/id = "max@example.org"`, `list/1/id = "new@example.org"`, "list/2 = -", `notFound = ["max-1","NEW@example.org","nobody@example.org"]`)
+
+	f.call("Calendar/set", `{"create":{"c":{"name":"Team","shareWith":{"new@example.org":{`+reading+`},"tom@example.org":{`+reading+`},"g_U2FsZXM":{`+reading+`}}},
+		"x":{"name":"X","shareWith":{"nobody@example.org":{`+reading+`}}}}}`).
+		want(`notCreated/x/properties = ["shareWith/nobody@example.org"]`, "notCreated/c = -").keep("c = created/c/id")
+	f.call("Calendar/get", `{"ids":["$c"]}`).
+		want("list/0/shareWith/new@example.org/mayReadItems = true", "list/0/shareWith/tom@example.org/mayReadItems = true", "list/0/shareWith/g_U2FsZXM/mayReadItems = true")
+	f.call("Calendar/set", `{"update":{"$c":{"shareWith/new@example.org":null,"shareWith/eva@example.org":{`+writing+`}}}}`).want("notUpdated = {}")
+	f.call("Calendar/get", `{"ids":["$c"]}`).want("list/0/shareWith/new@example.org = -", "list/0/shareWith/eva@example.org/mayWriteAll = true")
+
+	f.as("tom2").call("Calendar/get", `{"accountId":"max-1","ids":null}`).want(`list/0/id = "$c"`)
+	eva.call("Calendar/get", `{"accountId":"max-1","ids":null}`).want("list/0/shareWith = null")
+	f.as("tom").call("Calendar/get", `{"accountId":"max-1","ids":null}`).want(`type = "accountNotFound"`)
+
+	f.deliver()
+	eva.call("ShareNotification/get", `{"accountId":"eva","ids":null}`).want(`list/0/changedBy/principalId = "max@example.org"`)
+	eva.call("Principal/getAvailability", `{"accountId":"eva","id":"max@example.org","utcStart":"2026-02-01T00:00:00Z","utcEnd":"2026-02-02T00:00:00Z"}`).want("list = []")
+
+	f.call("Calendar/set", `{"update":{"$c":{"shareWith":null}}}`).want("notUpdated = {}")
+	eva.call("Calendar/get", `{"accountId":"max-1","ids":null}`).want(`type = "accountNotFound"`)
 }
 
 func TestCopy(t *testing.T) {

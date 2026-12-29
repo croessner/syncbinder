@@ -92,7 +92,7 @@ func Tenant(c *config.Tenant) *groupware.Tenant {
 	l.ItemBytes, l.FileBytes, l.Items, l.Bytes = int(c.Limits.ItemSize), int(c.Limits.FileSize), int64(c.Limits.Items), int64(c.Limits.Storage)
 	l.Collections, l.Participants, l.Occurrences, l.SearchedDuration = c.Limits.Collections, c.Limits.Participants, c.Limits.Occurrences, c.Limits.SearchPeriod.Std()
 
-	return &groupware.Tenant{Name: c.Name, TimeZone: c.TimeZone, CalendarName: c.CalendarName, AddressBookName: c.AddressBookName, Limits: l}
+	return &groupware.Tenant{Name: c.Name, TimeZone: c.TimeZone, CalendarName: c.CalendarName, AddressBookName: c.AddressBookName, Limits: l, ByName: c.PrincipalIDs == config.PrincipalName}
 }
 
 // ProdID names the program in the files that it writes.

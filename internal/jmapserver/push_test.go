@@ -149,6 +149,17 @@ func TestPush(t *testing.T) {
 		want(`notCreated/bad/properties = ["url"]`, `notCreated/old/properties = ["expires"]`, `notCreated/code/properties = ["verificationCode"]`,
 			`notCreated/key/properties = ["keys"]`, `notCreated/more/properties = ["colour"]`)
 
+	// One that another server has given an ID.
+	f.call("PushSubscription/set", `{"create":{"j":{"id":"joined-1","deviceClientId":"d1","url":"`+p.URL+`/0"},"k":{"id":"a b","deviceClientId":"d1","url":"`+p.URL+`/0"}}}`).
+		want(`created/j/id = "joined-1"`, `notCreated/k/properties = ["id"]`)
+
+	if hello := p.next(t); hello["pushSubscriptionId"] != "joined-1" {
+		t.Fatal(hello)
+	}
+
+	f.call("PushSubscription/set", `{"create":{"j":{"id":"joined-1","deviceClientId":"d1","url":"`+p.URL+`/0"}},"destroy":["joined-1"]}`).
+		want(`notCreated/j/type = "overQuota"`, `destroyed = ["joined-1"]`)
+
 	f.call("PushSubscription/set", `{"create":{"s":{"deviceClientId":"d1","url":"`+p.URL+`/1","types":["Calendar","CalendarEvent"],"expires":"2099-01-01T00:00:00Z"}}}`).
 		want("notCreated = {}").keep("s = created/s/id", "until = created/s/expires")
 

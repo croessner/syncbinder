@@ -30,7 +30,14 @@ func scanPrincipal(row pgx.CollectableRow) (p Principal, err error) {
 // PutPrincipals notes persons and groups.
 func (s *Store) PutPrincipals(ctx context.Context, tenant string, all ...Principal) error {
 	b := &pgx.Batch{}
+
 	for _, p := range all {
+		// A name belongs to one person. Whoever had it before is known by their subject until they come again.
+		if strings.HasPrefix(p.ID, PersonPrefix) {
+			b.Queue(`UPDATE principals SET name = substr(id, 3) WHERE tenant = $1 AND lower(name) = lower($2) AND id <> $3 AND starts_with(id, $4)`,
+				tenant, p.Name, p.ID, PersonPrefix)
+		}
+
 		b.Queue(`INSERT INTO principals (tenant, id, name, display) VALUES ($1, $2, $3, $4)
 			ON CONFLICT (tenant, id) DO UPDATE SET name = excluded.name, display = excluded.display, seen = now()`, tenant, p.ID, p.Name, p.Display)
 	}

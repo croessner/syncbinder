@@ -171,6 +171,11 @@ tenants:
       # tls:
       #   ca_file: /etc/syncbinder/tls/ca.pem
 
+    # The ID of a person in the JMAP objects about sharing: subject, or name
+    # for the account name. It has to be the one that the mail store uses if
+    # the Director joins both. ShardPost uses the name.
+    # principal_ids: subject
+
     # limits:
     #   item_size: 1MiB # one event or contact, at most 64MiB
     #   file_size: 25MiB # one attachment or picture, at most 512MiB

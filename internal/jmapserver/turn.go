@@ -33,6 +33,8 @@ type turn struct {
 	r           *http.Request
 	using       []string
 	created     map[string]string
+	met         []store.Principal // whose names are known
+	ids         map[string]string // principals by their ID in JMAP
 	done        []invocation
 	// resolved and answered are the octets of references and responses so far.
 	resolved, answered int

@@ -44,7 +44,7 @@ func (t *turn) host(ctx context.Context, p *store.Principal) (*groupware.Host, e
 }
 
 func (t *turn) viewPrincipal(ctx context.Context, p *store.Principal) (groupware.Object, error) {
-	id, group := groupware.PublicID(p.ID), strings.HasPrefix(p.ID, store.GroupPrefix)
+	id, group := t.login.Tenant.PublicID(*p), strings.HasPrefix(p.ID, store.GroupPrefix)
 	if id == "" {
 		return nil, nil //nolint:nilnil // it cannot be named
 	}
@@ -126,6 +126,24 @@ func (t *turn) limited(err error) *methodError {
 	return t.explain(err)
 }
 
+// principals returns those with these IDs.
+func (t *turn) principals(ctx context.Context, ids []string) ([]store.Principal, error) {
+	found, err := t.srv.service.Identify(ctx, t.login, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	var names []string
+
+	for _, id := range ids {
+		if p, ok := found[id]; ok {
+			names = append(names, p.ID)
+		}
+	}
+
+	return t.srv.service.Principals(ctx, t.login, names)
+}
+
 func principalGet(ctx context.Context, t *turn, args object) (any, *methodError) {
 	q, merr := t.readGet(args, principalProperties, nil)
 	if merr != nil {
@@ -140,12 +158,7 @@ func principalGet(ctx context.Context, t *turn, args object) (any, *methodError)
 	if q.ids == nil {
 		found, err = t.srv.service.Around(ctx, t.login)
 	} else {
-		names := make([]string, len(q.ids))
-		for i, id := range q.ids {
-			names[i] = groupware.PrincipalOf(id)
-		}
-
-		found, err = t.srv.service.Principals(ctx, t.login, names)
+		found, err = t.principals(ctx, q.ids)
 	}
 
 	if err != nil {
@@ -419,7 +432,16 @@ func orAll(properties *[]string) []string {
 
 // busyAccount finds the account whose owner is a principal.
 func (t *turn) busyAccount(ctx context.Context, id string) (*groupware.User, *methodError) {
-	name := groupware.PrincipalOf(id)
+	who, err := t.srv.service.Identify(ctx, t.login, []string{id})
+	if err != nil {
+		return nil, t.limited(err)
+	}
+
+	name := who[id].ID
+	if name == "" {
+		return nil, &methodError{Type: errNotFound}
+	}
+
 	if name == store.PersonPrefix+t.login.Subject {
 		return t.login, nil
 	}

@@ -46,7 +46,7 @@ func (s *Store) Subscriptions(ctx context.Context, tenant string, account int64,
 }
 
 // AddSubscription stores a new one, whose verification is due at once. It
-// reports false if the account has as many as it may.
+// reports false if the account has as many as it may, or one with this ID.
 func (s *Store) AddSubscription(ctx context.Context, tenant string, n *Subscription, most int) (added bool, err error) {
 	if n.States == nil {
 		n.States = map[string]map[string]string{}
@@ -59,7 +59,7 @@ func (s *Store) AddSubscription(ctx context.Context, tenant string, n *Subscript
 
 		t, err := tx.Exec(ctx, `INSERT INTO subscriptions (tenant, account, id, login, calendars, contacts, device, url, public, auth, vapid, types, code, expires, states, due)
 			SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now()
-			WHERE (SELECT count(*) FROM subscriptions WHERE tenant = $1 AND account = $2 AND expires > now()) < $16`,
+			WHERE (SELECT count(*) FROM subscriptions WHERE tenant = $1 AND account = $2 AND expires > now()) < $16 ON CONFLICT DO NOTHING`,
 			tenant, n.Account, n.ID, n.Login, n.Calendars, n.Contacts, n.Device, n.URL, bytesOf(n.Public), bytesOf(n.Auth), n.VAPID, n.Types, n.Code, n.Expires, n.States, most)
 		added = t.RowsAffected() > 0
 

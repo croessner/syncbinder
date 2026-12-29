@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/jsobj"
@@ -16,7 +17,7 @@ import (
 
 // viewCollection is a calendar or an address book as the client sees it. shares
 // are the rights of others, nil if the user may not know them.
-func viewCollection(r *groupware.Reader, c *store.Collection, shares map[string]groupware.Rights) groupware.Object {
+func (t *turn) viewCollection(r *groupware.Reader, c *store.Collection, shares map[string]groupware.Rights) groupware.Object {
 	rights := r.Rights(c)
 	o := groupware.Object{"id": c.ID, "isDefault": groupware.IsDefault(c), "shareWith": nil, "myRights": rights.Object(c.Kind)}
 
@@ -24,7 +25,7 @@ func viewCollection(r *groupware.Reader, c *store.Collection, shares map[string]
 		with := groupware.Object{}
 
 		for who, rights := range shares {
-			if id := groupware.PublicID(who); id != "" {
+			if id := t.login.Tenant.PublicID(t.principal(who)); id != "" {
 				with[id] = rights.Object(c.Kind)
 			}
 		}
@@ -41,6 +42,61 @@ func viewCollection(r *groupware.Reader, c *store.Collection, shares map[string]
 	}
 
 	return o
+}
+
+// principal is one that learn or identify met.
+func (t *turn) principal(who string) store.Principal {
+	for _, p := range t.met {
+		if p.ID == who {
+			return p
+		}
+	}
+
+	return store.Principal{ID: who}
+}
+
+// learn reads the names of those with whom the account shares, if IDs need them.
+func (t *turn) learn(ctx context.Context, r *groupware.Reader) error {
+	if !t.login.Tenant.ByName {
+		return nil
+	}
+
+	all, err := r.Sharees(ctx)
+	t.met = all
+
+	return err
+}
+
+// identify finds those whom a /set names. That can take a while, so it happens
+// before the change begins.
+func (t *turn) identify(ctx context.Context, q *setRequest) error {
+	if !t.login.Tenant.ByName {
+		return nil
+	}
+
+	var ids []string
+
+	for _, all := range []map[string]groupware.Object{q.create, q.update} {
+		for _, o := range all {
+			ids = append(ids, jsobj.Keys(o["shareWith"])...)
+
+			for path := range o {
+				if key, ok := strings.CutPrefix(path, "shareWith/"); ok {
+					key, _, _ = strings.Cut(key, "/")
+					ids = append(ids, strings.NewReplacer("~1", "/", "~0", "~").Replace(key))
+				}
+			}
+		}
+	}
+
+	slices.Sort(ids)
+
+	found, err := t.srv.service.Identify(ctx, t.login, slices.Compact(ids))
+	for id, p := range found {
+		t.ids[id] = p.ID
+	}
+
+	return err
 }
 
 // serverSet are the properties of a collection that a client cannot set.
@@ -78,7 +134,7 @@ func stored(k store.Kind, o, before, old groupware.Object) (groupware.Object, er
 
 // sharesOf reads the property shareWith. The result has the principals whose
 // rights change.
-func sharesOf(k store.Kind, o, before groupware.Object) (map[string]groupware.Rights, error) {
+func (t *turn) sharesOf(k store.Kind, o, before groupware.Object) (map[string]groupware.Rights, error) {
 	want := map[string]groupware.Rights{}
 
 	if jsobj.Equal(o["shareWith"], before["shareWith"]) {
@@ -92,7 +148,7 @@ func sharesOf(k store.Kind, o, before groupware.Object) (map[string]groupware.Ri
 
 	for _, id := range jsobj.Keys(before["shareWith"]) {
 		if with[id] == nil {
-			want[groupware.PrincipalOf(id)] = 0
+			want[t.whose(id)] = 0
 		}
 	}
 
@@ -106,10 +162,34 @@ func sharesOf(k store.Kind, o, before groupware.Object) (map[string]groupware.Ri
 			return nil, wrongProperty("shareWith", err.Error())
 		}
 
-		want[groupware.PrincipalOf(id)] = rights
+		who := t.whose(id)
+		if who == "" {
+			return nil, wrongProperty("shareWith/"+jsobj.Pointer(id), "does not exist")
+		}
+
+		want[who] = rights
 	}
 
 	return want, nil
+}
+
+// whose is the principal with an ID, empty if there is none.
+func (t *turn) whose(id string) string {
+	if !t.login.Tenant.ByName {
+		return groupware.PrincipalOf(id)
+	}
+
+	if who := t.ids[id]; who != "" {
+		return who
+	}
+
+	for _, p := range t.met {
+		if t.login.Tenant.PublicID(p) == id {
+			return p.ID
+		}
+	}
+
+	return ""
 }
 
 func collectionProperties(k store.Kind) []string {
@@ -134,14 +214,14 @@ func collectionGet(d *dataType) method {
 			}
 
 			shares, err := r.ShareWith(ctx)
-			if err != nil {
+			if err := errors.Join(err, t.learn(ctx, r)); err != nil {
 				return err
 			}
 
 			known := map[string]groupware.Object{}
 
 			for _, c := range all {
-				known[c.ID] = viewCollection(r, c, shares[c.ID])
+				known[c.ID] = t.viewCollection(r, c, shares[c.ID])
 				if q.ids == nil {
 					out.List = append(out.List, q.pick(known[c.ID]))
 				}
@@ -175,6 +255,10 @@ func collectionSet(d *dataType) method {
 		})
 		if merr != nil {
 			return nil, merr
+		}
+
+		if err := t.identify(ctx, q); err != nil {
+			return nil, t.limited(err)
 		}
 
 		s := &collectionRun{turn: t, dataType: d, setRequest: q, contents: contents, out: t.newSet()}
@@ -226,6 +310,10 @@ func (s *collectionRun) run(ctx context.Context, w *groupware.Writer, standard *
 		return err
 	}
 
+	if err := s.learn(ctx, &w.Reader); err != nil {
+		return err
+	}
+
 	known := map[string]*store.Collection{}
 	for _, c := range all {
 		known[c.ID] = c
@@ -274,7 +362,7 @@ func (s *collectionRun) make(ctx context.Context, w *groupware.Writer, name stri
 		return err
 	}
 
-	want, err := sharesOf(s.kind, s.create[name], nil)
+	want, err := s.sharesOf(s.kind, s.create[name], nil)
 	if err != nil {
 		return err
 	}
@@ -289,7 +377,7 @@ func (s *collectionRun) make(ctx context.Context, w *groupware.Writer, name stri
 	}
 
 	s.created[name] = c.ID
-	s.out.Created[name] = news(s.create[name], viewCollection(&w.Reader, c, s.shares[c.ID]))
+	s.out.Created[name] = news(s.create[name], s.viewCollection(&w.Reader, c, s.shares[c.ID]))
 
 	return nil
 }
@@ -302,6 +390,7 @@ func (s *collectionRun) share(ctx context.Context, w *groupware.Writer, c *store
 	err := w.Share(ctx, c, want)
 	if err == nil {
 		s.shares, err = w.ShareWith(ctx)
+		err = errors.Join(err, s.learn(ctx, &w.Reader))
 	}
 
 	return err
@@ -312,7 +401,7 @@ func (s *collectionRun) change(ctx context.Context, w *groupware.Writer, c *stor
 		return groupware.ErrNotFound
 	}
 
-	before := viewCollection(&w.Reader, c, s.shares[c.ID])
+	before := s.viewCollection(&w.Reader, c, s.shares[c.ID])
 
 	n, err := jsobj.Apply(before, patch)
 	if err != nil {
@@ -337,7 +426,7 @@ func (s *collectionRun) change(ctx context.Context, w *groupware.Writer, c *stor
 		return err
 	}
 
-	want, err := sharesOf(s.kind, n, before)
+	want, err := s.sharesOf(s.kind, n, before)
 	if err != nil {
 		return err
 	}
@@ -357,7 +446,7 @@ func (s *collectionRun) change(ctx context.Context, w *groupware.Writer, c *stor
 		return err
 	}
 
-	s.out.Updated[c.ID] = orNil(news(n, viewCollection(&w.Reader, c, s.shares[c.ID])))
+	s.out.Updated[c.ID] = orNil(news(n, s.viewCollection(&w.Reader, c, s.shares[c.ID])))
 
 	return nil
 }

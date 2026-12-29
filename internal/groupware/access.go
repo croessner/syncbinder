@@ -182,6 +182,80 @@ func PrincipalOf(id string) string {
 	return store.PersonPrefix + strings.TrimPrefix(id, personID)
 }
 
+// PublicID is the ID of a principal in the JMAP of a tenant, empty if it cannot
+// have one.
+func (t *Tenant) PublicID(p store.Principal) string {
+	if !t.ByName || !strings.HasPrefix(p.ID, store.PersonPrefix) {
+		return PublicID(p.ID)
+	}
+
+	id := strings.ToLower(p.Name)
+	if strings.HasPrefix(id, groupID) || strings.HasPrefix(id, personID) {
+		id = personID + id
+	}
+
+	if len(id) > longID {
+		return ""
+	}
+
+	return id
+}
+
+// Identify returns the principals with these IDs of JMAP. An ID that means
+// nobody is missing.
+func (s *Service) Identify(ctx context.Context, u *User, ids []string) (map[string]store.Principal, error) {
+	found := map[string]store.Principal{}
+
+	var rest []string
+
+	for _, id := range ids {
+		if u.Tenant.ByName && !strings.HasPrefix(id, groupID) {
+			rest = append(rest, id)
+		} else if p := PrincipalOf(id); p != "" {
+			found[id] = store.Principal{ID: p}
+		}
+	}
+
+	if len(rest) == 0 {
+		return found, nil
+	}
+
+	around, err := s.Around(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+
+	asked := 0
+
+	for _, id := range rest {
+		is := func(p store.Principal) bool { return u.Tenant.PublicID(p) == id }
+
+		if at := slices.IndexFunc(around, is); at >= 0 {
+			found[id] = around[at]
+
+			continue
+		}
+
+		if asked++; asked > maxAsked {
+			return nil, &Refusal{Kind: ErrTooMany, Text: "too many principals that are not known yet in one request"}
+		}
+
+		named, err := s.Named(ctx, u, strings.TrimPrefix(id, personID))
+		if err != nil {
+			return nil, err
+		}
+
+		if at := slices.IndexFunc(named, is); at >= 0 {
+			found[id] = named[at]
+		}
+	}
+
+	return found, nil
+}
+
+// maxAsked bounds the names that Nauthilus is asked for at once.
+const maxAsked = 20
+
 // admit finds out what the user may do in the account of somebody else.
 func (r *Reader) admit(ctx context.Context) error {
 	if r.User.Host == nil {

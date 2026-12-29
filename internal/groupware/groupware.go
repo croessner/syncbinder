@@ -96,6 +96,9 @@ type Tenant struct {
 	Limits                        Limits
 	// Directory finds persons who were never here; it may be nil.
 	Directory Directory
+	// ByName makes the account name the ID of a person in JMAP, as a mail store
+	// may do that shares the entrance.
+	ByName bool
 }
 
 // Service is the entrance of the package.
@@ -221,7 +224,7 @@ func (s *Service) Open(ctx context.Context, u *User, renamed func(before string)
 
 // Know notes a person and their groups as principals.
 func (s *Service) Know(ctx context.Context, u *User) error {
-	all := []store.Principal{{ID: store.PersonPrefix + u.Subject, Name: u.Name, Display: u.DisplayName}}
+	all := []store.Principal{u.principal()}
 	for _, g := range u.Groups {
 		all = append(all, store.Principal{ID: store.GroupPrefix + g, Name: g})
 	}

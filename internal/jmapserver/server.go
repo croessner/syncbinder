@@ -251,13 +251,13 @@ func (s *Server) describe(u *groupware.User, hosts []*groupware.Host) session {
 // ownAccount describes the account of a user to them.
 func (s *Server) ownAccount(u *groupware.User) sessionAccount {
 	all := capabilitiesFor(u, true)
-	all[capPrincipals] = map[string]any{"currentUserPrincipalId": orNull(groupware.PublicID(store.PersonPrefix + u.Subject))}
+	all[capPrincipals] = map[string]any{"currentUserPrincipalId": orNull(u.Tenant.PublicID(store.Principal{ID: store.PersonPrefix + u.Subject, Name: u.Name}))}
 
 	if u.Calendars {
 		all[capAvailability] = map[string]any{"maxAvailabilityDuration": longest(u)}
 	}
 
-	owned(all, u, u.Subject)
+	owned(all, u, u.Subject, u.Name)
 
 	return sessionAccount{Name: u.Name, IsPersonal: true, Capabilities: all}
 }
@@ -267,13 +267,13 @@ func (s *Server) hostAccount(u *groupware.User, h *groupware.Host) sessionAccoun
 	there := *u
 	there.Calendars, there.Contacts = h.Calendars, h.Contacts
 	all := capabilitiesFor(&there, h.Delegate)
-	owned(all, u, h.Subject)
+	owned(all, u, h.Subject, h.Name)
 
 	return sessionAccount{Name: h.Name, Capabilities: all}
 }
 
-func owned(all map[string]any, u *groupware.User, subject string) {
-	if id := groupware.PublicID(store.PersonPrefix + subject); id != "" {
+func owned(all map[string]any, u *groupware.User, subject, name string) {
+	if id := u.Tenant.PublicID(store.Principal{ID: store.PersonPrefix + subject, Name: name}); id != "" {
 		all[capOwner] = map[string]any{"accountIdForPrincipal": u.Subject, "principalId": id}
 	}
 }
@@ -355,7 +355,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, u *groupware.User) 
 		return
 	}
 
-	t := &turn{login: u, user: u, srv: s, r: r, using: req.Using, created: map[string]string{}}
+	t := &turn{login: u, user: u, srv: s, r: r, using: req.Using, created: map[string]string{}, ids: map[string]string{}}
 	for k, v := range req.CreatedIDs {
 		t.created[k] = v
 	}

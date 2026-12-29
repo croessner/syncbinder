@@ -520,7 +520,7 @@ func (t *turn) makePush(ctx context.Context, o groupware.Object) (*store.Subscri
 	case err != nil:
 		return nil, err
 	case !added:
-		return nil, &setError{Type: "overQuota", Description: "too many subscriptions"}
+		return nil, &setError{Type: "overQuota", Description: "too many subscriptions, or one with this ID"}
 	}
 
 	p.look()
@@ -546,12 +546,16 @@ func (t *turn) readPush(o groupware.Object) (*store.Subscription, error) {
 	_, err2 := member(o, "url", &n.URL)
 	_, err3 := member(o, "keys", &keys)
 	_, err4 := member(o, "verificationCode", &code)
+	// Who joins several servers to one gives a subscription the same ID at all of them.
+	_, err5 := member(o, "id", &n.ID)
 
-	if err := errors.Join(err1, err2, err3, err4, pushTerms(o, n), rest(o)); err != nil {
+	if err := errors.Join(err1, err2, err3, err4, err5, pushTerms(o, n), rest(o)); err != nil {
 		return nil, err
 	}
 
 	switch {
+	case !validID.MatchString(n.ID):
+		return nil, wrongProperty("id", "is no ID")
 	case n.Device == "" || len(n.Device) > maxPushText:
 		return nil, wrongProperty("deviceClientId", "is needed, and not too long")
 	case webpush.CheckURL(n.URL) != nil:
