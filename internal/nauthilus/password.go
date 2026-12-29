@@ -244,7 +244,7 @@ func (p *Password) decide(r *authv1.AuthResponse) Verdict {
 
 		name, _ := single(r, r.GetDisplayNameField())
 
-		return Verdict{Result: OK, Account: account, UniqueID: unique, DisplayName: name, Groups: r.GetGroups(), Cause: CauseOK}
+		return Verdict{Result: OK, Account: account, UniqueID: unique, Attribute: r.GetUniqueUserIdField(), DisplayName: name, Groups: r.GetGroups(), Cause: CauseOK}
 	case authv1.AuthDecision_AUTH_DECISION_FAIL:
 		if r.GetOk() {
 			return unavailable(CauseContract)

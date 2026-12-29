@@ -33,12 +33,12 @@ func newFixture(t *testing.T) *fixture {
 	limits := groupware.DefaultLimits
 	limits.Collections, limits.FileBytes = 4, 100
 
-	u := &groupware.User{Subject: "s", Name: "max@example.org", Calendars: true, Contacts: true, Tenant: &groupware.Tenant{
+	u := &groupware.User{Subject: "s", Attribute: "uid", Name: "max@example.org", Calendars: true, Contacts: true, Tenant: &groupware.Tenant{
 		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", AddressBookName: "Contacts", Limits: limits,
 	}}
 
 	for range 2 {
-		if err := s.Open(t.Context(), u); err != nil {
+		if err := s.Open(t.Context(), u, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

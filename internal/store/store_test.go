@@ -20,7 +20,7 @@ import (
 func account(t *testing.T, s *store.Store, tenant, subject string) *store.Account {
 	t.Helper()
 
-	a, fresh, err := s.Login(t.Context(), tenant, subject, "name of "+subject)
+	a, fresh, err := s.Login(t.Context(), tenant, subject, "uid", "name of "+subject, nil)
 	if err != nil || !fresh {
 		t.Fatalf("%v, new %v", err, fresh)
 	}
@@ -73,7 +73,7 @@ func TestMigrate(t *testing.T) {
 		t.Error(err)
 	}
 
-	if _, _, err := s.Login(t.Context(), "a", "b", "c"); err == nil {
+	if _, _, err := s.Login(t.Context(), "a", "b", "uid", "c", nil); err == nil {
 		t.Error("an account without zone rules")
 	}
 }
@@ -86,7 +86,22 @@ func TestLogin(t *testing.T) {
 		t.Error("two tenants share an account")
 	}
 
-	b, fresh, err := s.Login(t.Context(), "one", "x", "new name")
+	if _, _, err := s.Login(t.Context(), "one", "x", "mail", "new name", nil); !errors.Is(err, store.ErrAttribute) {
+		t.Errorf("another attribute: %v", err)
+	}
+
+	no := errors.New("no")
+	if _, _, err := s.Login(t.Context(), "one", "x", "uid", "new name", func(before string) error {
+		if before != "name of x" {
+			t.Errorf("before: %s", before)
+		}
+
+		return no
+	}); !errors.Is(err, no) {
+		t.Errorf("a new name that is not in order: %v", err)
+	}
+
+	b, fresh, err := s.Login(t.Context(), "one", "x", "uid", "new name", func(string) error { return nil })
 	if err != nil || b.ID != a.ID || b.Name != "new name" || !fresh {
 		t.Errorf("%+v, %v, %v", b, fresh, err)
 	}

@@ -39,6 +39,7 @@ CREATE TABLE accounts (
 	id        bigint GENERATED ALWAYS AS IDENTITY,
 	subject   text NOT NULL,
 	name      text NOT NULL,
+	attribute text NOT NULL, -- that the subject comes from
 	seq       bigint NOT NULL DEFAULT 0,
 	floor     bigint NOT NULL DEFAULT 0,
 	states    bigint[] NOT NULL DEFAULT '{0,0,0,0}',

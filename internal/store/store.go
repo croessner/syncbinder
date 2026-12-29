@@ -33,6 +33,9 @@ var (
 	ErrDatabase = errors.New("database")
 	// ErrTooOld is a number of a change whose successors are not known any more.
 	ErrTooOld = errors.New("the changes since then are not known")
+	// ErrAttribute is a subject from another attribute than before, which
+	// cannot be compared.
+	ErrAttribute = errors.New("the stable identifier comes from another attribute than before")
 )
 
 // Kind is a kind of object that clients follow the changes of.
@@ -113,6 +116,7 @@ func wrap(err error) error {
 // them.
 type Account struct {
 	Tenant, Subject, Name string
+	Attribute             string // that the subject comes from at the login server
 	ID                    int64
 	Seq, Floor            int64
 	States                []int64
@@ -125,12 +129,12 @@ type Account struct {
 // up to there are gone.
 func (a *Account) State(k Kind) int64 { return max(a.States[k-1], a.Floor) }
 
-const accountColumns = `tenant, id, subject, name, seq, floor, states, zones, time_zone, created, seen`
+const accountColumns = `tenant, id, subject, name, attribute, seq, floor, states, zones, time_zone, created, seen`
 
 func scanAccount(row pgx.CollectableRow) (*Account, error) {
 	a := &Account{}
 
-	return a, row.Scan(&a.Tenant, &a.ID, &a.Subject, &a.Name, &a.Seq, &a.Floor, &a.States, &a.Zones, &a.TimeZone, &a.Created, &a.Seen)
+	return a, row.Scan(&a.Tenant, &a.ID, &a.Subject, &a.Name, &a.Attribute, &a.Seq, &a.Floor, &a.States, &a.Zones, &a.TimeZone, &a.Created, &a.Seen)
 }
 
 func one[T any](ctx context.Context, q querier, scan pgx.RowToFunc[T], sql string, args ...any) (T, error) {
@@ -158,21 +162,28 @@ func all[T any](ctx context.Context, q querier, scan pgx.RowToFunc[T], sql strin
 }
 
 // Login returns the account of a person, and creates it at the first login.
-// fresh reports the latter.
-func (s *Store) Login(ctx context.Context, tenant, subject, name string) (a *Account, fresh bool, err error) {
-	a, err = one(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM accounts WHERE tenant = $1 AND subject = $2`, tenant, subject)
+// fresh reports the latter. If the person had another name before, renamed is
+// asked whether that is in order.
+func (s *Store) Login(ctx context.Context, tenant, subject, attribute, name string, renamed func(before string) error) (a *Account, fresh bool, err error) {
+	a, err = s.Find(ctx, tenant, subject)
 
 	switch {
 	case errors.Is(err, ErrNotFound):
 	case err != nil:
 		return nil, false, err
-	case a.Name == name && time.Since(a.Seen) < 24*time.Hour:
+	case a.Attribute != attribute:
+		return nil, false, ErrAttribute
+	case a.Name != name:
+		if err := renamed(a.Name); err != nil {
+			return nil, false, err
+		}
+	case time.Since(a.Seen) < 24*time.Hour:
 		return a, false, nil
 	}
 
 	// With several logins at once, one of them creates the account.
-	a, err = one(ctx, s.pool, scanAccount, `INSERT INTO accounts (tenant, subject, name, zones) SELECT $1, $2, $3, version FROM zone_active
-		ON CONFLICT (tenant, subject) DO UPDATE SET name = excluded.name, seen = now() RETURNING `+accountColumns, tenant, subject, name)
+	a, err = one(ctx, s.pool, scanAccount, `INSERT INTO accounts (tenant, subject, name, attribute, zones) SELECT $1, $2, $3, $4, version FROM zone_active
+		ON CONFLICT (tenant, subject) DO UPDATE SET name = excluded.name, seen = now() RETURNING `+accountColumns, tenant, subject, name, attribute)
 	if errors.Is(err, ErrNotFound) {
 		return nil, false, fmt.Errorf("%w: no version of the time zone rules is active", ErrDatabase)
 	}

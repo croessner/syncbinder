@@ -133,10 +133,12 @@ func (s *Service) Zones(ctx context.Context, version string) (*caltime.Zones, er
 
 // User is a person who is logged in.
 type User struct {
-	Tenant  *Tenant
-	Subject string
-	Name    string
-	Account int64
+	Tenant *Tenant
+	// Subject is the stable identifier, Attribute where it comes from.
+	Subject, Attribute string
+	Name, DisplayName  string
+	Groups             []string
+	Account            int64
 	// Calendars and Contacts say what the login is good for.
 	Calendars, Contacts bool
 }
@@ -159,9 +161,10 @@ func (u *User) Addresses() []string {
 	return nil
 }
 
-// Open finds the account of a user, and creates it at the first login.
-func (s *Service) Open(ctx context.Context, u *User) error {
-	a, _, err := s.Store.Login(ctx, u.Tenant.Name, u.Subject, u.Name)
+// Open finds the account of a user, and creates it at the first login. If the
+// user had another name before, renamed is asked whether that is in order.
+func (s *Service) Open(ctx context.Context, u *User, renamed func(before string) error) error {
+	a, _, err := s.Store.Login(ctx, u.Tenant.Name, u.Subject, u.Attribute, u.Name, renamed)
 	if err != nil {
 		return err
 	}

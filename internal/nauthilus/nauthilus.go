@@ -39,9 +39,10 @@ type Verdict struct {
 	Result Result
 	// Account is the canonical name, UniqueID the value of the attribute that
 	// Nauthilus names in unique_user_id_field, or the subject of a token.
-	Account, UniqueID string
-	DisplayName       string
-	Groups            []string
+	// Attribute is the name of that attribute, unknown for a token.
+	Account, UniqueID, Attribute string
+	DisplayName                  string
+	Groups                       []string
 	// Scopes and Expires describe a token; a zero Expires is unknown.
 	Scopes  []string
 	Expires time.Time
