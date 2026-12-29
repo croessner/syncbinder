@@ -311,7 +311,7 @@ These are technical choices too, not confirmed one by one.
 **Persons in JMAP**
 
 - The ID of a person is the stable identifier. A mail address cannot be one: RFC 8620 allows letters, digits, `-` and `_` only, and an address can pass to somebody else. Who has an identifier that JMAP does not allow can use CalDAV and CardDAV, and their shares do not appear in JMAP. An identifier that begins like that of a group or a room gets a prefix; if it is too long for that, the person has no ID for sharing.
-- The Director can join the persons of two products only if both use the same ID. ShardPost still uses the account name there. It has to change to the stable identifier before `Principal` becomes a shared type.
+- The Director can join the persons of two products only if both use the same ID. ShardPost has to run with `jmap.account_id: unique_user_id`. Up to 0.58.1 it gives persons the account name as ID even then, so `Principal` can become a shared type only with a later version.
 - The state of the persons changes with what the user sees of them. Changes in the directory of persons with whom nothing is shared are not noticed.
 - Persons are found by their exact name or address. Nobody can read a list of all people. The number of such questions is limited.
 
