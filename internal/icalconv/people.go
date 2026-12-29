@@ -5,6 +5,7 @@
 package icalconv
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/croessner/syncbinder/internal/contentline"
@@ -15,6 +16,8 @@ import (
 )
 
 type pair struct{ ical, js string }
+
+const partstat = "PARTSTAT"
 
 // Values that a table does not have are preserved as a parameter.
 var (
@@ -29,7 +32,10 @@ var (
 	attendeeWords = []struct {
 		param, property string
 		values          []pair
-	}{{"CUTYPE", "kind", kindsOfUser}, {"ROLE", "role", roles}, {"PARTSTAT", "participationStatus", states}}
+	}{{"CUTYPE", "kind", kindsOfUser}, {"ROLE", "role", roles}, {partstat, "participationStatus", states}}
+	// progresses are the answers to a task that say more than that it is
+	// accepted.
+	progresses   = []string{"in-process", "completed", "failed"}
 	attendeeSets = []pair{{"DELEGATED-FROM", "delegatedFrom"}, {"DELEGATED-TO", "delegatedTo"}, {"MEMBER", "memberOf"}}
 )
 
@@ -121,6 +127,12 @@ func (e *event) people() error {
 
 		o := Object{"calendarAddress": p.Value}
 		used := attendee(p, o)
+
+		if progress := strings.ToLower(p.Param(partstat)); e.task && slices.Contains(progresses, progress) {
+			o["participationStatus"], o["progress"] = "accepted", progress
+			used = append(used, partstat)
+		}
+
 		owners = owners || o["isOwner"] == true
 
 		found[address] = e.add("participants", p.Param("JSID"), p.Value, o)
@@ -284,7 +296,16 @@ func (w *out) attendee(key string, o Object, organizer bool) {
 	p := named(contentline.Property{Name: "ATTENDEE", Value: jsobj.Text(o, "calendarAddress")}, key)
 	writePerson(&p, o)
 
+	progress := jsobj.Text(o, "progress")
+	if slices.Contains(progresses, progress) {
+		p = p.With(partstat, strings.ToUpper(progress))
+	}
+
 	for _, word := range attendeeWords {
+		if p.Param(word.param) != "" {
+			continue
+		}
+
 		for _, v := range word.values {
 			if jsobj.Text(o, word.property) == v.js {
 				p = p.With(word.param, v.ical)

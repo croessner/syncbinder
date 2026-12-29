@@ -110,8 +110,10 @@ func (c *Converter) formLike(one Object, f form) form {
 
 func onlyDates(e Object) bool {
 	whole := func(o Object) bool {
-		if v, ok := o["start"]; ok && !midnight(v) {
-			return false
+		for _, name := range []string{"start", "due"} {
+			if v, ok := o[name]; ok && v != nil && !midnight(v) {
+				return false
+			}
 		}
 
 		d, _ := caltime.ParseDuration(jsobj.Text(o, "duration"), false)
@@ -196,7 +198,7 @@ func (c *Converter) writeSeries(e Object, zones zoneSet) ([]*contentline.Compone
 	zones.add(e["recurrenceIdTimeZone"], from, to)
 
 	if r, ok := e["recurrenceRule"].(Object); ok {
-		main.Add("RRULE", formatRule(monthOf(r, jsobj.Text(e, "start")), c.until(e, r, f)))
+		main.Add("RRULE", formatRule(monthOf(r, cmp.Or(jsobj.Text(e, "start"), jsobj.Text(e, "due"))), c.until(e, r, f)))
 	}
 
 	all := []*contentline.Component{main}
@@ -267,12 +269,17 @@ func (c *Converter) until(e, r Object, f form) string {
 // decided are the properties of an event that are never taken from what is
 // preserved.
 var decided = []string{
-	"UID", "DTSTAMP", "DTSTART", "DTEND", "DURATION", "RECURRENCE-ID", "RRULE", "RDATE", "EXDATE", "SEQUENCE", "SUMMARY",
+	"UID", "DTSTAMP", "DTSTART", "DTEND", "DUE", "DURATION", "RECURRENCE-ID", "RRULE", "RDATE", "EXDATE", "SEQUENCE", "SUMMARY",
 	"CREATED", "LAST-MODIFIED", "METHOD",
 }
 
 func (c *Converter) writeEvent(e Object, f form) (*contentline.Component, error) {
-	w := newOut("VEVENT", e, decided...)
+	name := eventName
+	if jscal.IsTask(e) {
+		name = taskName
+	}
+
+	w := newOut(name, e, decided...)
 	w.c.Add("UID", contentline.Escape(jsobj.Text(e, "uid")))
 
 	if s, ok := jcal.FormatStamp(e["updated"]); ok {
@@ -298,6 +305,7 @@ func (c *Converter) writeEvent(e Object, f form) (*contentline.Component, error)
 
 	w.describe(e)
 	w.words(e)
+	w.progress(e)
 	w.places(e)
 	w.people(e)
 	w.links(e)
@@ -309,13 +317,40 @@ func (c *Converter) writeEvent(e Object, f form) (*contentline.Component, error)
 	return comp, nil
 }
 
+// progress writes what only tasks have.
+func (w *out) progress(e Object) {
+	if !jscal.IsTask(e) {
+		return
+	}
+
+	progress := jsobj.Text(e, "progress")
+	if slices.Contains([]string{"needs-action", "in-process", "completed", "failed", "cancelled"}, progress) {
+		w.c.Add("STATUS", strings.ToUpper(progress))
+
+		// When it was completed is preserved, but does not outlive that.
+		w.kept = slices.DeleteFunc(w.kept, func(p contentline.Property) bool { return p.Name == "COMPLETED" && progress != "completed" })
+	}
+
+	if n, ok := e["percentComplete"].(float64); ok {
+		w.c.Add("PERCENT-COMPLETE", jcal.Number(n))
+	}
+
+	if s := jsobj.Text(e, "estimatedDuration"); s != "" {
+		w.c.Add("ESTIMATED-DURATION", s)
+	}
+}
+
 func (c *Converter) writeTimes(w *out, e Object, f form) error {
 	start, err := caltime.ParseLocal(jsobj.Text(e, "start"))
-	if err != nil {
+	if err == nil {
+		w.property("start", when("DTSTART", start, f, e["timeZone"]))
+	} else if !jscal.IsTask(e) {
 		return fmt.Errorf("event: start: %w", err)
 	}
 
-	w.property("start", when("DTSTART", start, f, e["timeZone"]))
+	if due, err := caltime.ParseLocal(jsobj.Text(e, "due")); err == nil && jscal.IsTask(e) {
+		w.property("due", when("DUE", due, f, e["timeZone"]))
+	}
 
 	if id, err := caltime.ParseLocal(jsobj.Text(e, "recurrenceId")); err == nil {
 		own := f
@@ -326,13 +361,21 @@ func (c *Converter) writeTimes(w *out, e Object, f form) error {
 		w.c.Append(when("RECURRENCE-ID", id, own, e["recurrenceIdTimeZone"]))
 	}
 
+	if e["showWithoutTime"] == true && f != dates {
+		w.c.Append(contentline.Property{Name: "SHOW-WITHOUT-TIME", Value: "TRUE"}.With("VALUE", "BOOLEAN"))
+	}
+
+	if jscal.IsTask(e) {
+		return nil
+	}
+
+	return c.writeLength(w, e, start, f)
+}
+
+func (c *Converter) writeLength(w *out, e Object, start caltime.Local, f form) error {
 	d, err := caltime.ParseDuration(cmp.Or(jsobj.Text(e, "duration"), "PT0S"), false)
 	if err != nil {
 		return fmt.Errorf("event: duration: %w", err)
-	}
-
-	if e["showWithoutTime"] == true && f != dates {
-		w.c.Append(contentline.Property{Name: "SHOW-WITHOUT-TIME", Value: "TRUE"}.With("VALUE", "BOOLEAN"))
 	}
 
 	loc, _ := c.Zones.Get(jsobj.Text(e, "timeZone"))
@@ -623,7 +666,7 @@ func writeTrigger(o Object) (contentline.Property, bool) {
 // not at all.
 var ignored = []string{
 	"iCalendar", "recurrenceRule", "recurrenceOverrides", "recurrenceId", "recurrenceIdTimeZone", "prodId", "method", "version",
-	"start", "timeZone", "endTimeZone", "duration", "updated", "created", "mainLocationId",
+	"start", "due", "timeZone", "endTimeZone", "duration", "updated", "created", "mainLocationId",
 }
 
 // extend adds what the text does not say yet. It reads the component again and

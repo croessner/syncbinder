@@ -7,6 +7,7 @@ package jscal
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,7 +35,14 @@ func occurrence(e Object, id string, patch Object) (Object, error) {
 		}
 	}
 
-	one["start"], one["recurrenceId"] = id, id
+	l, err := caltime.ParseLocal(id)
+	if err != nil {
+		return nil, jsschema.Wrong("recurrenceId", "not a local date and time")
+	}
+
+	Shift(one, l)
+
+	one["recurrenceId"] = id
 	if zone, ok := e["timeZone"]; ok {
 		one["recurrenceIdTimeZone"] = zone
 	}
@@ -46,15 +54,50 @@ func occurrence(e Object, id string, patch Object) (Object, error) {
 	return jsobj.Apply(one, patch)
 }
 
+// anchor is the time that an object recurs by: the start, or for a task without
+// one the time it is due, "" if it has neither (section 3.3.3).
+func anchor(o Object) string {
+	if s, _ := o["start"].(string); s != "" || !IsTask(o) {
+		return s
+	}
+
+	s, _ := o["due"].(string)
+
+	return s
+}
+
+// Shift moves an object in time. A task is due as much later as it starts
+// later.
+func Shift(o Object, to caltime.Local) {
+	if !IsTask(o) {
+		o["start"] = to.String()
+
+		return
+	}
+
+	from, err := caltime.ParseLocal(anchor(o))
+	if err != nil {
+		return
+	}
+
+	for _, name := range []string{"start", "due"} {
+		s, _ := o[name].(string)
+		if l, err := caltime.ParseLocal(s); err == nil {
+			o[name] = (l + to - from).String()
+		}
+	}
+}
+
 // OccurrenceOf returns the event as it is at the recurrence id with this patch,
 // whether or not the rule gives that id.
 func OccurrenceOf(e Object, id string, patch Object) (Object, error) { return occurrence(e, id, patch) }
 
-// Occurrence is one time that an event takes place.
+// Occurrence is one time that an event takes place, or that a task is to be
+// done.
 type Occurrence struct {
-	ID         string // the recurrence id, "" for an event that does not recur
-	Start, End time.Time
-	Event      Object // with the patch for this occurrence applied
+	ID         string    // the recurrence id, "" for an event that does not recur
+	Start, End time.Time // zero for a task without a time
+	Event      Object    // with the patch for this occurrence applied
 }
 
 // Series calculates the occurrences of an event.
@@ -64,6 +107,7 @@ type Series struct {
 	floating *time.Location
 	rule     *recur.Rule
 	start    caltime.Local
+	timeless bool // it is a task without a time
 	patches  map[caltime.Local]Object
 	counted  map[caltime.Local]bool // all occurrences of a rule with a count
 }
@@ -105,12 +149,17 @@ func (s *Series) Check() error {
 func Open(e Object, z *caltime.Zones, floating *time.Location) (*Series, error) {
 	s := &Series{event: e, zones: z, floating: floating}
 
-	start, _ := e["start"].(string)
+	if start := anchor(e); start == "" && IsTask(e) {
+		s.timeless = true
 
-	var err error
-	if s.start, err = caltime.ParseLocal(start); err != nil {
+		return s, nil
+	} else if l, err := caltime.ParseLocal(start); err == nil {
+		s.start = l
+	} else {
 		return nil, jsschema.Wrong("start", "not a local date and time")
 	}
+
+	var err error
 
 	if r, ok := e["recurrenceRule"].(Object); ok {
 		if s.rule, err = ParseRule(r); err != nil {
@@ -149,7 +198,10 @@ func (s *Series) location(e Object) *time.Location {
 }
 
 func (s *Series) at(e Object, id string) (Occurrence, error) {
-	start, _ := e["start"].(string)
+	start := anchor(e)
+	if start == "" && IsTask(e) {
+		return Occurrence{ID: id, Event: e}, nil
+	}
 
 	l, err := caltime.ParseLocal(start)
 	if err != nil {
@@ -158,10 +210,26 @@ func (s *Series) at(e Object, id string) (Occurrence, error) {
 
 	loc := s.location(e)
 
-	return Occurrence{ID: id, Start: l.In(loc), End: l.After(length(e), loc), Event: e}, nil
+	return Occurrence{ID: id, Start: l.In(loc), End: l.After(Length(e), loc), Event: e}, nil
 }
 
-func length(e Object) caltime.Duration {
+// Length is how long an event takes, or how much time there is for a task.
+func Length(e Object) caltime.Duration {
+	if IsTask(e) {
+		from, _ := e["start"].(string)
+		to, _ := e["due"].(string)
+		start, err1 := caltime.ParseLocal(from)
+		due, err2 := caltime.ParseLocal(to)
+
+		if err1 != nil || err2 != nil || due < start {
+			return caltime.Duration{}
+		}
+
+		days := int((due - start) / caltime.Local(24*60*60))
+
+		return caltime.Duration{Days: days, Seconds: int64(due - start.AddDays(days))}
+	}
+
 	text, _ := e["duration"].(string)
 	d, _ := caltime.ParseDuration(text, false)
 
@@ -269,6 +337,10 @@ func (s *Series) Between(from, to time.Time, limit int, keep func(Occurrence) bo
 
 // regular calls each with the occurrences that have no patch.
 func (s *Series) regular(from, to time.Time, each func(caltime.Local) error) error {
+	if s.timeless {
+		return each(0)
+	}
+
 	if s.rule == nil {
 		if _, patched := s.patches[s.start]; patched {
 			return nil
@@ -283,7 +355,7 @@ func (s *Series) regular(from, to time.Time, each func(caltime.Local) error) err
 	}
 
 	if !from.IsZero() {
-		d := length(s.event)
+		d := Length(s.event)
 		i.Seek(caltime.Of(from.Add(-margin-time.Duration(d.Seconds)*time.Second), time.UTC).AddDays(-d.Days))
 	}
 
@@ -342,6 +414,10 @@ func (s *Series) Occurrence(id string) (Object, bool, error) {
 // IsRegular reports whether the rule, or the start, gives the time l. It does
 // not look at overrides.
 func (s *Series) IsRegular(l caltime.Local) (bool, error) {
+	if s.timeless {
+		return false, nil
+	}
+
 	if s.rule == nil || l <= s.start {
 		return l == s.start, nil
 	}
@@ -394,8 +470,13 @@ func (s *Series) isCounted(l caltime.Local) (bool, error) {
 }
 
 // Span is the time that all occurrences lie in, wide enough for any zone and
-// any version of its rules. A zero end means that there is none.
+// any version of its rules. A zero end means that there is none. A task without
+// a time has neither.
 func (s *Series) Span() (from, to time.Time, err error) {
+	if s.timeless {
+		return from, to, nil
+	}
+
 	from, to = s.reach(s.event)
 
 	for id, patch := range s.patches {
@@ -431,7 +512,10 @@ func (s *Series) Span() (from, to time.Time, err error) {
 		return from, time.Time{}, nil
 	}
 
-	if _, b := s.reach(Object{"start": last.String(), "duration": s.event["duration"]}); b.After(to) {
+	end := maps.Clone(s.event)
+	Shift(end, *last)
+
+	if _, b := s.reach(end); b.After(to) {
 		to = b
 	}
 
@@ -463,10 +547,12 @@ func (s *Series) lastCounted() *caltime.Local {
 }
 
 func (s *Series) reach(e Object) (from, to time.Time) {
-	start, _ := e["start"].(string)
-	l, _ := caltime.ParseLocal(start)
+	l, err := caltime.ParseLocal(anchor(e))
+	if err != nil { // an occurrence that lost its time
+		l = s.start
+	}
 
-	return l.In(time.UTC).Add(-margin), l.Add(length(e), nil).In(time.UTC).Add(margin)
+	return l.In(time.UTC).Add(-margin), l.Add(Length(e), nil).In(time.UTC).Add(margin)
 }
 
 var days = []string{"mo", "tu", "we", "th", "fr", "sa", "su"}

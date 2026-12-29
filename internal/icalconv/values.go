@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package icalconv converts events between iCalendar (RFC 5545) and JSCalendar,
+// Package icalconv converts events and tasks between iCalendar (RFC 5545) and JSCalendar,
 // as draft-ietf-calext-jscalendar-icalendar describes it. What JSCalendar
 // cannot express is kept in the property "iCalendar", and what iCalendar
 // cannot express in the property JSPROP.
@@ -35,7 +35,7 @@ var ErrInvalid = errors.New("invalid iCalendar")
 var ErrResource = errors.New("not a calendar object resource")
 
 // ErrComponent is a kind of component that is not supported.
-var ErrComponent = errors.New("not supported, only events are")
+var ErrComponent = errors.New("not supported, only events and tasks are")
 
 // ErrScale is a series in a calendar other than the Gregorian one.
 var ErrScale = errors.New("only the Gregorian calendar is supported")
@@ -47,7 +47,7 @@ func (e *ZoneError) Error() string { return fmt.Sprintf("unknown time zone %q", 
 
 func invalid(where, what string) error { return fmt.Errorf("%w: %s: %s", ErrInvalid, where, what) }
 
-// Converter converts events.
+// Converter converts events and tasks.
 type Converter struct {
 	Zones  *caltime.Zones
 	Prefer []string // the zones to prefer for unknown ones, in order
@@ -288,7 +288,7 @@ func formatRule(o Object, until string) string {
 	return b.String()
 }
 
-// Validate checks an event that was read. Its errors are those of ErrInvalid.
+// validate checks an event that was read. Its errors are those of ErrInvalid.
 func (c *Converter) validate(e Object) error {
 	if err := jscal.Validate(e, c.Zones); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)

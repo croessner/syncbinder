@@ -22,10 +22,16 @@ import (
 	"github.com/croessner/syncbinder/internal/recur"
 )
 
+// The components of a calendar that are converted.
+const (
+	eventName = "VEVENT"
+	taskName  = "VTODO"
+)
+
 type lookup func(tzid string) (place, error)
 
-// Read converts a calendar object resource: all events of one UID. It is one
-// event, with its exceptions if it recurs, or several single occurrences of a
+// Read converts a calendar object resource: all events of one UID, or all
+// components of one task. It is one event, with its exceptions if it recurs, or several single occurrences of a
 // series that is not there.
 func (c *Converter) Read(text string) ([]Object, error) {
 	all, err := contentline.Parse(text, contentline.DefaultLimits)
@@ -74,7 +80,7 @@ func (c *Converter) Parse(text string) ([]Object, error) {
 			switch in.Name {
 			case "VTIMEZONE":
 				zones = append(zones, in)
-			case "VEVENT":
+			case eventName:
 				uid := in.Value("UID")
 				if events[uid] == nil {
 					uids = append(uids, uid)
@@ -216,7 +222,7 @@ func sortComponents(cal *contentline.Component) ([]*contentline.Component, map[s
 		switch {
 		case c.Name == "VTIMEZONE":
 			zones[contentline.Unescape(c.Value("TZID"))] = c
-		case c.Name == "VEVENT":
+		case c.Name == eventName || c.Name == taskName:
 			events = append(events, c)
 		case !strings.HasPrefix(c.Name, "X-"):
 			return nil, nil, fmt.Errorf("%w: %s", ErrComponent, c.Name)
@@ -224,10 +230,14 @@ func sortComponents(cal *contentline.Component) ([]*contentline.Component, map[s
 	}
 
 	if len(events) == 0 {
-		return nil, nil, fmt.Errorf("%w: no event", ErrResource)
+		return nil, nil, fmt.Errorf("%w: no event and no task", ErrResource)
 	}
 
 	for _, e := range events {
+		if e.Name != events[0].Name {
+			return nil, nil, fmt.Errorf("%w: events and tasks", ErrResource)
+		}
+
 		if uid := e.Value("UID"); uid == "" || uid != events[0].Value("UID") {
 			return nil, nil, fmt.Errorf("%w: not one UID", ErrResource)
 		}
@@ -330,14 +340,15 @@ func strictness(o Object) int {
 	return slices.Index([]string{"", "public", "private", "secret"}, jsobj.Text(o, "privacy"))
 }
 
-// event reads a VEVENT.
+// event reads a VEVENT or a VTODO.
 type event struct {
 	*part
+	task  bool
 	conv  *Converter
 	comp  *contentline.Component
 	find  lookup
-	start jcal.Time
-	zone  place // no name means none
+	start jcal.Time // of a task without one, when it is due
+	zone  place     // no name means none
 
 	overrides Object
 }
@@ -394,8 +405,8 @@ func (e *event) here(m moment) (caltime.Local, bool) {
 }
 
 func (c *Converter) readEvent(comp *contentline.Component, find lookup) (*event, error) {
-	e := &event{part: newPart(comp), conv: c, comp: comp, find: find}
-	e.o["@type"], e.o["uid"], e.o["version"] = "Event", contentline.Unescape(comp.Value("UID")), jscal.Version
+	e := &event{part: newPart(comp), task: comp.Name == taskName, conv: c, comp: comp, find: find}
+	e.o["@type"], e.o["uid"], e.o["version"] = map[bool]string{true: jscal.Task, false: "Event"}[e.task], contentline.Unescape(comp.Value("UID")), jscal.Version
 
 	if err := errors.Join(e.times(), e.stamps()); err != nil {
 		return nil, err
@@ -409,9 +420,11 @@ func (c *Converter) readEvent(comp *contentline.Component, find lookup) (*event,
 	}
 
 	for _, p := range comp.Properties {
-		if f, ok := simple[p.Name]; ok {
+		if f, ok := tasks[p.Name]; ok && e.task {
 			f(e, p)
-		} else if !slices.Contains(elsewhere, p.Name) && !e.link(p) {
+		} else if f, ok := simple[p.Name]; ok {
+			f(e, p)
+		} else if (!slices.Contains(elsewhere, p.Name) || p.Name == "DUE" && !e.task) && !e.link(p) {
 			e.keep(p)
 		}
 	}
@@ -435,7 +448,7 @@ func (c *Converter) readEvent(comp *contentline.Component, find lookup) (*event,
 
 // elsewhere are the properties of an event that are not read one by one.
 var elsewhere = []string{
-	"UID", "DTSTART", "DTEND", "DURATION", "DTSTAMP", "CREATED", "LAST-MODIFIED", "DESCRIPTION", "STYLED-DESCRIPTION",
+	"UID", "DTSTART", "DTEND", "DUE", "DURATION", "DTSTAMP", "CREATED", "LAST-MODIFIED", "DESCRIPTION", "STYLED-DESCRIPTION",
 	"LOCATION", "GEO", "ATTENDEE", "ORGANIZER", "RRULE", "RDATE", "EXDATE", "RECURRENCE-ID", "JSPROP", "SHOW-WITHOUT-TIME",
 }
 
@@ -518,6 +531,26 @@ var simple = map[string]func(*event, contentline.Property){
 	},
 }
 
+// tasks converts the properties that a task has or that mean something else
+// there.
+var tasks = map[string]func(*event, contentline.Property){
+	"STATUS": func(e *event, p contentline.Property) {
+		if s := strings.ToLower(p.Value); slices.Contains([]string{"needs-action", "in-process", "completed", "failed", "cancelled"}, s) {
+			e.o["progress"] = s
+		} else {
+			e.keep(p)
+		}
+	},
+	"PERCENT-COMPLETE": func(e *event, p contentline.Property) { e.integer("percentComplete", p, 100) },
+	"ESTIMATED-DURATION": func(e *event, p contentline.Property) {
+		if d, err := caltime.ParseDuration(p.Value, false); err == nil {
+			e.o["estimatedDuration"] = d.String()
+		} else {
+			e.keep(p)
+		}
+	},
+}
+
 var classes = map[string]string{"PUBLIC": "public", "PRIVATE": "private", "CONFIDENTIAL": "secret"}
 
 func relationOf(p contentline.Property) Object {
@@ -556,14 +589,28 @@ func (e *event) stamps() error {
 }
 
 func (e *event) times() error {
-	p := e.comp.Get("DTSTART")
-	if p == nil {
+	name, p, due := "start", e.comp.Get("DTSTART"), e.comp.Get("DUE")
+
+	switch {
+	case p != nil:
+	case !e.task:
 		return invalid("DTSTART", "missing")
+	case due == nil:
+		return nil
+	default:
+		name, p = "due", due
 	}
 
 	m, err := e.moment(p, p.Value)
 	if err != nil {
 		return err
+	}
+
+	// A day and a time are not of the same kind, but some programs mix them.
+	if e.task && m.Date && due != nil {
+		if other, err := e.moment(due, due.Value); err == nil && !other.Date {
+			m.Date, m.zone = false, other.zone
+		}
 	}
 
 	e.start, e.zone = m.Time, m.zone
@@ -574,9 +621,9 @@ func (e *event) times() error {
 		e.zone = e.conv.place(caltime.UTC)
 	}
 
-	e.o["start"] = e.start.Local.String()
+	e.o[name] = e.start.Local.String()
 	jsobj.Put(e.o, "timeZone", e.zone.name)
-	e.rest("start", *p)
+	e.rest(name, *p)
 
 	switch {
 	case e.start.Date:
@@ -585,7 +632,42 @@ func (e *event) times() error {
 		e.o["showWithoutTime"] = true
 	}
 
+	if e.task {
+		return e.due(due, name == "due")
+	}
+
 	return e.length()
+}
+
+// due reads until when a task has to be done, unless that is known.
+func (e *event) due(p *contentline.Property, known bool) error {
+	if known {
+		return nil
+	}
+
+	if p != nil {
+		m, err := e.moment(p, p.Value)
+		if err != nil {
+			return err
+		}
+
+		l, _ := e.here(m)
+		e.o["due"] = l.String()
+		e.rest("due", *p)
+
+		return nil
+	}
+
+	if p := e.comp.Get("DURATION"); p != nil {
+		d, err := caltime.ParseDuration(strings.TrimPrefix(p.Value, "+"), false)
+		if err != nil {
+			return invalid("DURATION", p.Value)
+		}
+
+		e.o["due"] = e.start.Local.Add(d, e.zone.loc).String()
+	}
+
+	return nil
 }
 
 func (e *event) length() error {
@@ -969,7 +1051,11 @@ func (e *event) date(p *contentline.Property, v string) error {
 			d = caltime.Duration{Seconds: max(0, int64(until.at().Sub(m.at())/time.Second))}
 		}
 
-		patch["duration"] = d.String()
+		if e.task {
+			patch["due"] = l.Add(d, e.zone.loc).String()
+		} else {
+			patch["duration"] = d.String()
+		}
 	}
 
 	if old, ok := jsobj.Inner(e.overrides, l.String())["excluded"]; !ok || old != true {
@@ -1097,7 +1183,7 @@ func (e *event) override(id caltime.Local, other *event) {
 	from := jsobj.Clone(e.part.finish())
 	delete(from, "recurrenceRule")
 	delete(from, "recurrenceOverrides")
-	from["start"] = id.String()
+	jscal.Shift(from, id)
 
 	to := other.finish()
 	if strictness(to) > strictness(e.o) {

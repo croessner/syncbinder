@@ -240,13 +240,13 @@ func newOut(name string, o Object, own ...string) *out {
 
 	// The text may not nest deeper than Read allows.
 	depth := 1
-	if name == "VEVENT" {
+	if name == eventName || name == taskName {
 		depth = 2
 	}
 
 	components, _ := i["components"].([]any)
 	for _, v := range components {
-		if c, ok := jcal.ParseComponent(v, depth); ok && c.Name != "VEVENT" && c.Name != "VCALENDAR" && c.Name != "VTIMEZONE" {
+		if c, ok := jcal.ParseComponent(v, depth); ok && !slices.Contains([]string{eventName, taskName, "VCALENDAR", "VTIMEZONE"}, c.Name) {
 			w.c.Components = append(w.c.Components, c)
 		}
 	}

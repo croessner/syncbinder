@@ -2,13 +2,14 @@
 //
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package jscal checks JSCalendar events and calculates their occurrences
+// Package jscal checks JSCalendar events and tasks and calculates their occurrences
 // (draft-ietf-calext-jscalendarbis and ARCHITECTURE.md, section 3.4).
 package jscal
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -167,7 +168,20 @@ var (
 		"action":       {Check: jsschema.OneOf("display", "email"), Standard: "display"},
 	}}
 
-	event = &jsschema.Schema{Name: "Event", NeedsType: true, Reserved: excludedOnly, Properties: map[string]jsschema.Property{
+	// worker is a participant of a task.
+	worker = &jsschema.Schema{Name: participant.Name, Properties: with(participant.Properties, map[string]jsschema.Property{
+		"progress":        {Check: jsschema.OneOf("in-process", "completed", "failed"), Needs: "calendarAddress"},
+		"percentComplete": {Check: jsschema.Number(0, 100)},
+	}), Together: func(o Object, at string) error {
+		if o["progress"] != nil && o["participationStatus"] != "accepted" {
+			return jsschema.Wrong(jsschema.Under(at, "progress"), "only allowed for who accepted")
+		}
+
+		return nil
+	}}
+
+	// common are the properties of events and tasks.
+	common = map[string]jsschema.Property{
 		"uid":                      {Check: jsschema.Filled, Required: true},
 		"version":                  {Check: jsschema.Only(Version)},
 		"relatedTo":                {Check: jsschema.MapOf(jsschema.AnyKey, relation.Check)},
@@ -197,17 +211,55 @@ var (
 		"privacy":                  {Check: jsschema.OneOf("public", "private", "secret"), Standard: "public"},
 		"organizerCalendarAddress": {Check: jsschema.URI},
 		"sentBy":                   {Check: jsschema.Email, Needs: "organizerCalendarAddress"},
-		"participants":             {Check: jsschema.MapOf(jsschema.IsID, participant.Check)},
 		"alerts":                   {Check: jsschema.MapOf(jsschema.IsID, alert.Check)},
-		"start":                    {Check: jsschema.Local, Required: true},
 		"timeZone":                 {Check: jsschema.Zone},
-		"duration":                 {Check: duration(false), Standard: "PT0S"},
-		"endTimeZone":              {Check: jsschema.Zone, Needs: "timeZone"},
-		"status":                   {Check: jsschema.OneOf("confirmed", "cancelled", "tentative"), Standard: "confirmed"},
-	}}
+	}
+
+	event = &jsschema.Schema{Name: "Event", NeedsType: true, Reserved: excludedOnly, Properties: with(common, map[string]jsschema.Property{
+		"participants": {Check: jsschema.MapOf(jsschema.IsID, participant.Check)},
+		"start":        {Check: jsschema.Local, Required: true},
+		"duration":     {Check: duration(false), Standard: "PT0S"},
+		"endTimeZone":  {Check: jsschema.Zone, Needs: "timeZone"},
+		"status":       {Check: jsschema.OneOf("confirmed", "cancelled", "tentative"), Standard: "confirmed"},
+	})}
+
+	task = &jsschema.Schema{Name: Task, NeedsType: true, Reserved: eventsOnly, Properties: with(common, map[string]jsschema.Property{
+		"participants":      {Check: jsschema.MapOf(jsschema.IsID, worker.Check)},
+		"start":             {Check: jsschema.Local},
+		"due":               {Check: jsschema.Local},
+		"estimatedDuration": {Check: duration(false)},
+		"percentComplete":   {Check: jsschema.Number(0, 100)},
+		"progress":          {Check: jsschema.OneOf("needs-action", "in-process", "completed", "failed", "cancelled")},
+	})}
 )
 
-var excludedOnly = map[string]string{"excluded": "only allowed to exclude an occurrence"}
+// Task is the type of a task.
+const Task = "Task"
+
+// IsTask reports whether an object is a task.
+func IsTask(o Object) bool { return o["@type"] == Task }
+
+func schemaOf(o Object) *jsschema.Schema {
+	if IsTask(o) {
+		return task
+	}
+
+	return event
+}
+
+func with(some, more map[string]jsschema.Property) map[string]jsschema.Property {
+	all := maps.Clone(some)
+	maps.Copy(all, more)
+
+	return all
+}
+
+var (
+	excludedOnly = map[string]string{"excluded": "only allowed to exclude an occurrence"}
+	eventsOnly   = map[string]string{
+		"excluded": excludedOnly["excluded"], "duration": "only for events", "endTimeZone": "only for events", "status": "only for events",
+	}
+)
 
 // trigger keeps triggers of a type that it does not know.
 func trigger(v any, at string, z *caltime.Zones) error {
@@ -273,14 +325,14 @@ func CheckAlerts(v any, at string, z *caltime.Zones) error {
 	return jsschema.MapOf(jsschema.IsID, alert.Check)(v, at, z)
 }
 
-// Validate checks an event with everything in it, and each occurrence that
+// Validate checks an event or a task with everything in it, and each occurrence that
 // differs.
 func Validate(e Object, z *caltime.Zones) error {
 	if err := jsschema.ValidText(e, ""); err != nil {
 		return err
 	}
 
-	if err := event.Check(e, "", z); err != nil {
+	if err := schemaOf(e).Check(e, "", z); err != nil {
 		return err
 	}
 
@@ -302,7 +354,7 @@ func Validate(e Object, z *caltime.Zones) error {
 			return jsschema.Wrong(at, err.Error())
 		}
 
-		if err := errors.Join(event.Check(one, at, z), together(one)); err != nil {
+		if err := errors.Join(schemaOf(one).Check(one, at, z), together(one)); err != nil {
 			return fmt.Errorf("%s: %w", at, err)
 		}
 	}
@@ -322,9 +374,23 @@ func together(e Object) error {
 		}
 	}
 
-	if start, _ := e["start"].(string); start != "" {
-		if l, err := caltime.ParseLocal(start); err != nil || !l.InRange() {
-			return jsschema.Wrong("start", "outside of the years this server supports")
+	for _, name := range []string{"start", "due"} {
+		if v, _ := e[name].(string); v != "" {
+			if l, err := caltime.ParseLocal(v); err != nil || !l.InRange() {
+				return jsschema.Wrong(name, "outside of the years this server supports")
+			}
+		}
+	}
+
+	if anchor(e) == "" {
+		for _, name := range []string{"timeZone", "recurrenceId", "recurrenceRule", "recurrenceOverrides"} {
+			if e[name] != nil {
+				return jsschema.Wrong(name, "not allowed without a time")
+			}
+		}
+
+		if e["showWithoutTime"] == true {
+			return jsschema.Wrong("showWithoutTime", "not allowed without a time")
 		}
 	}
 
@@ -351,7 +417,7 @@ func together(e Object) error {
 // compare as equal then.
 func Simplify(e Object) Object {
 	e = jsobj.Clone(e)
-	simplify(e, event)
+	simplify(e, schemaOf(e))
 
 	return e
 }

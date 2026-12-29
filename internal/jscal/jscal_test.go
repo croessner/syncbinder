@@ -65,7 +65,7 @@ func TestValidate(t *testing.T) {
 
 	for bad, property := range map[string]string{
 		`"uid":null`:                              "uid",
-		`"@type":"Task"`:                          "@type",
+		`"@type":"Group"`:                         "@type",
 		`"start":"2026"`:                          "start",
 		`"start":"2300-01-01T00:00:00"`:           "start",
 		`"timeZone":"Berlin"`:                     "timeZone",
