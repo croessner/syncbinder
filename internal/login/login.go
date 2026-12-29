@@ -9,6 +9,7 @@ package login
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -62,6 +63,9 @@ type Checker struct {
 	Tenant *groupware.Tenant
 	// Count counts the results by protocol, way and cause.
 	Count func(protocol, way, cause string)
+
+	// Key makes the marks of passwords. Without it all of a person are alike.
+	Key []byte
 
 	service  *groupware.Service
 	settings config.Login
@@ -226,12 +230,29 @@ func (k *Checker) Check(r *http.Request, protocol string) (*groupware.User, erro
 			return nil, k.refuse(f, protocol, "password", "form")
 		}
 
-		return k.decide(ctx, f, protocol, "password", k.password.Check(ctx, name, secret, f))
+		v := k.password.Check(ctx, name, secret, f)
+
+		return k.decide(ctx, f, protocol, "password", k.mark(v.Account, secret), v)
 	case strings.EqualFold(scheme, "Bearer") && token && value != "":
-		return k.decide(ctx, f, protocol, "token", k.checkToken(ctx, value, protocol, f))
+		v := k.checkToken(ctx, value, protocol, f)
+
+		return k.decide(ctx, f, protocol, "token", "token:"+v.Client, v)
 	}
 
 	return nil, k.refuse(f, protocol, "none", "scheme")
+}
+
+// mark names a password without telling it: nobody can try passwords against it
+// who does not have the key.
+func (k *Checker) mark(account, password string) string {
+	if k.Key == nil {
+		return "password"
+	}
+
+	h := hmac.New(sha256.New, k.Key)
+	h.Write([]byte(account + "\x00" + password))
+
+	return "password:" + base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }
 
 func basic(v string) (name, password string, ok bool) {
@@ -285,7 +306,7 @@ func (k *Checker) checkToken(ctx context.Context, token, protocol string, f naut
 		return nauthilus.Verdict{Result: nauthilus.Invalid, Cause: nauthilus.CauseOtherAccount}
 	}
 
-	person.Scopes = v.Scopes
+	person.Scopes, person.Client = v.Scopes, v.Client
 
 	until := now.Add(k.settings.Tokens.Cache.Std())
 	if !v.Expires.IsZero() && v.Expires.Before(until) {
@@ -316,7 +337,7 @@ func (k *Checker) Forget() {
 	}
 }
 
-func (k *Checker) decide(ctx context.Context, f nauthilus.Facts, protocol, way string, v nauthilus.Verdict) (*groupware.User, error) {
+func (k *Checker) decide(ctx context.Context, f nauthilus.Facts, protocol, way, credential string, v nauthilus.Verdict) (*groupware.User, error) {
 	switch v.Result {
 	case nauthilus.OK:
 	case nauthilus.Invalid:
@@ -329,7 +350,7 @@ func (k *Checker) decide(ctx context.Context, f nauthilus.Facts, protocol, way s
 	}
 
 	u := &groupware.User{
-		Tenant: k.Tenant, Subject: v.UniqueID, Attribute: v.Attribute, Name: v.Account, DisplayName: v.DisplayName, Groups: v.Groups, ClientIP: f.ClientIP,
+		Tenant: k.Tenant, Subject: v.UniqueID, Attribute: v.Attribute, Name: v.Account, DisplayName: v.DisplayName, Groups: v.Groups, ClientIP: f.ClientIP, Credential: credential,
 		Calendars: protocol != config.CardDAV, Contacts: protocol != config.CalDAV,
 	}
 
@@ -358,6 +379,26 @@ func (k *Checker) decide(ctx context.Context, f nauthilus.Facts, protocol, way s
 	k.Count(protocol, way, v.Cause)
 
 	return u, nil
+}
+
+// Still reports whether a person may still log in as at their last login, and
+// notes their groups of now.
+func (k *Checker) Still(ctx context.Context, u *groupware.User) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, k.settings.Timeout.Std())
+	defer cancel()
+
+	v := k.password.Lookup(ctx, u.Name, nauthilus.Facts{Protocol: names[config.JMAP], Method: "plain", SessionID: rand.Text()})
+
+	switch {
+	case v.Result == nauthilus.Unavailable:
+		return false, fmt.Errorf("a person cannot be checked: %s", v.Cause)
+	case v.Result != nauthilus.OK || v.Account != u.Name || v.UniqueID != u.Subject:
+		return false, nil
+	}
+
+	u.Groups = v.Groups
+
+	return true, nil
 }
 
 var errShared = errors.New("the former name of the account still belongs to somebody with the same identifier")

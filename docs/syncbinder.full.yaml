@@ -155,6 +155,22 @@ tenants:
         ca_file: /etc/syncbinder/tls/ca.pem
       # timeout: 20s
 
+    # Tells programs of changes while they do not run (web push).
+    push:
+      # The private key that names this server to push services (VAPID), for
+      # example from: openssl ecparam -name prime256v1 -genkey -noout
+      # A new key ends all subscriptions, and the programs subscribe again.
+      # Without a key there is no push.
+      key_file: /etc/syncbinder/secrets/push.pem
+      # Where the people who run a push service find you.
+      contact: mailto:postmaster@example.com
+      # Push services in networks of your own. All others have to be on the
+      # internet.
+      # networks:
+      #   - 192.0.2.0/24
+      # tls:
+      #   ca_file: /etc/syncbinder/tls/ca.pem
+
     # limits:
     #   item_size: 1MiB # one event or contact, at most 64MiB
     #   file_size: 25MiB # one attachment or picture, at most 512MiB

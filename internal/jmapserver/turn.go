@@ -72,6 +72,8 @@ var methods = allMethods()
 func allMethods() map[string]served {
 	all := map[string]served{
 		"Core/echo":                        {capCore, func(_ context.Context, _ *turn, args object) (any, *methodError) { return args, nil }},
+		pushName + "/get":                  {capCore, pushGet},
+		pushName + "/set":                  {capCore, pushSet},
 		"CalendarEvent/parse":              {capParse, eventParse},
 		identityName + "/get":              {capCalendars, identityGet},
 		identityName + "/changes":          {capCalendars, identityChanges},
@@ -186,7 +188,7 @@ func (t *turn) call(ctx context.Context, c invocation) (any, *methodError) {
 		return nil, err
 	}
 
-	if c.Name != "Core/echo" {
+	if c.Name != "Core/echo" && !strings.HasPrefix(c.Name, pushName+"/") {
 		var account string
 		if json.Unmarshal(args["accountId"], &account) != nil {
 			return nil, invalidArguments("accountId is missing")

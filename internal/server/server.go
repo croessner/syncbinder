@@ -260,6 +260,10 @@ func run(ctx context.Context, st *store.Store, c *config.Config, log *slog.Logge
 		}
 	}
 
+	for _, f := range s.fronts {
+		g.Go(func() error { return f.JMAP.RunPush(ctx) })
+	}
+
 	g.Go(func() error { return s.deliver(ctx) })
 	g.Go(func() error { return s.repeat(ctx, forgetEvery, s.forget) })
 	g.Go(func() error { return s.repeat(ctx, renewEvery, s.renew) })

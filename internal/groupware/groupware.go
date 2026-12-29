@@ -160,6 +160,8 @@ type User struct {
 	Account int64
 	Host    *store.Account
 	home    int64 // the account of the user, if there is a host
+	// Credential tells the logins of a person apart. It is no secret.
+	Credential string
 	// ClientIP is where the request came from.
 	ClientIP string
 	// Calendars and Contacts say what the login is good for.

@@ -268,6 +268,37 @@ CREATE TABLE outgoing (
 	about  text NOT NULL,
 	data   jsonb NOT NULL,
 	at     timestamptz NOT NULL DEFAULT now());
+
+-- Where programs want to be told of changes while they do not run. login says
+-- with which credentials the program came, vapid with which key it expects to
+-- be told. due is when somebody has to look, rest until when nobody may, and
+-- lease until when an instance is at work.
+CREATE TABLE subscriptions (
+	tenant    text NOT NULL,
+	account   bigint NOT NULL,
+	id        text NOT NULL,
+	login     text NOT NULL,
+	calendars boolean NOT NULL,
+	contacts  boolean NOT NULL,
+	device    text NOT NULL,
+	url       text NOT NULL,
+	public    bytea NOT NULL,
+	auth      bytea NOT NULL,
+	vapid     text NOT NULL,
+	types     text[],
+	code      text NOT NULL,
+	verified  boolean NOT NULL DEFAULT false,
+	expires   timestamptz NOT NULL,
+	states    jsonb NOT NULL,
+	checked   timestamptz NOT NULL DEFAULT now(), -- that the person may still log in
+	failures  integer NOT NULL DEFAULT 0,
+	due       timestamptz,
+	rest      timestamptz NOT NULL DEFAULT now(),
+	lease     timestamptz,
+	PRIMARY KEY (tenant, account, id),
+	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE);
+CREATE INDEX subscriptions_due ON subscriptions (tenant, due) WHERE due IS NOT NULL;
+CREATE INDEX subscriptions_lease ON subscriptions (tenant, lease) WHERE lease IS NOT NULL;
 `}
 
 // migrationLock is the advisory lock that lets one instance change the schema

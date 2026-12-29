@@ -170,7 +170,12 @@ func (o *OAuth) decide(raw []byte) Verdict {
 		return invalid(CauseNoUniqueID)
 	}
 
-	v := Verdict{Result: OK, Account: account, UniqueID: subject, Scopes: strings.Fields(c.Scope), Cause: CauseOK}
+	client, ok := claimString(raw, "client_id")
+	if !ok {
+		client, _ = claimString(raw, "azp")
+	}
+
+	v := Verdict{Result: OK, Account: account, UniqueID: subject, Client: client, Scopes: strings.Fields(c.Scope), Cause: CauseOK}
 
 	if c.Exp != nil {
 		if at, err := c.Exp.Float64(); err == nil {

@@ -30,7 +30,7 @@ const (
 	capAvailability = "urn:ietf:params:jmap:principals:availability"
 )
 
-var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability}
+var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability, capVAPID}
 
 // The limits of the core capability (RFC 8620 §2).
 const (

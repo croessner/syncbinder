@@ -205,6 +205,8 @@ func (t *Tenant) check(k *checker, at string) {
 		k.client(at+"mail_store.tls", t.MailStore.TLS)
 	}
 
+	t.Push.check(k, at+"push.")
+
 	l := t.Limits
 	k.needed(at+"limits.", "item_size", l.ItemSize, "file_size", l.FileSize, "items", l.Items, "storage", l.Storage, "collections", l.Collections,
 		"participants", l.Participants, "occurrences", l.Occurrences, "search_period", l.SearchPeriod, "concurrent", l.Concurrent,
@@ -310,4 +312,24 @@ func (t *Tokens) For(protocol string) []string {
 	own := map[string]string{JMAP: t.Resources.JMAP, CalDAV: t.Resources.CalDAV, CardDAV: t.Resources.CardDAV}[protocol]
 
 	return slices.DeleteFunc([]string{t.Resource, own}, func(s string) bool { return s == "" })
+}
+
+func (p Push) check(k *checker, at string) {
+	if p.KeyFile == "" {
+		if p.Contact != "" || len(p.Networks) > 0 || p.TLS != nil {
+			k.wrong(at+"key_file", "is needed for push")
+		}
+
+		return
+	}
+
+	if u, err := url.Parse(p.Contact); err != nil || u.Scheme != "mailto" && u.Scheme != "https" {
+		k.wrong(at+"contact", "has to be a mailto or https address for the people who run push services")
+	}
+
+	k.client(at+"tls", p.TLS)
+
+	if len(p.Prefixes()) != len(p.Networks) {
+		k.wrong(at+"networks", "names something that is no network")
+	}
 }

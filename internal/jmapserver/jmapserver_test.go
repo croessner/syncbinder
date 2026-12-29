@@ -20,9 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/jmapserver"
 	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/store"
 	"github.com/croessner/syncbinder/internal/storetest"
 )
 
@@ -35,12 +38,22 @@ type fixture struct {
 	srv  *jmapserver.Server
 	vars map[string]string
 	now  time.Time
+	db   *pgxpool.Config
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
-	f := &fixture{T: t, s: groupware.New(storetest.Open(t)), vars: map[string]string{}, now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+	db := storetest.Config(t, false)
+
+	st, err := store.Open(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(st.Close)
+
+	f := &fixture{T: t, db: db, s: groupware.New(st), vars: map[string]string{}, now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
 	f.s.Now = func() time.Time { return f.now }
 
 	limits := groupware.DefaultLimits
@@ -102,7 +115,7 @@ func (f *fixture) call(calls ...string) *result {
 
 	for i := 0; i < len(calls); i += 2 {
 		args := calls[i+1]
-		if !strings.Contains(args, `"accountId"`) {
+		if !strings.HasPrefix(calls[i], "PushSubscription") && !strings.Contains(args, `"accountId"`) {
 			args = `{"accountId":"max-1",` + args[1:]
 		}
 

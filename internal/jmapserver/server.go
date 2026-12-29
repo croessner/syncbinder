@@ -51,7 +51,11 @@ type Options struct {
 	Streams, StreamsEach int
 	// Mail is where files of messages come from, nil without.
 	Mail *MailStore
-	Log  *slog.Logger
+	// Tenant and Push are for messages to programs that do not run; Push is nil
+	// without.
+	Tenant *groupware.Tenant
+	Push   *Push
+	Log    *slog.Logger
 	// Count is told the result of every method call; it may be nil.
 	Count func(method, result string)
 }
@@ -65,6 +69,7 @@ type Server struct {
 	mail    *MailStore
 	uploads *gate.Gate
 	events  *events
+	push    *pusher // nil without
 }
 
 type userHandler func(http.ResponseWriter, *http.Request, *groupware.User)
@@ -73,6 +78,10 @@ type userHandler func(http.ResponseWriter, *http.Request, *groupware.User)
 func New(service *groupware.Service, o Options) *Server {
 	s := &Server{Options: o, service: service, log: o.Log, mail: o.Mail, uploads: gate.New(1024, maxUploads, uploadWait)}
 	s.events = &events{srv: s, each: map[int64]int{}, streams: map[int64]map[chan struct{}]struct{}{}}
+
+	if o.Push != nil {
+		s.push = newPusher(s, o.Push)
+	}
 
 	return s
 }
@@ -83,11 +92,17 @@ func ValidAccount(id string) bool { return validID.MatchString(id) && id != "_pu
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
 
-// Changed tells the event streams that an account changed.
-func (s *Server) Changed(account int64) { s.events.wake(account) }
+// Changed tells the programs that an account changed.
+func (s *Server) Changed(account int64) {
+	s.events.wake(account)
+	s.push.changed(account)
+}
 
-// ChangedAll tells the event streams that anything may have changed.
-func (s *Server) ChangedAll() { s.events.wakeAll() }
+// ChangedAll tells the programs that anything may have changed.
+func (s *Server) ChangedAll() {
+	s.events.wakeAll()
+	s.push.changed(0)
+}
 
 // OpenStreams is the number of open event streams.
 func (s *Server) OpenStreams() int { return s.events.open() }
@@ -205,6 +220,10 @@ func (s *Server) describe(u *groupware.User, hosts []*groupware.Host) session {
 		"maxSizeUpload": l.FileBytes, "maxConcurrentUpload": maxUploads, "maxSizeRequest": maxRequestBytes, "maxConcurrentRequests": s.Requests,
 		"maxCallsInRequest": maxCalls, "maxObjectsInGet": maxObjectsInGet, "maxObjectsInSet": maxObjectsInSet, "collationAlgorithms": collate.Names(),
 	}}}
+	if s.push != nil {
+		out.Capabilities[capVAPID] = map[string]any{"applicationServerKey": s.push.Client.Signer.Public}
+	}
+
 	own := s.ownAccount(u)
 	out.Accounts, out.PrimaryAccounts = map[string]sessionAccount{u.Subject: own}, map[string]string{}
 

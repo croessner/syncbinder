@@ -44,7 +44,9 @@ type Verdict struct {
 	DisplayName                  string
 	Groups                       []string
 	// Scopes and Expires describe a token; a zero Expires is unknown.
-	Scopes  []string
+	Scopes []string
+	// Client is the program that got the token, if it is known.
+	Client  string
 	Expires time.Time
 	Cause   string
 }

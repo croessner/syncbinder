@@ -9,6 +9,7 @@ package config
 
 import (
 	"errors"
+	"net/netip"
 	"os"
 	"reflect"
 	"time"
@@ -114,6 +115,7 @@ type Tenant struct {
 	Listen          []Listen  `yaml:"listen"`
 	Login           Login     `yaml:"login"`
 	MailStore       MailStore `yaml:"mail_store"`
+	Push            Push      `yaml:"push"`
 	Limits          Limits    `yaml:"limits"`
 }
 
@@ -188,6 +190,28 @@ type MailStore struct {
 	SessionURL string     `yaml:"session_url"`
 	TLS        *ClientTLS `yaml:"tls"`
 	Timeout    Duration   `yaml:"timeout"`
+}
+
+// Push tells programs of changes while they do not run (RFC 8620, section 7.2).
+type Push struct {
+	// KeyFile holds the private key that names this server to push services
+	// (VAPID, RFC 8292). Without it there is no push.
+	KeyFile string `yaml:"key_file"`
+	Contact string `yaml:"contact"`
+	// Networks are those of push services that are not on the internet.
+	Networks []string   `yaml:"networks"`
+	TLS      *ClientTLS `yaml:"tls"`
+}
+
+// Prefixes returns the networks, which are checked.
+func (p Push) Prefixes() (all []netip.Prefix) {
+	for _, n := range p.Networks {
+		if v, err := netip.ParsePrefix(n); err == nil {
+			all = append(all, v)
+		}
+	}
+
+	return all
 }
 
 // Limits bound what one user can hold and do.

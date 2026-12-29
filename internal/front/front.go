@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -28,6 +29,7 @@ import (
 	"github.com/croessner/syncbinder/internal/jmapserver"
 	"github.com/croessner/syncbinder/internal/login"
 	"github.com/croessner/syncbinder/internal/metrics"
+	"github.com/croessner/syncbinder/internal/webpush"
 )
 
 const (
@@ -42,8 +44,8 @@ const (
 
 // Metrics are the counters of all tenants.
 type Metrics struct {
-	requests, logins, methods *metrics.Counter
-	seconds                   *metrics.Histogram
+	requests, logins, methods, pushes *metrics.Counter
+	seconds                           *metrics.Histogram
 }
 
 // NewMetrics registers the counters.
@@ -52,6 +54,7 @@ func NewMetrics(r *metrics.Registry) *Metrics {
 		requests: r.Counter("syncbinder_requests_total", "Requests of users, without event streams that are still open.", "tenant", "protocol", "status"),
 		logins:   r.Counter("syncbinder_logins_total", "Checked logins.", "tenant", "protocol", "way", "cause"),
 		methods:  r.Counter("syncbinder_jmap_methods_total", "Method calls of JMAP.", "tenant", "method", "result"),
+		pushes:   r.Counter("syncbinder_push_messages_total", "Messages to programs that do not run.", "tenant", "result"),
 		seconds: r.Histogram("syncbinder_request_seconds", "Time to answer a request, without event streams.",
 			[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}, "tenant", "protocol"),
 	}
@@ -74,6 +77,7 @@ type Front struct {
 	log      *slog.Logger
 	login    checker
 	mail     *jmapserver.MailStore
+	pushes   *webpush.Client
 	dav      map[string]*davserver.Server
 	// asking bounds those whose login is not checked yet, and places the
 	// others.
@@ -130,7 +134,15 @@ func New(s *groupware.Service, t *groupware.Tenant, c *config.Tenant, m *Metrics
 		}
 	}
 
+	push, err := f.push(k)
+	if err != nil {
+		f.Close()
+
+		return nil, err
+	}
+
 	f.JMAP = jmapserver.New(s, jmapserver.Options{
+		Tenant: t, Push: push,
 		PublicURL: f.origin(), Requests: c.Limits.ConcurrentPerUser, Streams: c.Limits.EventStreams, StreamsEach: c.Limits.EventStreamsPerUser, Mail: f.mail, Log: log,
 		Count: func(method, result string) {
 			m.methods.Inc(c.Name, strings.ToLower(strings.ReplaceAll(method, "/", ".")), strings.ToLower(result))
@@ -138,6 +150,35 @@ func New(s *groupware.Service, t *groupware.Tenant, c *config.Tenant, m *Metrics
 	})
 
 	return f, nil
+}
+
+// push prepares the messages to programs that do not run, nil without a key.
+func (f *Front) push(k *login.Checker) (*jmapserver.Push, error) {
+	c := f.settings.Push
+	if c.KeyFile == "" {
+		return nil, nil //nolint:nilnil // there is none
+	}
+
+	key, err := credfile.ReadFile(c.KeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("push.key_file: %w", err)
+	}
+
+	signer, err := webpush.ReadSigner(string(key), c.Contact)
+	if err != nil {
+		return nil, fmt.Errorf("push.key_file: %w", err)
+	}
+
+	t, err := credfile.Client(c.TLS, "")
+	if err != nil {
+		return nil, fmt.Errorf("push.tls: %w", err)
+	}
+
+	k.Key = signer.Derive("password mark")
+
+	f.pushes = webpush.NewClient(signer, c.Prefixes(), t)
+
+	return &jmapserver.Push{Client: f.pushes, Still: k.Still, Count: func(result string) { f.metrics.pushes.Inc(f.Tenant.Name, result) }}, nil
 }
 
 // End ends the event streams, which would go on for ever.
@@ -150,6 +191,10 @@ func (f *Front) Close() {
 
 	if f.mail != nil {
 		f.mail.Close()
+	}
+
+	if f.pushes != nil {
+		f.pushes.Close()
 	}
 }
 
