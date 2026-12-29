@@ -136,6 +136,7 @@ func TestSubmit(t *testing.T) {
 		{false, &submissionv1.SubmitResponse{Outcome: submissionv1.Outcome_OUTCOME_CONFLICT}, nil, submission.Lost, "OUTCOME_CONFLICT"},
 		{false, &submissionv1.SubmitResponse{}, nil, submission.Open, "an unknown answer"},
 		{false, nil, status.Error(codes.PermissionDenied, "secret detail"), submission.Postponed, "no answer: PermissionDenied"},
+		{false, nil, status.Error(codes.InvalidArgument, "secret detail"), submission.Refused, "no answer: InvalidArgument"},
 		{false, nil, status.Error(codes.Unavailable, "x"), submission.Open, "no answer: Unavailable"},
 	} {
 		s.early, s.answer = k.early, func(*submissionv1.Begin, []byte) (*submissionv1.SubmitResponse, error) { return k.answer, k.err }

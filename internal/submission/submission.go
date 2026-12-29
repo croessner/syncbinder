@@ -110,7 +110,9 @@ func (c *Client) Submit(ctx context.Context, j Job) (a Answer, text string) {
 
 		// SwitchPost answers these before it takes a job.
 		switch status.Code(err) {
-		case codes.InvalidArgument, codes.FailedPrecondition, codes.Unauthenticated, codes.PermissionDenied:
+		case codes.InvalidArgument: // it stays so
+			return Refused, text
+		case codes.FailedPrecondition, codes.Unauthenticated, codes.PermissionDenied:
 			return Postponed, text
 		default:
 			return Open, text

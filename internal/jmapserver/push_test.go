@@ -263,6 +263,25 @@ func TestPush(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	rest()
 	p.nothing(t)
+
+	// One that waited too long is left out, those after it are not.
+	p.status.Store(503)
+	f.ring("old")
+	f.srv.Rung(f.u.Account, "")
+	p.next(t)
+	time.Sleep(200 * time.Millisecond)
+	f.sql("UPDATE subscriptions SET alerts_at[1] = now() - interval '13 hours'")
+	f.ring("new")
+	p.status.Store(201)
+	rest()
+
+	if o := p.next(t); o["alertId"] != "new" {
+		t.Error(o)
+	}
+
+	time.Sleep(200 * time.Millisecond)
+	rest()
+	p.nothing(t)
 	f.call("PushSubscription/set", `{"update":{"$s":{"types":null}}}`).want("notUpdated = {}")
 	time.Sleep(200 * time.Millisecond)
 

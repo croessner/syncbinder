@@ -184,11 +184,16 @@ func (o *Office) send(ctx context.Context, m *store.Mail) time.Duration {
 	case submission.Refused:
 		m.Phase, m.Status = store.Ended, Failed
 	case submission.Lost:
-		// It may have been sent, so it is not sent again.
-		m.Phase = store.Ended
+		// It may have been sent, so it is not sent again. Whoever wrote it has to
+		// ask the recipient.
+		m.Phase, m.Status = store.Ended, Failed
 	default:
-		// After a week SwitchPost answers that it cannot say any more, and that
-		// is the end.
+		if time.Since(m.Created) > followed {
+			m.Phase, m.Status = store.Ended, Failed
+
+			return 0
+		}
+
 		return pause(m.Attempts, 5*time.Second, 15*time.Minute)
 	}
 

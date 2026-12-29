@@ -45,7 +45,7 @@ const (
 	pushMostly  = time.Hour // between attempts
 	pushCheck   = time.Hour // that a person may still log in
 	pushWaits   = 24 * time.Hour
-	alertWaits  = time.Hour
+	alertWaits  = 12 * time.Hour // after it rang
 )
 
 // Push is what web push needs.
@@ -265,6 +265,15 @@ func (p *pusher) tellNews(ctx context.Context, n *store.Subscription, now states
 	st := p.srv.service.Store
 	told, alerts, began := 0, len(n.Alerts), time.Now()
 
+	// Those that waited too long, for example for the push service, help nobody.
+	if late := slices.IndexFunc(n.Alerts, func(a store.Alert) bool { return time.Since(a.At) < alertWaits }); late != 0 {
+		if late < 0 {
+			late = len(n.Alerts)
+		}
+
+		n.Alerts, told = n.Alerts[late:], late
+	}
+
 	for _, m := range p.news(n, now) {
 		if time.Since(began) > pushLease/4 {
 			if err := st.Keep(ctx, p.tenant(), n, told, pushLease); err != nil {
@@ -314,7 +323,7 @@ type message struct {
 func (p *pusher) news(n *store.Subscription, now states) (all []message) {
 	if n.Types == nil || slices.Contains(n.Types, store.CalendarAlert) {
 		for _, a := range n.Alerts {
-			all = append(all, message{[]byte(a), alertWaits, true})
+			all = append(all, message{[]byte(a.Body), alertWaits - time.Since(a.At), true})
 		}
 	}
 

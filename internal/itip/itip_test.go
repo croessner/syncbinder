@@ -286,8 +286,11 @@ func TestTakeRequest(t *testing.T) {
 		}
 	}
 
-	if _, err := take(t, ben, Request, "mailto:desk@example.org", nil, `{"sentBy":"desk@example.org"}`); err != nil {
-		t.Error("sent for the organizer:", err)
+	// Anybody can write into a message that they send for somebody else.
+	for _, method := range []string{Request, Cancel} {
+		if _, err := take(t, ben, method, cleo, have, `{"sentBy":"cleo@example.net","sequence":9}`); !errors.Is(err, ErrStranger) {
+			t.Error(method, "sent for the organizer:", err)
+		}
 	}
 }
 

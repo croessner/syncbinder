@@ -331,6 +331,7 @@ CREATE TABLE subscriptions (
 	checked   timestamptz NOT NULL DEFAULT now(), -- that the person may still log in
 	failures  integer NOT NULL DEFAULT 0,
 	alerts    text[] NOT NULL DEFAULT '{}', -- that the program has to hear of
+	alerts_at timestamptz[] NOT NULL DEFAULT '{}', -- when each of them rang
 	due       timestamptz,
 	rest      timestamptz NOT NULL DEFAULT now(),
 	lease     timestamptz,

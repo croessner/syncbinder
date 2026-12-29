@@ -152,7 +152,7 @@ func TestOffice(t *testing.T) {
 		t.Errorf("%+v", b)
 	}
 
-	if l := state("lost"); l.Status != post.Pending {
+	if l := state("lost"); l.Status != post.Failed {
 		t.Errorf("%+v", l)
 	}
 
@@ -192,8 +192,16 @@ func TestOffice(t *testing.T) {
 	due()
 	run(func() bool { return state("gone").Phase == store.Ended })
 
-	if want := map[string]string{"good": "1.1 1.2 ", "open": "1.1 1.2 ", "bad": "5.1 ", "gone": "1.1 "}; len(changed) != len(want) || changed["good"] != want["good"] ||
-		changed["open"] != want["open"] || changed["bad"] != want["bad"] || changed["gone"] != want["gone"] {
+	// What cannot be handed over for days ends.
+	m.answers["never@example.net"] = []submission.Answer{submission.Postponed, submission.Postponed}
+
+	write("never")
+	run(func() bool { return state("never").Attempts == 1 })
+	storetest.Exec(t, db, `UPDATE mails SET due = now(), created = now() - interval '9 days' WHERE id = 'never'`)
+	run(func() bool { return state("never").Phase == store.Ended })
+
+	if want := map[string]string{"lost": "5.1 ", "never": "5.1 ", "good": "1.1 1.2 ", "open": "1.1 1.2 ", "bad": "5.1 ", "gone": "1.1 "}; len(changed) != len(want) || changed["good"] != want["good"] ||
+		changed["open"] != want["open"] || changed["bad"] != want["bad"] || changed["gone"] != want["gone"] || changed["lost"] != want["lost"] || changed["never"] != want["never"] {
 		t.Error(changed)
 	}
 

@@ -28,19 +28,38 @@ type Subscription struct {
 	States   map[string]map[string]string
 	Checked  time.Time
 	Failures int
-	// Alerts are CalendarAlert objects that the program has to hear of.
-	Alerts []string
+	// Alerts are those that the program has to hear of.
+	Alerts []Alert
 	// Lease is when somebody else may take it, and names whose turn it is.
 	Lease *time.Time
 }
 
-const subscriptionColumns = `s.id, s.login, s.account, s.calendars, s.contacts, s.device, s.url, s.public, s.auth, s.vapid, s.types, s.code, s.verified, s.expires, s.states, s.checked, s.failures, s.alerts, s.lease`
+// Alert is a CalendarAlert object, and when it rang.
+type Alert struct {
+	Body string
+	At   time.Time
+}
+
+const subscriptionColumns = `s.id, s.login, s.account, s.calendars, s.contacts, s.device, s.url, s.public, s.auth, s.vapid, s.types, s.code, s.verified, s.expires, s.states, s.checked, s.failures, s.alerts, s.alerts_at, s.lease`
 
 func scanSubscription(row pgx.CollectableRow) (*Subscription, error) {
 	s := &Subscription{}
 
-	return s, row.Scan(&s.ID, &s.Login, &s.Account, &s.Calendars, &s.Contacts, &s.Device, &s.URL, &s.Public, &s.Auth, &s.VAPID, &s.Types, &s.Code, &s.Verified,
-		&s.Expires, &s.States, &s.Checked, &s.Failures, &s.Alerts, &s.Lease)
+	var (
+		bodies []string
+		at     []time.Time
+	)
+
+	if err := row.Scan(&s.ID, &s.Login, &s.Account, &s.Calendars, &s.Contacts, &s.Device, &s.URL, &s.Public, &s.Auth, &s.VAPID, &s.Types, &s.Code, &s.Verified,
+		&s.Expires, &s.States, &s.Checked, &s.Failures, &bodies, &at, &s.Lease); err != nil {
+		return nil, err
+	}
+
+	for i, body := range bodies {
+		s.Alerts = append(s.Alerts, Alert{body, at[i]})
+	}
+
+	return s, nil
 }
 
 // Subscriptions returns those that a person made with the same login.
@@ -136,7 +155,7 @@ func (s *Store) TakeSubscriptions(ctx context.Context, tenant string, lease time
 // Keep prolongs the lease of a subscription and notes that the first alerts were
 // told. Without the lease it is ErrNotFound.
 func (s *Store) Keep(ctx context.Context, tenant string, n *Subscription, alerts int, lease time.Duration) error {
-	err := s.pool.QueryRow(ctx, `UPDATE subscriptions SET lease = now() + $5::interval, alerts = alerts[$6 + 1:]
+	err := s.pool.QueryRow(ctx, `UPDATE subscriptions SET lease = now() + $5::interval, alerts = alerts[$6 + 1:], alerts_at = alerts_at[$6 + 1:]
 		WHERE tenant = $1 AND account = $2 AND id = $3 AND lease = $4 RETURNING lease`, tenant, n.Account, n.ID, n.Lease, lease, alerts).Scan(&n.Lease)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
@@ -150,7 +169,7 @@ func (s *Store) Keep(ctx context.Context, tenant string, n *Subscription, alerts
 // alerts were told.
 func (s *Store) Told(ctx context.Context, tenant string, n *Subscription, alerts int, rest time.Duration, again bool) error {
 	_, err := s.pool.Exec(ctx, `UPDATE subscriptions SET lease = NULL, states = $4, failures = $5, checked = $6, rest = now() + $7::interval,
-		due = CASE WHEN $8 THEN now() ELSE due END, alerts = alerts[$9 + 1:] WHERE tenant = $1 AND account = $2 AND id = $3 AND lease = $10`,
+		due = CASE WHEN $8 THEN now() ELSE due END, alerts = alerts[$9 + 1:], alerts_at = alerts_at[$9 + 1:] WHERE tenant = $1 AND account = $2 AND id = $3 AND lease = $10`,
 		tenant, n.Account, n.ID, n.States, n.Failures, n.Checked, rest, again, alerts, n.Lease)
 
 	return wrap(err)

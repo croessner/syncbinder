@@ -32,8 +32,9 @@ var (
 type Edit struct{ Old, New Object }
 
 // Take finds out what a message changes. sender is the calendar address of the
-// person who proved to have sent it. stored are the events of the calendar with
-// the UID of the message.
+// person who proved to have sent it. That somebody sends for another person
+// (SENT-BY) is only a claim of the message, so it does not count. stored are the
+// events of the calendar with the UID of the message.
 func (s *Side) Take(method, sender string, events, stored []Object) ([]Edit, error) {
 	if len(events) == 0 {
 		return nil, ErrMessage
@@ -58,7 +59,7 @@ func (s *Side) Take(method, sender string, events, stored []Object) ([]Edit, err
 	switch {
 	case among(s.Own, from):
 		return nil, ErrOwn
-	case !maySpeak(events[0], from, sender):
+	case !Same(from, sender):
 		return nil, ErrStranger
 	case !slices.ContainsFunc(events, func(e Object) bool { return invited(e, s.Own) }):
 		return nil, ErrUninvited
@@ -89,12 +90,6 @@ func (b *book) take(method string, events []Object) ([]Edit, error) {
 	}
 
 	return b.edits, nil
-}
-
-// maySpeak reports whether a sender is the one that an address belongs to, or
-// whom the event names as the one who sends for them.
-func maySpeak(e Object, who, sender string) bool {
-	return Same(who, sender) || Same("mailto:"+jsobj.Text(e, "sentBy"), sender)
 }
 
 // book collects the edits of the events with one UID.
@@ -566,7 +561,7 @@ func (s *Side) answered(series, e Object, sender string) (Object, error) {
 	var from Object
 
 	People(e, func(p Object) {
-		if maySpeak(p, jsobj.Text(p, address), sender) {
+		if Same(jsobj.Text(p, address), sender) {
 			from = p
 		}
 	})
@@ -612,6 +607,9 @@ func (s *Side) note(o, reply, from Object) error {
 	if number < numberOf(o) && (reply["start"] == nil || !s.sameStart(reply, o)) {
 		return ErrStale
 	}
+
+	// An answer to a version that never was must not outdo later ones.
+	number = min(number, numberOf(o))
 
 	if last, _ := p["scheduleSequence"].(float64); number < last || number == last && stamp < jsobj.Text(p, "scheduleUpdated") {
 		return ErrStale

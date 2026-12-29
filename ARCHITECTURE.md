@@ -333,7 +333,7 @@ These are technical choices too, not confirmed one by one.
 **Messages that come in**
 
 - **ShardPost hands them over** through the administration of SyncBinder, with a token that is good for nothing else, after the mail has been delivered. What a script discarded, what lies in the junk mailbox and what goes to a public folder is not handed over. If SyncBinder does not answer, ShardPost tries again for three days, also after 401, 403 and 404, because an operator corrects those.
-- **Who is believed.** `From` is only a claim. A message from outside counts only if the mail server in front found that it passes DMARC, and the address in `From` is the organizer for an invitation, or the participant for an answer. Everything else is left to the person who reads the mail.
+- **Who is believed.** `From` is only a claim. A message from outside counts only if the mail server in front found that it passes DMARC, and the address in `From` is the organizer for an invitation, or the participant for an answer. That somebody sends for another person (`SENT-BY`) is only a claim of the message and does not count. Everything else is left to the person who reads the mail.
 - **Entered at once.** An invitation is entered into the default calendar, without an answer. The operator can switch that off (`invitations: ignore`). Changes and cancellations of events that are there are entered either way; a cancelled event stays and is marked. An older version or an older time stamp changes nothing.
 - **Answers** change the state of the person who gave them, and the other participants are not told by mail.
 
