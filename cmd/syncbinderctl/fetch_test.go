@@ -45,7 +45,7 @@ func (f *fixture) other() *httptest.Server {
 			return err
 		}
 
-		return w.Share(f.Context(), all[0], map[string]groupware.Rights{"o": groupware.MayReadItems})
+		return w.Share(f.Context(), all[0], map[string]groupware.Rights{store.PersonPrefix + "o": groupware.MayReadItems})
 	}); err != nil {
 		f.Fatal(err)
 	}
