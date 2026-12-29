@@ -147,9 +147,9 @@ Checked in the source of Nauthilus, the Director, ShardPost and SwitchPost.
 
 **Applied to decision 15.** These details follow from the findings and were not confirmed one by one:
 
-- The stable identifier is the unique ID from Nauthilus. Which attribute supplies it is configured in Nauthilus, for example `entryUUID` or `uid`. SyncBinder prescribes none and gets its own protocol entry there. The installation guide says to choose an attribute that never changes and is never given to another person. The account name may stand in only where that holds for it. Otherwise a successor could get the calendars of a predecessor.
+- The stable identifier is the unique ID from Nauthilus. Which attribute supplies it is configured in Nauthilus, for example `entryUUID` or `uid`. SyncBinder prescribes none and gets its own protocol entry there. The installation guide says to choose an attribute that never changes and is never given to another person. The account attribute may be configured as that attribute only where this holds for it. Otherwise a successor could get the calendars of a predecessor. SyncBinder never falls back to the account name by itself: if Nauthilus names no stable identifier, the login is refused as a temporary failure. In a joined installation the attribute must be the same for all protocols of all products and for the subject of a token.
 - SyncBinder gives each user an ID of its own and finds it by the tenant and the stable identifier.
-- To the outside, the JMAP account ID is the stable identifier, by the same rule as in ShardPost, so both name the same ID without asking each other. If the value is not a valid JMAP ID, JMAP is refused for that person, not CalDAV and CardDAV. Inside, the ID is never a key.
+- To the outside, the JMAP account ID is the stable identifier, by the same rule as in ShardPost, so both name the same ID without asking each other. The same limits hold: exactly one value, 1 to 255 of the characters allowed, and not `_public`, which ShardPost reserves. If the value breaks them, JMAP is refused for that person, not CalDAV and CardDAV. Inside, the ID is never a key.
 
 ## 3. How the parts work together
 
@@ -182,24 +182,78 @@ flowchart LR
 
 1. The tenant is fixed before the login is checked. Each listener of SyncBinder belongs to one tenant by configuration, and the Director has a backend pool for each. No field of a request names a tenant, so none can be forged.
 2. The Director checks the login with Nauthilus and passes the request on with the login data unchanged.
-3. SyncBinder checks the login with Nauthilus itself, for the same tenant, as ShardPost and SwitchPost do. For a token it also checks that it is meant for this server and carries the scope for calendars or contacts. It names the protocol and the address of the client, which it takes from the PROXY header of the Director. Otherwise Nauthilus would see every attack as coming from the Director. A successful check may be cached for a short time, separately for each tenant and protocol, and never beyond the end of a token.
-4. It finds the user by the tenant and the stable identifier (2.8). If either is missing, it refuses the request.
+3. SyncBinder checks the login with Nauthilus itself, for the same tenant, as ShardPost and SwitchPost do. For a token it also checks that it is meant for this server and carries the scope for calendars or contacts. It names the protocol and the address of the client, which it takes from the PROXY header of the Director. Otherwise Nauthilus would see every attack as coming from the Director. A successful check of a token may be cached for a short time, separately for each tenant and protocol, and never beyond the end of the token. A checked password is not cached, see 5.2.
+4. It finds the user by the tenant and the stable identifier (2.8). If either is missing, it refuses the request. For a token, the subject that Nauthilus wrote into it must equal the stable identifier that the lookup returns now, see 5.1.
 5. It checks the rights in one place, whichever protocol the request used. They decide not only on the calendar but also on what is visible of a private or secret event, in searches, changes and notices too.
 
 ### 3.3 Data
 
 - **One model.** JMAP, CalDAV and CardDAV read and write the same objects. Every table has the tenant in its key.
 - **One order of changes.** A change and its entry in the change log are written in one transaction. JMAP states and the sync tokens of CalDAV and CardDAV come from this log. Its numbers become visible in ascending order for each account, for example through a lock on the counter of the account. With plain sequences a client could miss a change of another instance for good. Deletions stay in the log. A client whose state is too old for it reads everything again.
+- **What the log records.** Changes of an object, and separately each time it enters or leaves a calendar or address book, with the collection and the DAV address it had there. A move is a removal in one collection and an addition in the other, while the object and its JMAP ID stay. Leaving one of several collections deletes nothing. A sync token belongs to one collection, a JMAP state to one account and data type.
 - **No silent overwriting.** Every write that names a state or an ETag is checked against the current one in the same transaction.
-- **Equal UIDs.** JMAP allows a UID once in an account, CalDAV and CardDAV once in a collection. Objects that conflict are never merged or replaced silently.
+- **Equal UIDs.** CalDAV and CardDAV allow a UID once in a collection. JMAP allows a contact UID once in an account ([RFC 9610](https://www.rfc-editor.org/rfc/rfc9610.html#section-3), section 3). For events ([draft](https://www.ietf.org/archive/id/draft-ietf-jmap-calendars-36.html#section-1.4.1), section 1.4.1) an account has either one event with the UID, or several that each stand for another single occurrence of a series, because somebody was invited to those only. These all have the same privacy. The transaction checks this. Objects that conflict are never merged or replaced silently.
+- **DAV address.** The address of an object in a collection is kept apart from the object. A DAV program sees all single occurrences with one UID as one resource, as CalDAV requires.
 - **No state in an instance.** Any instance can answer any request. What an instance caches can be lost.
 
-### 3.4 Invitations
+### 3.4 Time
+
+Checked against the current drafts for [JSCalendar](https://www.ietf.org/archive/id/draft-ietf-calext-jscalendarbis-23.html), its [conversion](https://www.ietf.org/archive/id/draft-ietf-calext-jscalendar-icalendar-33.html) and [JMAP Calendars](https://www.ietf.org/archive/id/draft-ietf-jmap-calendars-36.html), and against RFC 5545, RFC 4791 and RFC 7809.
+
+**What is stored**
+
+- An event keeps its local start, the name of its time zone from the IANA database, its duration and, if it differs, the zone of its end. "9:00 in Berlin" stays 9:00 in Berlin. The time in UTC is calculated from it and never the original.
+- An all-day event and an event without a zone keep none. Nobody's zone is added to them when they are written. A birthday stays on its date everywhere.
+- An event that a program wrote in UTC has the zone `Etc/UTC`.
+
+**Clock changes**
+
+- A series is calculated in the local time of its zone, only then converted. Its occurrences, exceptions and deletions are identified by that local time. What a DAV program writes in UTC or in another zone (`RECURRENCE-ID`, `EXDATE`, `RDATE`, `UNTIL`) is converted to it.
+- A local time that the change skips counts with the offset before the change: 2:30 becomes 3:30 that day, and the occurrence is not lost. A local time that occurs twice means the first one. Both standards say so, RFC 5545 after its erratum on section 3.3.10. The function `time.Date` of Go does not promise either, so SyncBinder has its own conversion.
+- Days and weeks of a duration follow the calendar, hours and minutes the clock. One day over a clock change is 23 or 25 hours, 24 hours are 24 hours.
+- Neither format can name the second of two equal local times within a series. An hourly series therefore has one occurrence fewer in that night.
+
+**Time zones of other programs**
+
+A DAV program sends the name of a zone and its own rules (`VTIMEZONE`). The IANA name is found in this order:
+
+1. The name is one from the IANA database, also an old one. It is kept as it is, and its rules count, not those that came along.
+2. The name contains one, as `/example.org/20250101_1/Europe/Berlin` does.
+3. The name is one of Windows, such as `W. Europe Standard Time`. The table of Unicode CLDR translates it.
+4. The rules that came along equal those of an IANA zone for the whole time the event covers. For a series without an end, the next ten years count.
+
+If nothing fits, a single event is stored in UTC, and a series is refused with an error that names the zone. Guessing would move appointments. The name and the rules as sent stay with the object in all cases and go back to DAV programs, as the conversion draft allows, until the zone of the event is changed.
+
+Answers to DAV programs always contain the rules of the zones they use. SyncBinder does not offer to leave them out (RFC 7809), because that needs a time zone service of its own.
+
+**Changing rules**
+
+- The rules come with the program. An operator can name a directory with newer ones, which is read at start and on reload. The version in use is shown in the administration and as a metric.
+- A change of rules changes no event, no state and no ETag, as the JMAP draft says. Only calculated times change.
+- The database holds a rough time span of each event for searching, wider by two days on both sides. It only preselects. Each instance then calculates exactly with its own rules. So a change of rules makes no search wrong, even while instances with different rules run side by side. No zone has ever moved by more than a day at once.
+- Free and busy times are calculated when they are asked for. Times of alerts are calculated ahead only for a short period, and again when the rules change.
+
+**Which zone counts for events without one**
+
+Searches, free and busy times and alerts need a point in time for these events too. The first of these that is set counts:
+
+1. the zone in the request, where the standard provides one: `timeZone` in JMAP, whose standard value is UTC, and `CALDAV:timezone` in a calendar query. Free and busy times ignore it.
+2. the zone of the calendar, which JMAP and CalDAV share,
+3. the zone of the owner of the calendar, not of the person who asks,
+4. the zone of the tenant, a required setting.
+
+Whether an event makes somebody busy at all is a property of the event, also for one that lasts all day.
+
+**Limits.** Events lie between the years 1900 and 2199. How many occurrences one request may calculate and how long a period it may cover are limited, and the JMAP session names the limits. Series in other than the Gregorian calendar are kept and returned, but not calculated; a request that would need it gets the error of the standard.
+
+**Tests.** Each rule is tested in both directions of the clock change, through JMAP and CalDAV: Berlin, New York (changes on other days than Europe), Sydney (seasons reversed), Lord Howe (half an hour), Kathmandu (offset with minutes), Apia (skipped a whole day in 2011), and a zone without changes. Further cases: a series over several changes with exceptions, an event over midnight and over the change, an all-day event seen from both sides of the date line, zones of Outlook, unknown zones, and two instances with different rules. The expected times are written down from the published rules, not calculated with the code under test.
+
+### 3.5 Invitations
 
 - Mail carries both directions: invitations and cancellations from outside come in and are answered, and SyncBinder's own go out and their answers come in. ShardPost passes all of these on, not only answers.
 - A message to be sent is stored in the same transaction as the event, with an ID of its own, and handed to SwitchPost afterwards. A failed instance loses none. SwitchPost must be able to recognize the ID, so that an uncertain handover is neither lost nor sent twice.
 - An answer changes only the state of the person who sent it, and only if it fits the event, its occurrence and its version. The time stamp in the answer decides between two answers to the same version, because mail can arrive in the wrong order.
-- Until milestone 3, SyncBinder does not announce to CalDAV clients that it sends invitations. A JMAP change that asks for a message to somebody is refused with the error of the standard, not saved silently.
+- Until milestone 3, SyncBinder does not announce to CalDAV clients that it sends invitations. A JMAP change that asks for a message to somebody is refused with `noSupportedScheduleMethods`, because the server can reach no address yet, and is not saved silently.
 
 ## 4. Choices and open questions
 
@@ -208,11 +262,11 @@ flowchart LR
 Technical choices that follow from the decisions. They were not confirmed one by one, and practice may correct them.
 
 - **Tenant.** The tenant name of Nauthilus holds. Each tenant has its own listener in SyncBinder, and one of the Director in front of it. One Director listener for several tenants can follow later. ShardPost stays as it is: an operator with several tenants gives each its own.
-- **JMAP account ID.** The stable identifier, see 2.8. A person without a mailbox has one too. JMAP through the Director still needs a mailbox until milestone 2, because its session comes from the mail store; CalDAV and CardDAV do not.
-- **Files.** The owner of a file is named by its ID: those of SyncBinder begin with a fixed prefix, by which the Director sends a download to it. An upload goes to the mail store, and SyncBinder fetches it from there with the login of the user when an object refers to it, as SwitchPost fetches messages. It keeps a copy in PostgreSQL.
-- **Alerts.** Milestone 1 stores alerts and delivers them to the programs, which show them. It sends no alerts by mail and no `calendarAlert`, and the documentation says so. Alerts by mail come with milestone 3.
+- **JMAP account ID.** The stable identifier, see 2.8. A person without a mailbox has one too. The Director builds a JMAP session without the mail store for it, see 5.3.
+- **Files.** The owner of a file is named by its ID: those of SyncBinder begin with a fixed prefix, by which the Director sends a download to it. An upload goes to the mail store if the login is good for mail, otherwise to SyncBinder, because a login for calendars alone must not reach the mail store. If an object refers to a file of the mail store, SyncBinder fetches it with the login of the user, as SwitchPost fetches messages, and keeps a copy in PostgreSQL. The other way does not exist: a mail cannot refer to a file of SyncBinder. The program gets `blobNotFound`, downloads the file and uploads it again. An ID is good only in the account it was uploaded to.
+- **Alerts.** Milestone 1 stores alerts and delivers them to the programs, which show them. It sends no alerts by mail and no `CalendarAlert`. The draft requires the latter of every server that names the capability for calendars (section 6.4), so milestone 1 supports the draft in part, and the documentation says so. Both come with milestone 3.
 - **Stored form.** JSCalendar and JSContact lead. What they cannot express stays in the object, in the properties that the conversion standards provide for it. The iCalendar or vCard text that a DAV program wrote is kept beside it and returned unchanged until the object is changed another way.
-- **Equal UIDs.** An event or contact can lie in several calendars or address books of an account, as JMAP provides. If a DAV program writes an object with a known UID into a second collection, it is added there if its content is the same, which also covers moving it by a copy and a deletion. If the content differs, the write is refused with the error of the standard (`no-uid-conflict`).
+- **Equal UIDs.** An event or contact can lie in several calendars or address books of an account, as JMAP provides. If a DAV program writes an object with a known UID into a second collection, it is added there if its content is the same, which also covers moving it by a copy and a deletion. Time stamps, the version number and the name of the program do not count in the comparison. If the content differs, the write is refused with 403 and an error element of SyncBinder's own; `no-uid-conflict` of the standard is only for a conflict within the collection. `COPY` and `MOVE` follow the same rule. An object in two collections is one object: a change in one shows in both, with a new ETag in both, and a deletion removes it from that collection only.
 - **News between instances.** An instance that commits a change tells the others through `NOTIFY` of PostgreSQL. That message is only a hint: each instance also reads the change counters regularly, so a lost one delays news and loses none.
 - **Backup.** The whole installation with the means of PostgreSQL. A tenant, a person, a calendar or an address book can be exported and read in again as iCalendar and vCard through the administration.
 - **Language and license.** Go and GPL-3.0-only, with the layout and tools of the sister projects.
@@ -245,7 +299,7 @@ A design for decisions 13, 18 and 19. The facts were read in the source of Nauth
 | Limited to calendars and contacts by | Scope | Area of the app password. The main password has no limit. |
 | SyncBinder asks Nauthilus | Introspection ([RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html)), then an identity lookup without a password for its own protocol | A password check for its own protocol |
 
-- The identity lookup gives account, groups and stable identifier the same way for both. The account of the token must be the one the lookup returns, otherwise the request is refused, as the Director does.
+- The identity lookup gives account, groups and stable identifier the same way for both. The account of the token must be the one the lookup returns, as the Director checks. That is not enough: if an account name passes to another person, an old token of the former one would open the data of the new one. So the subject of the token (`sub`), which is the stable identifier at the time of the login, must also equal the one the lookup returns. A token without a person is refused. The Director gets the same check.
 - SyncBinder hands a password on as it came and does not look at its form.
 - An operator can switch off either way for each protocol. Refusing the main password and accepting app passwords only is a rule for Nauthilus, not for SyncBinder.
 - The login never becomes part of a log, an error or a trace.
@@ -256,6 +310,8 @@ A design for decisions 13, 18 and 19. The facts were read in the source of Nauth
 
 Nauthilus has app passwords since 4.3.5 (`server/docs/app_passwords.md`): random, recognized by their form, limited to areas, created with a second factor, each revocable alone. They bypass its password caches, and the browser login refuses them. An area is a configured list of protocol names. SyncBinder needs an area with its three names, which is configuration only.
 
+**No cache.** A revoked app password must stop working at once, which is why Nauthilus does not cache it. SyncBinder does not cache a checked password either. The Director does so today, for 30 seconds unless configured otherwise. From 4.4.0 on Nauthilus says in its answer whether it may be cached, and both follow that. Until then the documentation says to switch off that cache in the Director where app passwords are used.
+
 One gap concerns JMAP. The Director asks once, for `jmap`. A password for the calendar area alone is refused there. Until 4.4.0 a person who uses JMAP with an app password needs one for both areas. CalDAV and CardDAV are not affected.
 
 ### 5.3 The Director
@@ -263,15 +319,17 @@ One gap concerns JMAP. The Director asks once, for `jmap`. A password for the ca
 | Part | Today | Needed |
 |---|---|---|
 | CalDAV and CardDAV | Not forwarded | Two trees, `/caldav/` and `/carddav/`, each with its own principals, so that the first part of the path decides the protocol. `/.well-known/caldav` and `/.well-known/carddav` lead there. |
-| Finding the login server | Only its MCP endpoint serves RFC 9728 metadata. The JMAP listener sends a `Bearer` challenge without `resource_metadata`. | Metadata for each entrance (`/.well-known/jmap`, `/caldav/`, `/carddav/`), and the reference to it in every 401. Served without a login, built from configuration. |
-| Resource of a token | One `required_resource` for each listener | A list: the whole server and each entrance |
+| Finding the login server | Only its MCP endpoint serves RFC 9728 metadata. The JMAP listener sends a `Bearer` challenge without `resource_metadata`. | Metadata for every address below the entrances, and the reference to it in every 401. Served without a login. The public name of the server comes from configuration, never from a header of the request. |
+| Resource of a token | One `required_resource` for each listener | For each entrance two: the common one of the whole server, and its own. A token for `/caldav/` is not good at `/carddav/` or for JMAP. |
+| JMAP without mail | The session, methods of the core and the event stream always need the mail store | All three work without it if the login is not good for mail or the person has no mailbox. The session then comes from the products that remain. |
+| Identity | Compares the account name of a token with the lookup | Compares the stable identifier too, see 5.1 |
 | Scope of a token | One `required_scope` for the JMAP listener | One set for each product. A request goes only to products whose scope the token has. Without the scope for mail, no call reaches the mail store. |
 | App password | One protocol name for each check | Several, see 5.4 |
-| Files | Every download goes to the mail store | A download goes to the service whose prefix the ID has |
+| Files | Every upload and download goes to the mail store | A download goes to the service whose prefix the ID has. An upload goes to the mail store, or to SyncBinder if the login is not good for mail. |
 
-**One token, several entrances.** The metadata must name exactly the address the program asked for (RFC 9728, section 3.3), so each entrance has its own. A program that follows only RFC 9728 and [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html) asks for a token for that entrance, which is then good there and nowhere else. A program that follows the draft takes the matching entry of the published list, `https://<host>/`, and needs one token for everything.
+**One token, several entrances.** The metadata must name exactly the address the program asked for (RFC 9728, section 3.3), also for an address deep in a calendar. So the Director writes the metadata for each address when asked. Tokens exist only for the resources that are configured: the common one, `https://<host>/`, and the entrances. A program that follows only RFC 9728 and [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html) and starts at an entrance (`/.well-known/jmap`, `/caldav/`, `/carddav/`) gets a token that is good there and nowhere else. If it starts deeper, it gets none and has to be given the entrance. A program that follows the draft takes the longest matching entry of the published list. Therefore only the common resource is published, and one token is enough for everything.
 
-**Checks stay double.** The Director decides where a request goes. SyncBinder checks resource and scope itself and does not rely on it.
+**Checks stay double.** The Director decides where a request goes. SyncBinder checks resource and scope itself, by the same rule for each entrance, and does not rely on it. ShardPost and SwitchPost compare with one configured resource, so behind such a Director they need the common one, and a token for the JMAP entrance alone does not open the mail. If that is wanted, both need the second resource too.
 
 ### 5.4 Nauthilus 4.4.0
 
@@ -279,16 +337,17 @@ One gap concerns JMAP. The Director asks once, for `jmap`. A password for the ca
 |---|---|---|
 | Several readers of one resource | A resource has exactly one owner, and only the owner may introspect its tokens. Director, ShardPost, SwitchPost and SyncBinder would have to share one client and its secret. | A client may be named as reader of a resource (`token_introspection.reads`). It may introspect its tokens and nothing more. The owner still decides who may request the resource. |
 | Published resources | The metadata of the login server has no `protected_resources` | The list from RFC 9728, section 4. A resource appears in it only if its owner is configured to publish it. Off by default. |
-| App password for several products | A check names one protocol | A check may name further protocols. It succeeds if the password is good for at least one, and the answer lists those it is good for. It counts as one attempt. A caller that names one protocol gets today's answer, so an older product never opens more than before. |
+| App password for several products | A check names one protocol | A check may name further protocols. It succeeds if the password is good for at least one, and the answer lists those it is good for. It counts as one attempt. A caller that names one protocol gets today's answer, so an older product never opens more than before. The answer also says whether it may be cached. |
 | Registration for calendar and contacts programs | Open registration ([RFC 7591](https://www.rfc-editor.org/rfc/rfc7591.html)) exists, off by default, profile `mail-client-v1` | The scopes are configuration. A second profile covers what the draft asks beyond that, see below. |
 
-The first and the third are needed for separate credentials and for JMAP with a calendar password. Milestone 1 does not wait for either: until 4.4.0 the products can share one introspection client.
+**What depends on it.** The work on milestone 1 starts with 4.3.5. Until 4.4.0 the products can share one introspection client. JMAP with an app password for calendars alone needs the third part and the changes in the Director. It is part of milestone 1 and counts as finished only when it works with both.
 
-**The second registration profile** (`open-client-v1`, off by default; the first profile keeps its behavior):
+**The second registration profile** (`open-client-v1`, off by default; the first profile keeps its behavior). The profile holds from registration to the last refresh: when a stored client is read, at the login, the consent, the exchange, the refresh and the introspection. A tenant has one profile for new registrations. Clients that are registered already keep theirs.
 
 - Accepts `client_uri`, `logo_uri`, `tos_uri` and `policy_uri`, which the first refuses, although the draft wants programs to send them. They are bounded, escaped when shown, and never fetched by the server.
 - Accepts redirect addresses with a private scheme that contains a dot, such as `com.example.app:/callback`, which programs on phones use. The first allows loopback addresses only.
 - Leaves out scopes that are not offered and names the granted ones in its answer, instead of refusing the registration.
+- Does not require the scope `openid`, which the first does.
 - Always asks for consent and says there that nobody has verified the program. `skip_consent` is not allowed with it.
 - Forgives a lost answer when a refresh token is renewed. Today the old token is used up at once, and a repeated request revokes the login. With this profile a repeated request with the previous token gets the same new token until the new one, or the access token issued with it, is first used. After that the old rule applies. The time for it is limited as well.
 
@@ -304,8 +363,8 @@ What the draft asks and Nauthilus has: proof keys (PKCE) with `S256`, public cli
 
 | No. | Content | Needed in other products |
 |---|---|---|
-| 1 | Foundation: PostgreSQL, tenants, login with tokens and passwords through Nauthilus, a person's own calendars and address books over CalDAV, CardDAV and JMAP | The Director passes CalDAV and CardDAV on, serves the metadata of RFC 9728, checks scopes for each product and finds the owner of a file, see 5.3. Nauthilus 4.4.0, see 5.4 |
-| 2 | Working together: sharing, delegation, free and busy times | Accounts, also for people without a mailbox, free and busy times and notices about shares in the Director, see 2.2. A share with a person or group works by exact name through Nauthilus today; searching for them needs an addition there, see 2.6 |
+| 1 | Foundation: PostgreSQL, tenants, login with tokens and passwords through Nauthilus, a person's own calendars and address books over CalDAV, CardDAV and JMAP | The Director passes CalDAV and CardDAV on, serves the metadata of RFC 9728, checks scopes for each product, serves JMAP without a mailbox and finds the owner of a file, see 5.3. Nauthilus 4.4.0, see 5.4 |
+| 2 | Working together: sharing, delegation, free and busy times | Shared accounts, free and busy times and notices about shares in the Director, see 2.2. A share with a person or group works by exact name through Nauthilus today; searching for them needs an addition there, see 2.6 |
 | 3 | Invitations and alerts by mail | Submission through SwitchPost. ShardPost passes incoming invitations, cancellations and answers on |
 | 4 | Rooms, address book of the organization, task lists, import of existing data | Names and addresses of all people from Nauthilus, which lists account names only today |
 
