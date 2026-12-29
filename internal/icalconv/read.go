@@ -16,8 +16,10 @@ import (
 
 	"github.com/croessner/syncbinder/internal/caltime"
 	"github.com/croessner/syncbinder/internal/contentline"
+	"github.com/croessner/syncbinder/internal/jcal"
 	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/jsschema"
 	"github.com/croessner/syncbinder/internal/recur"
 )
 
@@ -77,7 +79,7 @@ func (c *Converter) Read(text string) ([]Object, error) {
 	}
 
 	for _, o := range objects {
-		put(o, "prodId", contentline.Unescape(all[0].Value("PRODID")))
+		jsobj.Put(o, "prodId", contentline.Unescape(all[0].Value("PRODID")))
 
 		if err := c.validate(o); err != nil {
 			return nil, err
@@ -200,14 +202,14 @@ func (c *Converter) readAll(events []*contentline.Component, find lookup) ([]Obj
 	// All occurrences have the same privacy; the strictest one wins.
 	strict := slices.MaxFunc(all, func(a, b Object) int { return strictness(a) - strictness(b) })
 	for _, o := range all {
-		put(o, "privacy", str(strict, "privacy"))
+		jsobj.Put(o, "privacy", jsobj.Text(strict, "privacy"))
 	}
 
 	return all, nil
 }
 
 func strictness(o Object) int {
-	return slices.Index([]string{"", "public", "private", "secret"}, str(o, "privacy"))
+	return slices.Index([]string{"", "public", "private", "secret"}, jsobj.Text(o, "privacy"))
 }
 
 // event reads a VEVENT.
@@ -216,7 +218,7 @@ type event struct {
 	conv  *Converter
 	comp  *contentline.Component
 	find  lookup
-	start value
+	start jcal.Time
 	zone  place // no name means none
 
 	overrides Object
@@ -224,7 +226,7 @@ type event struct {
 
 // A moment is a time of the event with the zone that it is given in.
 type moment struct {
-	value
+	jcal.Time
 	zone place
 }
 
@@ -234,11 +236,11 @@ func (e *event) moment(p *contentline.Property, v string) (moment, error) {
 		return moment{}, err
 	}
 
-	m := moment{value: t}
+	m := moment{Time: t}
 
 	switch tzid := p.Param("TZID"); {
-	case t.date:
-	case t.utc:
+	case t.Date:
+	case t.UTC:
 		m.zone = e.conv.place(caltime.UTC)
 	case tzid != "":
 		m.zone, err = e.find(tzid)
@@ -250,11 +252,11 @@ func (e *event) moment(p *contentline.Property, v string) (moment, error) {
 func (m moment) at() time.Time {
 	switch {
 	case m.zone.own != nil:
-		return m.zone.own.in(m.local)
+		return m.zone.own.in(m.Local)
 	case m.zone.loc != nil:
-		return m.local.In(m.zone.loc)
+		return m.Local.In(m.zone.loc)
 	default:
-		return m.local.In(time.UTC)
+		return m.Local.In(time.UTC)
 	}
 }
 
@@ -262,10 +264,10 @@ func (m moment) at() time.Time {
 // means another moment, because the clock shows it twice.
 func (e *event) here(m moment) (caltime.Local, bool) {
 	switch {
-	case m.date && !e.start.date:
-		return m.local + e.start.local.Clock(), true
+	case m.Date && !e.start.Date:
+		return m.Local + e.start.Local.Clock(), true
 	case m.zone.name == "" || e.zone.name == "" || m.zone.name == e.zone.name && m.zone.own == nil:
-		return m.local, true
+		return m.Local, true
 	}
 
 	l := caltime.Of(m.at(), e.zone.loc)
@@ -300,7 +302,7 @@ func (c *Converter) readEvent(comp *contentline.Component, find lookup) (*event,
 
 	for _, inner := range comp.Components {
 		if inner.Name != "VALARM" && inner.Name != "VLOCATION" && inner.Name != "PARTICIPANT" {
-			e.component = append(e.component, componentToJCal(inner))
+			e.component = append(e.component, jcal.Component(inner))
 		}
 	}
 
@@ -325,7 +327,7 @@ var simple = map[string]func(*event, contentline.Property){
 	"SUMMARY": func(e *event, p contentline.Property) {
 		if e.o["title"] == nil {
 			e.o["title"] = contentline.Unescape(p.Value)
-			put(e.o, "locale", p.Param("LANGUAGE"))
+			jsobj.Put(e.o, "locale", p.Param("LANGUAGE"))
 			e.rest("title", p, "LANGUAGE")
 		}
 	},
@@ -337,7 +339,7 @@ var simple = map[string]func(*event, contentline.Property){
 		}
 	},
 	"CONCEPT": func(e *event, p contentline.Property) {
-		if !jscal.IsURI(p.Value) {
+		if !jsschema.IsURI(p.Value) {
 			e.keep(p)
 
 			return
@@ -353,7 +355,7 @@ var simple = map[string]func(*event, contentline.Property){
 			e.keep(p)
 		}
 	},
-	"COLOR":    func(e *event, p contentline.Property) { put(e.o, "color", contentline.Unescape(p.Value)) },
+	"COLOR":    func(e *event, p contentline.Property) { jsobj.Put(e.o, "color", contentline.Unescape(p.Value)) },
 	"SEQUENCE": func(e *event, p contentline.Property) { e.integer("sequence", p, 1<<53-1) },
 	"PRIORITY": func(e *event, p contentline.Property) { e.integer("priority", p, 9) },
 	"STATUS": func(e *event, p contentline.Property) {
@@ -380,17 +382,17 @@ var simple = map[string]func(*event, contentline.Property){
 		e.rest(jsobj.Pointer("relatedTo", uid), p, "RELTYPE")
 	},
 	"CONFERENCE": func(e *event, p contentline.Property) {
-		if !jscal.IsURI(p.Value) {
+		if !jsschema.IsURI(p.Value) {
 			e.keep(p)
 
 			return
 		}
 
 		o := Object{"uri": p.Value}
-		put(o, "name", p.Param("LABEL"))
+		jsobj.Put(o, "name", p.Param("LABEL"))
 
 		if f := p.ParamValues("FEATURE"); f != nil {
-			o["features"] = setOf(lower(f))
+			o["features"] = jsobj.Set(lower(f))
 		}
 
 		key := e.add("virtualLocations", p.Param("JSID"), p.Value, o)
@@ -402,7 +404,7 @@ var classes = map[string]string{"PUBLIC": "public", "PRIVATE": "private", "CONFI
 
 func relationOf(p contentline.Property) Object {
 	if types := p.ParamValues("RELTYPE"); types != nil {
-		return Object{"relation": setOf(lower(types))}
+		return Object{"relation": jsobj.Set(lower(types))}
 	}
 
 	return Object{}
@@ -446,20 +448,20 @@ func (e *event) times() error {
 		return err
 	}
 
-	e.start, e.zone = m.value, m.zone
+	e.start, e.zone = m.Time, m.zone
 
 	// A zone that only its own rules describe: the event is kept in UTC.
 	if m.zone.own != nil {
-		e.start.local = caltime.Of(m.at(), time.UTC)
+		e.start.Local = caltime.Of(m.at(), time.UTC)
 		e.zone = e.conv.place(caltime.UTC)
 	}
 
-	e.o["start"] = e.start.local.String()
-	put(e.o, "timeZone", e.zone.name)
+	e.o["start"] = e.start.Local.String()
+	jsobj.Put(e.o, "timeZone", e.zone.name)
 	e.rest("start", *p)
 
 	switch {
-	case e.start.date:
+	case e.start.Date:
 		e.o["showWithoutTime"] = true
 	case strings.EqualFold(e.comp.Value("SHOW-WITHOUT-TIME"), "TRUE"):
 		e.o["showWithoutTime"] = true
@@ -489,7 +491,7 @@ func (e *event) length() error {
 		return nil
 	}
 
-	if e.start.date {
+	if e.start.Date {
 		e.o["duration"] = "P1D"
 	}
 
@@ -497,12 +499,12 @@ func (e *event) length() error {
 }
 
 func (e *event) end(p *contentline.Property, m moment) error {
-	if m.date != e.start.date {
+	if m.Date != e.start.Date {
 		return invalid("DTEND", "not of the same kind as DTSTART")
 	}
 
-	if m.date {
-		d := caltime.DaysBetween(e.start.local, m.local)
+	if m.Date {
+		d := caltime.DaysBetween(e.start.Local, m.Local)
 		if d.Negative || d.Days == 0 {
 			d = caltime.Duration{Days: 1}
 		}
@@ -515,9 +517,9 @@ func (e *event) end(p *contentline.Property, m moment) error {
 	var d caltime.Duration
 
 	if e.zone.name == "" || m.zone.name == "" {
-		d = caltime.Between(e.start.local, nil, m.local, nil)
+		d = caltime.Between(e.start.Local, nil, m.Local, nil)
 	} else {
-		d = caltime.Duration{Seconds: int64(m.at().Sub(e.start.local.In(e.zone.loc)) / time.Second)}
+		d = caltime.Duration{Seconds: int64(m.at().Sub(e.start.Local.In(e.zone.loc)) / time.Second)}
 		d.Negative = d.Seconds < 0
 	}
 
@@ -536,7 +538,7 @@ func (e *event) end(p *contentline.Property, m moment) error {
 	}
 
 	end := Object{"name": "dtend"}
-	if left := parameters(*p, silent...); left != nil {
+	if left := jcal.Parameters(*p, silent...); left != nil {
 		end["parameters"] = left
 	}
 
@@ -574,7 +576,7 @@ func (e *event) places() {
 
 	if len(rooms) > 0 {
 		if derived(location) {
-			put(e.o, "mainLocationId", rooms[contentline.Unescape(location.Value)])
+			jsobj.Put(e.o, "mainLocationId", rooms[contentline.Unescape(location.Value)])
 
 			location = nil
 		}
@@ -585,7 +587,7 @@ func (e *event) places() {
 	}
 
 	o := Object{}
-	put(o, "coordinates", geo(point))
+	jsobj.Put(o, "coordinates", geo(point))
 
 	p := point
 
@@ -610,11 +612,11 @@ func (e *event) places() {
 // something else.
 func identity(c *contentline.Component) (key string, other bool) {
 	uid := contentline.Unescape(c.Value("UID"))
-	if id := contentline.Unescape(c.Value("JSID")); jscal.IsID(id) {
+	if id := contentline.Unescape(c.Value("JSID")); jsschema.IsID(id) {
 		return id, uid != "" && uid != id
 	}
 
-	if jscal.IsID(uid) {
+	if jsschema.IsID(uid) {
 		return uid, false
 	}
 
@@ -642,7 +644,7 @@ func (e *event) room(c *contentline.Component) (key, name string) {
 			}
 		case "GEO":
 			if t.o["coordinates"] == nil {
-				put(t.o, "coordinates", geo(&p))
+				jsobj.Put(t.o, "coordinates", geo(&p))
 			}
 		case "JSID", "JSPROP":
 		case "UID":
@@ -658,13 +660,13 @@ func (e *event) room(c *contentline.Component) (key, name string) {
 
 	e.inner(t, c)
 
-	return e.add("locations", id, c.String(), t.finish()), str(t.o, "name")
+	return e.add("locations", id, c.String(), t.finish()), jsobj.Text(t.o, "name")
 }
 
 // inner preserves the components in a component and adds its extensions.
 func (e *event) inner(t *part, c *contentline.Component) {
 	for _, inner := range c.Components {
-		t.component = append(t.component, componentToJCal(inner))
+		t.component = append(t.component, jcal.Component(inner))
 	}
 
 	e.extensions(c, t.o)
@@ -706,7 +708,7 @@ func (e *event) alarms() {
 
 		key, relations := e.alarm(c)
 		if key == "" {
-			e.component = append(e.component, componentToJCal(c))
+			e.component = append(e.component, jcal.Component(c))
 
 			continue
 		}
@@ -728,7 +730,7 @@ func (e *event) alarms() {
 		}
 
 		if len(to) > 0 {
-			object(e.o["alerts"], key)["relatedTo"] = to
+			jsobj.Inner(e.o["alerts"], key)["relatedTo"] = to
 		}
 	}
 }
@@ -776,7 +778,7 @@ func triggerOf(p *contentline.Property) (Object, bool) {
 	}
 
 	if t, err := parseTime(p.Value); err == nil {
-		return Object{"@type": "AbsoluteTrigger", "when": stamp(t.local)}, !t.date
+		return Object{"@type": "AbsoluteTrigger", "when": jcal.Stamp(t.Local)}, !t.Date
 	}
 
 	d, err := caltime.ParseDuration(p.Value, true)
@@ -868,7 +870,7 @@ func (e *event) date(p *contentline.Property, v string) error {
 		patch["duration"] = d.String()
 	}
 
-	if old, ok := object(e.overrides, l.String())["excluded"]; !ok || old != true {
+	if old, ok := jsobj.Inner(e.overrides, l.String())["excluded"]; !ok || old != true {
 		e.patch(l, patch)
 	}
 
@@ -884,22 +886,22 @@ func (e *event) patch(l caltime.Local, patch Object) {
 }
 
 // until sets the end of the rule in the local time of the event.
-func (e *event) until(o Object, end value) error {
+func (e *event) until(o Object, end jcal.Time) error {
 	switch {
-	case end.date && !e.start.date:
-		end.local += caltime.Date(1970, 1, 1, 23, 59, 59)
-	case end.utc && e.zone.name != "" && !e.start.date:
-		l, err := e.last(o, end.local.In(time.UTC))
+	case end.Date && !e.start.Date:
+		end.Local += caltime.Date(1970, 1, 1, 23, 59, 59)
+	case end.UTC && e.zone.name != "" && !e.start.Date:
+		l, err := e.last(o, end.Local.In(time.UTC))
 		if err != nil {
 			return err
 		}
 
-		end.local = l
-	case e.start.date:
-		end.local = end.local.Midnight()
+		end.Local = l
+	case e.start.Date:
+		end.Local = end.Local.Midnight()
 	}
 
-	o["until"] = end.local.String()
+	o["until"] = end.Local.String()
 
 	return nil
 }
@@ -920,7 +922,7 @@ func (e *event) last(o Object, end time.Time) (caltime.Local, error) {
 		return l, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
-	i, err := recur.New(*r, e.start.local)
+	i, err := recur.New(*r, e.start.Local)
 	if err != nil {
 		return l, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
@@ -972,20 +974,20 @@ func (e *event) recurrence(base *event) (caltime.Local, error) {
 	}
 
 	if m.zone.own != nil {
-		m.local = caltime.Of(m.at(), time.UTC)
+		m.Local = caltime.Of(m.at(), time.UTC)
 	}
 
-	e.o["recurrenceId"] = m.local.String()
-	put(e.o, "recurrenceIdTimeZone", m.zone.name)
+	e.o["recurrenceId"] = m.Local.String()
+	jsobj.Put(e.o, "recurrenceIdTimeZone", m.zone.name)
 
-	return m.local, nil
+	return m.Local, nil
 }
 
 // override adds an occurrence that differs.
 func (e *event) override(id caltime.Local, other *event) {
 	// Whether DTEND or DURATION gave the length is no difference.
 	for _, one := range []*event{e, other} {
-		if d := object(one.converted, "duration"); d != nil && d["parameters"] == nil {
+		if d := jsobj.Inner(one.converted, "duration"); d != nil && d["parameters"] == nil {
 			delete(one.converted, "duration")
 		}
 	}

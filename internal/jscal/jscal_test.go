@@ -9,6 +9,7 @@ import (
 
 	"github.com/croessner/syncbinder/internal/caltime"
 	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/jsschema"
 )
 
 func zones(t *testing.T) *caltime.Zones {
@@ -91,7 +92,7 @@ func TestValidate(t *testing.T) {
 		`"recurrenceOverrides":{"2026-04-01T00:00:00":{"priority":11}}`:                   "recurrenceOverrides/2026-04-01T00:00:00/priority",
 		`"recurrenceOverrides":{"2026-04-01T00:00:00":{"links/a/title":"x"}}`:             "recurrenceOverrides/2026-04-01T00:00:00",
 	} {
-		var p *PropertyError
+		var p *jsschema.PropertyError
 		if err := Validate(event1(t, bad), z); !errors.As(err, &p) || p.Property != property {
 			t.Errorf("%s: %v, want %s", bad, err, property)
 		}

@@ -5,6 +5,7 @@
 package icalconv
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/croessner/syncbinder/internal/caltime"
 	"github.com/croessner/syncbinder/internal/contentline"
+	"github.com/croessner/syncbinder/internal/jcal"
 	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
 )
@@ -21,7 +23,7 @@ import (
 func (c *Converter) calendar(product string) *contentline.Component {
 	cal := &contentline.Component{Name: "VCALENDAR"}
 	cal.Add("VERSION", "2.0")
-	cal.Add("PRODID", contentline.Escape(cmpOr(product, c.ProdID)))
+	cal.Add("PRODID", contentline.Escape(cmp.Or(product, c.ProdID)))
 
 	return cal
 }
@@ -31,7 +33,7 @@ func (c *Converter) calendar(product string) *contentline.Component {
 func (c *Converter) Write(events ...Object) (string, error) {
 	product := ""
 	if len(events) > 0 {
-		product = str(events[0], "prodId")
+		product = jsobj.Text(events[0], "prodId")
 	}
 
 	var (
@@ -99,7 +101,7 @@ func onlyDates(e Object) bool {
 			return false
 		}
 
-		d, _ := caltime.ParseDuration(str(o, "duration"), false)
+		d, _ := caltime.ParseDuration(jsobj.Text(o, "duration"), false)
 
 		return d.Seconds == 0 && o["timeZone"] == nil && o["showWithoutTime"] != false
 	}
@@ -108,12 +110,12 @@ func onlyDates(e Object) bool {
 		return false
 	}
 
-	if v, ok := object(e, "recurrenceRule")["until"]; ok && !midnight(v) {
+	if v, ok := jsobj.Inner(e, "recurrenceRule")["until"]; ok && !midnight(v) {
 		return false
 	}
 
-	for _, id := range keys(e["recurrenceOverrides"]) {
-		if !midnight(id) || !whole(object(e["recurrenceOverrides"], id)) {
+	for _, id := range jsobj.Keys(e["recurrenceOverrides"]) {
+		if !midnight(id) || !whole(jsobj.Inner(e["recurrenceOverrides"], id)) {
 			return false
 		}
 	}
@@ -126,8 +128,8 @@ func otherZones(e Object) bool {
 		return true
 	}
 
-	for _, id := range keys(e["recurrenceOverrides"]) {
-		o := object(e["recurrenceOverrides"], id)
+	for _, id := range jsobj.Keys(e["recurrenceOverrides"]) {
+		o := jsobj.Inner(e["recurrenceOverrides"], id)
 		if o["timeZone"] != nil || o["endTimeZone"] != nil {
 			return true
 		}
@@ -141,11 +143,11 @@ func otherZones(e Object) bool {
 }
 
 func when(name string, l caltime.Local, f form, zone any) contentline.Property {
-	p := contentline.Property{Name: name, Value: basic(l)}
+	p := contentline.Property{Name: name, Value: jcal.Basic(l)}
 
 	switch z, _ := zone.(string); {
 	case f == dates:
-		p.Value = basicDate(l)
+		p.Value = jcal.BasicDate(l)
 
 		return p.With("VALUE", "DATE")
 	case f == inUTC || z == caltime.UTC:
@@ -186,13 +188,13 @@ func (c *Converter) writeSeries(e Object, zones zoneSet) ([]*contentline.Compone
 
 	all := []*contentline.Component{main}
 
-	for _, id := range keys(e["recurrenceOverrides"]) {
+	for _, id := range jsobj.Keys(e["recurrenceOverrides"]) {
 		l, err := caltime.ParseLocal(id)
 		if err != nil {
 			return nil, fmt.Errorf("event: recurrence id: %w", err)
 		}
 
-		patch := object(e["recurrenceOverrides"], id)
+		patch := jsobj.Inner(e["recurrenceOverrides"], id)
 		if patch["excluded"] == true {
 			main.Append(when("EXDATE", l, f, e["timeZone"]))
 
@@ -232,20 +234,20 @@ func (c *Converter) writeSeries(e Object, zones zoneSet) ([]*contentline.Compone
 }
 
 func (c *Converter) until(e, r Object, f form) string {
-	l, err := caltime.ParseLocal(str(r, "until"))
+	l, err := caltime.ParseLocal(jsobj.Text(r, "until"))
 	if err != nil {
 		return ""
 	}
 
 	switch f {
 	case dates:
-		return basicDate(l)
+		return jcal.BasicDate(l)
 	case floating:
-		return basic(l)
+		return jcal.Basic(l)
 	default:
-		loc, _ := c.Zones.Get(str(e, "timeZone"))
+		loc, _ := c.Zones.Get(jsobj.Text(e, "timeZone"))
 
-		return basicUTC(l.In(loc))
+		return jcal.BasicUTC(l.In(loc))
 	}
 }
 
@@ -258,16 +260,16 @@ var decided = []string{
 
 func (c *Converter) writeEvent(e Object, f form) (*contentline.Component, error) {
 	w := newOut("VEVENT", e, decided...)
-	w.c.Add("UID", contentline.Escape(str(e, "uid")))
+	w.c.Add("UID", contentline.Escape(jsobj.Text(e, "uid")))
 
-	if s, ok := formatStamp(e["updated"]); ok {
+	if s, ok := jcal.FormatStamp(e["updated"]); ok {
 		w.c.Add("DTSTAMP", s)
 		w.c.Add("LAST-MODIFIED", s)
 	} else {
-		w.c.Add("DTSTAMP", basicUTC(c.Now()))
+		w.c.Add("DTSTAMP", jcal.BasicUTC(c.Now()))
 	}
 
-	if s, ok := formatStamp(e["created"]); ok {
+	if s, ok := jcal.FormatStamp(e["created"]); ok {
 		w.c.Add("CREATED", s)
 	}
 
@@ -275,9 +277,9 @@ func (c *Converter) writeEvent(e Object, f form) (*contentline.Component, error)
 		return nil, err
 	}
 
-	if title := str(e, "title"); title != "" {
+	if title := jsobj.Text(e, "title"); title != "" {
 		p := contentline.Property{Name: "SUMMARY", Value: contentline.Escape(title)}
-		param(&p, "LANGUAGE", str(e, "locale"))
+		param(&p, "LANGUAGE", jsobj.Text(e, "locale"))
 		w.property("title", p)
 	}
 
@@ -295,14 +297,14 @@ func (c *Converter) writeEvent(e Object, f form) (*contentline.Component, error)
 }
 
 func (c *Converter) writeTimes(w *out, e Object, f form) error {
-	start, err := caltime.ParseLocal(str(e, "start"))
+	start, err := caltime.ParseLocal(jsobj.Text(e, "start"))
 	if err != nil {
 		return fmt.Errorf("event: start: %w", err)
 	}
 
 	w.property("start", when("DTSTART", start, f, e["timeZone"]))
 
-	if id, err := caltime.ParseLocal(str(e, "recurrenceId")); err == nil {
+	if id, err := caltime.ParseLocal(jsobj.Text(e, "recurrenceId")); err == nil {
 		own := f
 		if f == floating && e["recurrenceIdTimeZone"] != nil {
 			own = inZone
@@ -311,7 +313,7 @@ func (c *Converter) writeTimes(w *out, e Object, f form) error {
 		w.c.Append(when("RECURRENCE-ID", id, own, e["recurrenceIdTimeZone"]))
 	}
 
-	d, err := caltime.ParseDuration(cmpOr(str(e, "duration"), "PT0S"), false)
+	d, err := caltime.ParseDuration(cmp.Or(jsobj.Text(e, "duration"), "PT0S"), false)
 	if err != nil {
 		return fmt.Errorf("event: duration: %w", err)
 	}
@@ -320,8 +322,8 @@ func (c *Converter) writeTimes(w *out, e Object, f form) error {
 		w.c.Append(contentline.Property{Name: "SHOW-WITHOUT-TIME", Value: "TRUE"}.With("VALUE", "BOOLEAN"))
 	}
 
-	loc, _ := c.Zones.Get(str(e, "timeZone"))
-	other := str(e, "endTimeZone")
+	loc, _ := c.Zones.Get(jsobj.Text(e, "timeZone"))
+	other := jsobj.Text(e, "endTimeZone")
 
 	switch {
 	case f == dates:
@@ -356,20 +358,20 @@ func (w *out) words(e Object) {
 		w.kept = slices.DeleteFunc(w.kept, func(p contentline.Property) bool { return p.Name == "CLASS" })
 	}
 
-	w.text("color", "COLOR", str(e, "color"))
+	w.text("color", "COLOR", jsobj.Text(e, "color"))
 
 	for _, p := range []pair{{"SEQUENCE", "sequence"}, {"PRIORITY", "priority"}} {
 		if n, ok := e[p.js].(float64); ok && n != 0 {
-			w.c.Add(p.ical, number(n))
+			w.c.Add(p.ical, jcal.Number(n))
 		}
 	}
 
-	switch s := str(e, "status"); s {
+	switch s := jsobj.Text(e, "status"); s {
 	case "confirmed", "cancelled", "tentative":
 		w.c.Add("STATUS", strings.ToUpper(s))
 	}
 
-	switch str(e, "freeBusyStatus") {
+	switch jsobj.Text(e, "freeBusyStatus") {
 	case "busy":
 		w.c.Add("TRANSP", "OPAQUE")
 	case "free":
@@ -378,21 +380,21 @@ func (w *out) words(e Object) {
 
 	w.list("CATEGORIES", e["keywords"])
 
-	for _, uri := range keys(e["categories"]) {
+	for _, uri := range jsobj.Keys(e["categories"]) {
 		w.c.Add("CONCEPT", uri)
 	}
 
-	for _, uid := range keys(e["relatedTo"]) {
+	for _, uid := range jsobj.Keys(e["relatedTo"]) {
 		p := contentline.Property{Name: "RELATED-TO", Value: contentline.Escape(uid)}
-		w.property(jsobj.Pointer("relatedTo", uid), related(p, object(e["relatedTo"], uid)))
+		w.property(jsobj.Pointer("relatedTo", uid), related(p, jsobj.Inner(e["relatedTo"], uid)))
 	}
 
-	for _, key := range keys(e["virtualLocations"]) {
-		o := object(e["virtualLocations"], key)
-		p := named(contentline.Property{Name: "CONFERENCE", Value: str(o, "uri")}, key).With("VALUE", "URI")
-		param(&p, "LABEL", str(o, "name"))
+	for _, key := range jsobj.Keys(e["virtualLocations"]) {
+		o := jsobj.Inner(e["virtualLocations"], key)
+		p := named(contentline.Property{Name: "CONFERENCE", Value: jsobj.Text(o, "uri")}, key).With("VALUE", "URI")
+		param(&p, "LABEL", jsobj.Text(o, "name"))
 
-		if f := upper(keys(o["features"])); len(f) > 0 {
+		if f := upper(jsobj.Keys(o["features"])); len(f) > 0 {
 			p = p.With("FEATURE", f...)
 		}
 
@@ -402,7 +404,7 @@ func (w *out) words(e Object) {
 
 // list writes the keys of a set as one property.
 func (w *out) list(name string, set any) {
-	all := keys(set)
+	all := jsobj.Keys(set)
 	for i := range all {
 		all[i] = contentline.Escape(all[i])
 	}
@@ -415,7 +417,7 @@ func (w *out) list(name string, set any) {
 var classWords = []pair{{"PUBLIC", "public"}, {"PRIVATE", "private"}, {"CONFIDENTIAL", "secret"}}
 
 func related(p contentline.Property, o Object) contentline.Property {
-	if r := upper(keys(o["relation"])); len(r) > 0 {
+	if r := upper(jsobj.Keys(o["relation"])); len(r) > 0 {
 		p = p.With("RELTYPE", r...)
 	}
 
@@ -447,16 +449,16 @@ func plain(o Object) bool {
 
 func (w *out) places(e Object) {
 	all := e["locations"]
-	main := str(e, "mainLocationId")
+	main := jsobj.Text(e, "mainLocationId")
 
-	for _, key := range keys(all) {
-		if main == "" && str(object(all, key), "name") != "" {
+	for _, key := range jsobj.Keys(all) {
+		if main == "" && jsobj.Text(jsobj.Inner(all, key), "name") != "" {
 			main = key
 		}
 	}
 
-	for _, key := range keys(all) {
-		o := object(all, key)
+	for _, key := range jsobj.Keys(all) {
+		o := jsobj.Inner(all, key)
 		if key == main && plain(o) {
 			w.main(key, o, false)
 
@@ -464,10 +466,10 @@ func (w *out) places(e Object) {
 		}
 
 		t := newOut("VLOCATION", o)
-		t.text("name", "NAME", str(o, "name"))
+		t.text("name", "NAME", jsobj.Text(o, "name"))
 		t.identify(key)
 
-		if s := str(o, "coordinates"); s != "" {
+		if s := jsobj.Text(o, "coordinates"); s != "" {
 			t.c.Append(contentline.Property{Name: "COORDINATES", Value: s}.With("VALUE", "URI"))
 		}
 
@@ -482,7 +484,7 @@ func (w *out) places(e Object) {
 }
 
 func (w *out) main(key string, o Object, derived bool) {
-	name, m := str(o, "name"), plainGeo.FindStringSubmatch(str(o, "coordinates"))
+	name, m := jsobj.Text(o, "name"), plainGeo.FindStringSubmatch(jsobj.Text(o, "coordinates"))
 	mark := func(p contentline.Property) contentline.Property {
 		if derived {
 			return p.With("DERIVED", "TRUE")
@@ -509,19 +511,19 @@ func (w *out) alarms(e Object) {
 	all := e["alerts"]
 	uids := map[string]string{}
 
-	for _, key := range keys(all) {
+	for _, key := range jsobj.Keys(all) {
 		uids[key] = key
 
-		if t := newOut("VALARM", object(all, key)); t.keptValue("UID") != "" {
+		if t := newOut("VALARM", jsobj.Inner(all, key)); t.keptValue("UID") != "" {
 			uids[key] = t.keptValue("UID")
 		}
 	}
 
-	for _, key := range keys(all) {
-		o := object(all, key)
+	for _, key := range jsobj.Keys(all) {
+		o := jsobj.Inner(all, key)
 		t := newOut("VALARM", o, "TRIGGER", "ACKNOWLEDGED")
 
-		trigger, ok := writeTrigger(object(o, "trigger"))
+		trigger, ok := writeTrigger(jsobj.Inner(o, "trigger"))
 		if !ok {
 			continue // JSPROP carries it
 		}
@@ -529,25 +531,25 @@ func (w *out) alarms(e Object) {
 		t.property("trigger", trigger)
 		t.identify(key)
 
-		action := strings.ToUpper(str(o, "action"))
+		action := strings.ToUpper(jsobj.Text(o, "action"))
 		if action != "" || t.keptValue("ACTION") == "" {
 			t.kept = slices.DeleteFunc(t.kept, func(p contentline.Property) bool { return p.Name == "ACTION" })
-			action = cmpOr(action, "DISPLAY")
+			action = cmp.Or(action, "DISPLAY")
 			t.c.Add("ACTION", contentline.Escape(action))
 		}
 
-		if s, ok := formatStamp(o["acknowledged"]); ok {
+		if s, ok := jcal.FormatStamp(o["acknowledged"]); ok {
 			t.c.Add("ACKNOWLEDGED", s)
 		}
 
-		for _, other := range keys(o["relatedTo"]) {
+		for _, other := range jsobj.Keys(o["relatedTo"]) {
 			if uid, ok := uids[other]; ok {
 				p := contentline.Property{Name: "RELATED-TO", Value: contentline.Escape(uid)}
-				t.c.Append(related(p, object(o["relatedTo"], other)))
+				t.c.Append(related(p, jsobj.Inner(o["relatedTo"], other)))
 			}
 		}
 
-		t.require(action, cmpOr(str(e, "title"), "Alert"), e)
+		t.require(action, cmp.Or(jsobj.Text(e, "title"), "Alert"), e)
 		w.c.Components = append(w.c.Components, t.finish())
 	}
 }
@@ -564,7 +566,7 @@ func (w *out) require(action, title string, e Object) {
 		}
 
 		if w.keptValue("ATTENDEE") == "" {
-			w.c.Add("ATTENDEE", cmpOr(str(e, "organizerCalendarAddress"), "invalid:nomail"))
+			w.c.Add("ATTENDEE", cmp.Or(jsobj.Text(e, "organizerCalendarAddress"), "invalid:nomail"))
 		}
 	}
 }
@@ -572,14 +574,14 @@ func (w *out) require(action, title string, e Object) {
 func writeTrigger(o Object) (contentline.Property, bool) {
 	p := contentline.Property{Name: "TRIGGER"}
 
-	switch str(o, "@type") {
+	switch jsobj.Text(o, "@type") {
 	case "", "OffsetTrigger":
-		p.Value = str(o, "offset")
+		p.Value = jsobj.Text(o, "offset")
 		if o["relativeTo"] == "end" {
 			p = p.With("RELATED", "END")
 		}
 	case "AbsoluteTrigger":
-		s, ok := formatStamp(o["when"])
+		s, ok := jcal.FormatStamp(o["when"])
 		p.Value = s
 
 		return p.With("VALUE", "DATE-TIME"), ok
@@ -613,7 +615,7 @@ func (c *Converter) extend(comp *contentline.Component, e Object) {
 
 	missing := jsobj.Diff(got, want)
 
-	for _, pointer := range keys(missing) {
+	for _, pointer := range jsobj.Keys(missing) {
 		v := missing[pointer]
 
 		path := jsobj.Path(pointer)

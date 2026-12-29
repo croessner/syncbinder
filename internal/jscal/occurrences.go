@@ -14,6 +14,7 @@ import (
 
 	"github.com/croessner/syncbinder/internal/caltime"
 	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/jsschema"
 	"github.com/croessner/syncbinder/internal/recur"
 )
 
@@ -71,7 +72,7 @@ func Open(e Object, z *caltime.Zones, floating *time.Location) (*Series, error) 
 
 	var err error
 	if s.start, err = caltime.ParseLocal(start); err != nil {
-		return nil, wrong("start", "not a local date and time")
+		return nil, jsschema.Wrong("start", "not a local date and time")
 	}
 
 	if r, ok := e["recurrenceRule"].(Object); ok {
@@ -86,7 +87,7 @@ func Open(e Object, z *caltime.Zones, floating *time.Location) (*Series, error) 
 		for id, v := range all {
 			l, err := caltime.ParseLocal(id)
 			if err != nil {
-				return nil, wrong("recurrenceOverrides/"+id, "not a local date and time")
+				return nil, jsschema.Wrong("recurrenceOverrides/"+id, "not a local date and time")
 			}
 
 			s.patches[l], _ = v.(Object)
@@ -115,7 +116,7 @@ func (s *Series) at(e Object, id string) (Occurrence, error) {
 
 	l, err := caltime.ParseLocal(start)
 	if err != nil {
-		return Occurrence{}, wrong("start", "not a local date and time")
+		return Occurrence{}, jsschema.Wrong("start", "not a local date and time")
 	}
 
 	loc := s.location(e)
@@ -426,7 +427,7 @@ func ParseRule(o Object) (*recur.Rule, error) {
 
 		n, err := strconv.Atoi(name)
 		if err != nil {
-			return nil, wrong("recurrenceRule/byMonth", "not a month of this calendar")
+			return nil, jsschema.Wrong("recurrenceRule/byMonth", "not a month of this calendar")
 		}
 
 		r.ByMonth = append(r.ByMonth, n)
@@ -435,14 +436,14 @@ func ParseRule(o Object) (*recur.Rule, error) {
 	if s, ok := o["until"].(string); ok {
 		l, err := caltime.ParseLocal(s)
 		if err != nil {
-			return nil, wrong("recurrenceRule/until", "not a local date and time")
+			return nil, jsschema.Wrong("recurrenceRule/until", "not a local date and time")
 		}
 
 		r.Until = &l
 	}
 
 	if err := r.Validate(); err != nil {
-		return nil, wrong("recurrenceRule", err.Error())
+		return nil, jsschema.Wrong("recurrenceRule", err.Error())
 	}
 
 	return r, nil

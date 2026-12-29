@@ -14,6 +14,7 @@ import (
 
 	"github.com/croessner/syncbinder/internal/caltime"
 	"github.com/croessner/syncbinder/internal/contentline"
+	"github.com/croessner/syncbinder/internal/jcal"
 	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/recur"
 )
@@ -99,14 +100,14 @@ func parseObservance(part *contentline.Component) ([]onset, error) {
 	after, ok2 := parseOffset(part.Value("TZOFFSETTO"))
 	start, err := parseTime(part.Value("DTSTART"))
 
-	if !ok1 || !ok2 || err != nil || start.date || start.utc {
+	if !ok1 || !ok2 || err != nil || start.Date || start.UTC {
 		return nil, invalid("VTIMEZONE", "incomplete")
 	}
 
-	times := []caltime.Local{start.local}
+	times := []caltime.Local{start.Local}
 
 	if value := part.Value("RRULE"); value != "" {
-		if times, err = onsets(value, start.local, before); err != nil {
+		if times, err = onsets(value, start.Local, before); err != nil {
 			return nil, err
 		}
 	}
@@ -122,7 +123,7 @@ func parseObservance(part *contentline.Component) ([]onset, error) {
 				return nil, invalid("VTIMEZONE", "invalid RDATE")
 			}
 
-			times = append(times, t.local)
+			times = append(times, t.Local)
 		}
 	}
 
@@ -147,8 +148,8 @@ func onsets(value string, start caltime.Local, before int) ([]caltime.Local, err
 	}
 
 	if until != nil {
-		l := until.local
-		if until.utc {
+		l := until.Local
+		if until.UTC {
 			l = l.Add(caltime.Duration{Seconds: int64(before)}, nil)
 		}
 
@@ -464,7 +465,7 @@ func observance(all []shift, open bool) (*contentline.Component, []shift) {
 		part.Name = "DAYLIGHT"
 	}
 
-	part.Add("DTSTART", basic(first.at))
+	part.Add("DTSTART", jcal.Basic(first.at))
 	part.Add("TZOFFSETFROM", formatOffset(first.before))
 	part.Add("TZOFFSETTO", formatOffset(first.after))
 	part.Add("TZNAME", contentline.Escape(first.name))
@@ -482,7 +483,7 @@ func observance(all []shift, open bool) (*contentline.Component, []shift) {
 
 		// A rule that holds until the last year holds for ever.
 		if !open || end.at.Fields().Year() < caltime.Max.Fields().Year() {
-			rule += ";UNTIL=" + basicUTC(end.utc)
+			rule += ";UNTIL=" + jcal.BasicUTC(end.utc)
 		}
 
 		part.Add("RRULE", rule)
@@ -492,7 +493,7 @@ func observance(all []shift, open bool) (*contentline.Component, []shift) {
 		// Single dates of the same kind share one part.
 		for i, s := range all[1:] {
 			if s.kind() == first.kind() && !startsRule(all[i+1:]) {
-				part.Add("RDATE", basic(s.at))
+				part.Add("RDATE", jcal.Basic(s.at))
 
 				run = append(run, i+1)
 			}

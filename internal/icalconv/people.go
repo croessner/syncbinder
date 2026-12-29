@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	"github.com/croessner/syncbinder/internal/contentline"
+	"github.com/croessner/syncbinder/internal/jcal"
 	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/jsschema"
 )
 
 type pair struct{ ical, js string }
@@ -36,9 +38,9 @@ var (
 func person(p contentline.Property, o Object) []string {
 	used := []string{"CN"}
 
-	put(o, "name", p.Param("CN"))
+	jsobj.Put(o, "name", p.Param("CN"))
 
-	if v := p.Param("EMAIL"); jscal.IsEmail(v) {
+	if v := p.Param("EMAIL"); jsschema.IsEmail(v) {
 		o["email"] = v
 
 		used = append(used, "EMAIL")
@@ -76,7 +78,7 @@ func attendee(p contentline.Property, o Object) []string {
 		set := Object{}
 
 		for _, v := range p.ParamValues(s.ical) {
-			if jscal.IsURI(v) {
+			if jsschema.IsURI(v) {
 				set[v] = true
 			}
 		}
@@ -94,7 +96,7 @@ func attendee(p contentline.Property, o Object) []string {
 // people reads the organizer, the attendees and the participants.
 func (e *event) people() error {
 	organizer := e.comp.Get("ORGANIZER")
-	if organizer != nil && !jscal.IsURI(organizer.Value) {
+	if organizer != nil && !jsschema.IsURI(organizer.Value) {
 		e.keep(*organizer)
 
 		organizer = nil
@@ -111,7 +113,7 @@ func (e *event) people() error {
 		address := strings.ToLower(p.Value)
 
 		// JSCalendar has participants with an address only with an organizer.
-		if organizer == nil || !jscal.IsURI(p.Value) || found[address] != "" {
+		if organizer == nil || !jsschema.IsURI(p.Value) || found[address] != "" {
 			e.keep(p)
 
 			continue
@@ -143,14 +145,14 @@ func (e *event) organizer(p contentline.Property, owners bool, found map[string]
 
 	o := Object{"calendarAddress": p.Value, "isOwner": true}
 	used := person(p, o)
-	put(e.o, "sentBy", str(o, "sentBy"))
+	jsobj.Put(e.o, "sentBy", jsobj.Text(o, "sentBy"))
 
 	e.rest("organizerCalendarAddress", p, used...)
 
 	address := strings.ToLower(p.Value)
 	if key := found[address]; key != "" {
 		for name, v := range o {
-			if all := object(e.o["participants"], key); all[name] == nil {
+			if all := jsobj.Inner(e.o["participants"], key); all[name] == nil {
 				all[name] = v
 			}
 		}
@@ -170,12 +172,12 @@ func (e *event) participant(c *contentline.Component, organized bool, found map[
 
 	key := found[strings.ToLower(address)]
 	if key != "" {
-		t.o = object(e.o["participants"], key)
-	} else if jscal.IsURI(address) && organized {
+		t.o = jsobj.Inner(e.o["participants"], key)
+	} else if jsschema.IsURI(address) && organized {
 		t.o["calendarAddress"] = address
 
 		if id == "" || c.Get("JSID") == nil {
-			id, other = uuid5(address), c.Get("UID") != nil
+			id, other = jcal.Key(address), c.Get("UID") != nil
 		}
 	}
 
@@ -202,7 +204,7 @@ func (t *part) personal(c *contentline.Component, uid bool) {
 			}
 		case "SUMMARY":
 			if t.o["name"] == nil {
-				put(t.o, "name", contentline.Unescape(p.Value))
+				jsobj.Put(t.o, "name", contentline.Unescape(p.Value))
 			}
 		case "UID":
 			if uid {
@@ -218,14 +220,14 @@ func (t *part) personal(c *contentline.Component, uid bool) {
 
 // people writes the organizer, the attendees and the participants.
 func (w *out) people(o Object) {
-	organizer := str(o, "organizerCalendarAddress")
+	organizer := jsobj.Text(o, "organizerCalendarAddress")
 	all := o["participants"]
 
 	if organizer != "" {
 		p := contentline.Property{Name: "ORGANIZER", Value: organizer}
 
-		for _, key := range keys(all) {
-			if who := object(all, key); strings.EqualFold(str(who, "calendarAddress"), organizer) {
+		for _, key := range jsobj.Keys(all) {
+			if who := jsobj.Inner(all, key); strings.EqualFold(jsobj.Text(who, "calendarAddress"), organizer) {
 				if onlyOrganizer(who) {
 					p = named(p, key)
 				}
@@ -234,32 +236,32 @@ func (w *out) people(o Object) {
 			}
 		}
 
-		if s := str(o, "sentBy"); s != "" && p.Param("SENT-BY") == "" {
+		if s := jsobj.Text(o, "sentBy"); s != "" && p.Param("SENT-BY") == "" {
 			p = p.With("SENT-BY", mailto(s))
 		}
 
 		w.property("organizerCalendarAddress", p)
 	}
 
-	for _, key := range keys(all) {
-		who := object(all, key)
-		address := str(who, "calendarAddress")
+	for _, key := range jsobj.Keys(all) {
+		who := jsobj.Inner(all, key)
+		address := jsobj.Text(who, "calendarAddress")
 
 		if address != "" && (!strings.EqualFold(address, organizer) || !onlyOrganizer(who)) {
 			w.attendee(key, who, strings.EqualFold(address, organizer))
 		}
 
-		if address == "" || who["description"] != nil || len(keys(who["links"])) > 0 || who["iCalendar"] != nil {
+		if address == "" || who["description"] != nil || len(jsobj.Keys(who["links"])) > 0 || who["iCalendar"] != nil {
 			w.participant(key, who)
 		}
 	}
 }
 
 func writePerson(p *contentline.Property, o Object) {
-	param(p, "CN", str(o, "name"))
-	param(p, "EMAIL", str(o, "email"))
+	param(p, "CN", jsobj.Text(o, "name"))
+	param(p, "EMAIL", jsobj.Text(o, "email"))
 
-	if s := str(o, "sentBy"); s != "" {
+	if s := jsobj.Text(o, "sentBy"); s != "" {
 		*p = p.With("SENT-BY", mailto(s))
 	}
 }
@@ -279,19 +281,19 @@ func onlyOrganizer(o Object) bool {
 }
 
 func (w *out) attendee(key string, o Object, organizer bool) {
-	p := named(contentline.Property{Name: "ATTENDEE", Value: str(o, "calendarAddress")}, key)
+	p := named(contentline.Property{Name: "ATTENDEE", Value: jsobj.Text(o, "calendarAddress")}, key)
 	writePerson(&p, o)
 
 	for _, word := range attendeeWords {
 		for _, v := range word.values {
-			if str(o, word.property) == v.js {
+			if jsobj.Text(o, word.property) == v.js {
 				p = p.With(word.param, v.ical)
 			}
 		}
 	}
 
 	for _, s := range attendeeSets {
-		if v := keys(o[s.js]); len(v) > 0 {
+		if v := jsobj.Keys(o[s.js]); len(v) > 0 {
 			p = p.With(s.ical, v...)
 		}
 	}
@@ -310,15 +312,15 @@ func (w *out) attendee(key string, o Object, organizer bool) {
 func (w *out) participant(key string, o Object) {
 	t := newOut("PARTICIPANT", o, "CALENDAR-ADDRESS", "DESCRIPTION", "STYLED-DESCRIPTION")
 
-	address := str(o, "calendarAddress")
+	address := jsobj.Text(o, "calendarAddress")
 	if address == "" {
-		t.text("name", "SUMMARY", str(o, "name"))
+		t.text("name", "SUMMARY", jsobj.Text(o, "name"))
 		t.identify(key)
 	} else {
 		t.c.Add("CALENDAR-ADDRESS", address)
 
 		if t.keptValue("UID") == "" {
-			t.c.Add("UID", uuid5(address))
+			t.c.Add("UID", jcal.Key(address))
 		}
 	}
 

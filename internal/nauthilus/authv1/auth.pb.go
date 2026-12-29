@@ -7,12 +7,13 @@
 package authv1
 
 import (
-	commonv1 "github.com/croessner/syncbinder/internal/nauthilus/commonv1"
-	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
-	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
+
+	commonv1 "github.com/croessner/syncbinder/internal/nauthilus/commonv1"
+	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
+	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 )
 
 const (

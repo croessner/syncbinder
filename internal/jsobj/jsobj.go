@@ -209,3 +209,52 @@ func diff(patch Object, prefix string, from, to Object) {
 		}
 	}
 }
+
+// Text returns a string property, empty if there is none.
+func Text(o Object, name string) string {
+	s, _ := o[name].(string)
+
+	return s
+}
+
+// Keys returns the sorted keys of an object, none if v is not one.
+func Keys(v any) []string {
+	o, _ := v.(Object)
+
+	all := make([]string, 0, len(o))
+	for k := range o {
+		all = append(all, k)
+	}
+
+	slices.Sort(all)
+
+	return all
+}
+
+// Inner returns the object with this key in v, nil if there is none.
+func Inner(v any, key string) Object {
+	o, _ := v.(Object)
+	inner, _ := o[key].(Object)
+
+	return inner
+}
+
+// Put sets a string property unless the string is empty.
+func Put(o Object, name, v string) {
+	if v != "" {
+		o[name] = v
+	}
+}
+
+// Set makes a set of all values that are not empty.
+func Set(values []string) Object {
+	o := Object{}
+
+	for _, v := range values {
+		if v != "" {
+			o[v] = true
+		}
+	}
+
+	return o
+}

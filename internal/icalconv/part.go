@@ -14,8 +14,9 @@ import (
 	"strings"
 
 	"github.com/croessner/syncbinder/internal/contentline"
-	"github.com/croessner/syncbinder/internal/jscal"
+	"github.com/croessner/syncbinder/internal/jcal"
 	"github.com/croessner/syncbinder/internal/jsobj"
+	"github.com/croessner/syncbinder/internal/jsschema"
 )
 
 // part is a JSCalendar object that is made from a component, with what the
@@ -32,7 +33,7 @@ func newPart(c *contentline.Component) *part {
 }
 
 // keep preserves a property that has no counterpart.
-func (t *part) keep(p contentline.Property) { t.properties = append(t.properties, toJCal(p)) }
+func (t *part) keep(p contentline.Property) { t.properties = append(t.properties, jcal.Property(p)) }
 
 // silent are parameters that the conversion settles or that carry nothing.
 var silent = []string{"VALUE", "TZID", "ENCODING", "JSID", "DERIVED"}
@@ -40,7 +41,7 @@ var silent = []string{"VALUE", "TZID", "ENCODING", "JSID", "DERIVED"}
 // rest preserves the parameters of a property that did not convert. The path
 // names what the property became.
 func (t *part) rest(path string, p contentline.Property, used ...string) {
-	left := parameters(p, slices.Concat(silent, used)...)
+	left := jcal.Parameters(p, slices.Concat(silent, used)...)
 	if left == nil {
 		return
 	}
@@ -91,35 +92,17 @@ func (t *part) add(collection, id, text string, v Object) string {
 	all := t.collection(collection)
 
 	key := id
-	if !jscal.IsID(key) {
-		key = uuid5(text)
+	if !jsschema.IsID(key) {
+		key = jcal.Key(text)
 	}
 
 	for i, first := 2, key; all[key] != nil; i++ {
-		key = uuid5(first + strconv.Itoa(i))
+		key = jcal.Key(first + strconv.Itoa(i))
 	}
 
 	all[key] = v
 
 	return key
-}
-
-func put(o Object, name, v string) {
-	if v != "" {
-		o[name] = v
-	}
-}
-
-func setOf(values []string) Object {
-	o := Object{}
-
-	for _, v := range values {
-		if v != "" {
-			o[v] = true
-		}
-	}
-
-	return o
 }
 
 func lower(values []string) []string {
@@ -140,7 +123,7 @@ func (t *part) link(p contentline.Property) bool {
 	case "ATTACH", "IMAGE":
 		used = append(used, "FILENAME", "SIZE")
 
-		put(o, "title", p.Param("FILENAME"))
+		jsobj.Put(o, "title", p.Param("FILENAME"))
 
 		if n, err := strconv.ParseUint(p.Param("SIZE"), 10, 53); err == nil {
 			o["size"] = float64(n)
@@ -150,7 +133,7 @@ func (t *part) link(p contentline.Property) bool {
 			o["rel"] = "icon"
 
 			if d := p.ParamValues("DISPLAY"); d != nil {
-				o["display"] = setOf(lower(d))
+				o["display"] = jsobj.Set(lower(d))
 			}
 
 			used = append(used, "DISPLAY")
@@ -172,17 +155,17 @@ func (t *part) link(p contentline.Property) bool {
 
 		used = append(used, "LABEL", "LINKREL")
 
-		put(o, "title", p.Param("LABEL"))
-		put(o, "rel", p.Param("LINKREL"))
+		jsobj.Put(o, "title", p.Param("LABEL"))
+		jsobj.Put(o, "rel", p.Param("LINKREL"))
 	default:
 		return false
 	}
 
-	if !jscal.IsURI(href) {
+	if !jsschema.IsURI(href) {
 		return false
 	}
 
-	put(o, "contentType", p.Param("FMTTYPE"))
+	jsobj.Put(o, "contentType", p.Param("FMTTYPE"))
 
 	o["href"] = href
 	key := t.add("links", p.Param("JSID"), p.Value, o)
@@ -213,7 +196,7 @@ func (t *part) describe(c *contentline.Component) {
 	p := plain
 	if styled != nil {
 		p = styled
-		put(t.o, "descriptionContentType", styled.Param("FMTTYPE"))
+		jsobj.Put(t.o, "descriptionContentType", styled.Param("FMTTYPE"))
 	}
 
 	if p != nil {
@@ -250,7 +233,7 @@ func newOut(name string, o Object, own ...string) *out {
 
 	properties, _ := i["properties"].([]any)
 	for _, v := range properties {
-		if p, ok := fromJCal(v); ok && !slices.Contains(own, p.Name) && p.Name != "JSPROP" && p.Name != "JSID" {
+		if p, ok := jcal.ParseProperty(v); ok && !slices.Contains(own, p.Name) && p.Name != "JSPROP" && p.Name != "JSID" {
 			w.kept = append(w.kept, p)
 		}
 	}
@@ -263,7 +246,7 @@ func newOut(name string, o Object, own ...string) *out {
 
 	components, _ := i["components"].([]any)
 	for _, v := range components {
-		if c, ok := componentFromJCal(v, depth); ok && c.Name != "VEVENT" && c.Name != "VCALENDAR" && c.Name != "VTIMEZONE" {
+		if c, ok := jcal.ParseComponent(v, depth); ok && c.Name != "VEVENT" && c.Name != "VCALENDAR" && c.Name != "VTIMEZONE" {
 			w.c.Components = append(w.c.Components, c)
 		}
 	}
@@ -283,8 +266,8 @@ func (w *out) keptValue(name string) string {
 
 // property appends p with the parameters that were preserved for the path.
 func (w *out) property(path string, p contentline.Property) {
-	if c, ok := w.converted[path].(Object); ok && strings.EqualFold(str(c, "name"), p.Name) {
-		p = withParameters(p, c["parameters"])
+	if c, ok := w.converted[path].(Object); ok && strings.EqualFold(jsobj.Text(c, "name"), p.Name) {
+		p = jcal.WithParameters(p, c["parameters"])
 	}
 
 	w.c.Append(p)
@@ -303,36 +286,9 @@ func (w *out) finish() *contentline.Component {
 	return w.c
 }
 
-func str(o Object, name string) string {
-	s, _ := o[name].(string)
-
-	return s
-}
-
-func keys(v any) []string {
-	o, _ := v.(Object)
-
-	all := make([]string, 0, len(o))
-	for k := range o {
-		all = append(all, k)
-	}
-
-	slices.Sort(all)
-
-	return all
-}
-
-// object returns the inner object with this key, empty if there is none.
-func object(v any, key string) Object {
-	o, _ := v.(Object)
-	inner, _ := o[key].(Object)
-
-	return inner
-}
-
 // named adds the key of an object, unless the text gives the same one.
 func named(p contentline.Property, key string) contentline.Property {
-	if key != uuid5(p.Value) {
+	if key != jcal.Key(p.Value) {
 		p = p.With("JSID", key)
 	}
 
@@ -346,14 +302,14 @@ func param(p *contentline.Property, name, v string) {
 }
 
 func (w *out) links(o Object) {
-	for _, key := range keys(o["links"]) {
-		w.link(key, object(o["links"], key))
+	for _, key := range jsobj.Keys(o["links"]) {
+		w.link(key, jsobj.Inner(o["links"], key))
 	}
 }
 
 // linkForm says which property and which parameter for the title suit a link.
 func (w *out) linkForm(l Object) (name, title string) {
-	switch rel := str(l, "rel"); {
+	switch rel := jsobj.Text(l, "rel"); {
 	case rel == "" || rel == "enclosure":
 		return "ATTACH", "FILENAME"
 	case rel == "icon":
@@ -367,7 +323,7 @@ func (w *out) linkForm(l Object) (name, title string) {
 
 func (w *out) link(key string, l Object) {
 	name, title := w.linkForm(l)
-	p := contentline.Property{Name: name, Value: str(l, "href")}
+	p := contentline.Property{Name: name, Value: jsobj.Text(l, "href")}
 
 	if head, data, ok := strings.Cut(p.Value, ";base64,"); ok && strings.HasPrefix(head, "data:") && title == "FILENAME" {
 		if _, err := base64.StdEncoding.DecodeString(data); err == nil {
@@ -382,19 +338,19 @@ func (w *out) link(key string, l Object) {
 
 	p = named(p, key)
 
-	param(&p, "FMTTYPE", str(l, "contentType"))
-	param(&p, title, str(l, "title"))
+	param(&p, "FMTTYPE", jsobj.Text(l, "contentType"))
+	param(&p, title, jsobj.Text(l, "title"))
 
 	if n, ok := l["size"].(float64); ok && title == "FILENAME" {
-		p = p.With("SIZE", number(n))
+		p = p.With("SIZE", jcal.Number(n))
 	}
 
-	if d := upper(keys(l["display"])); len(d) > 0 && name == "IMAGE" {
+	if d := upper(jsobj.Keys(l["display"])); len(d) > 0 && name == "IMAGE" {
 		p = p.With("DISPLAY", d...)
 	}
 
 	if name == "LINK" {
-		param(&p, "LINKREL", str(l, "rel"))
+		param(&p, "LINKREL", jsobj.Text(l, "rel"))
 	}
 
 	w.property(jsobj.Pointer("links", key), p)
@@ -410,9 +366,9 @@ func upper(values []string) []string {
 }
 
 func (w *out) describe(o Object) {
-	text := str(o, "description")
+	text := jsobj.Text(o, "description")
 
-	kind := str(o, "descriptionContentType")
+	kind := jsobj.Text(o, "descriptionContentType")
 	if text == "" || kind == "" || strings.EqualFold(kind, "text/plain") {
 		w.text("description", "DESCRIPTION", text)
 
@@ -431,7 +387,7 @@ func mailbox(uri string) (string, bool) {
 
 	s, err := url.PathUnescape(uri[7:])
 
-	return s, err == nil && !strings.ContainsAny(uri, "?,") && jscal.IsEmail(s)
+	return s, err == nil && !strings.ContainsAny(uri, "?,") && jsschema.IsEmail(s)
 }
 
 func mailto(address string) string {

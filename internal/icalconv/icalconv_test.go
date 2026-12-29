@@ -253,7 +253,7 @@ END:VALARM`,
 		// The end is remembered and the text names a product.
 		for _, o := range []Object{got[0], again[0]} {
 			delete(o, "prodId")
-			delete(object(object(o, "iCalendar"), "convertedProperties"), "duration")
+			delete(jsobj.Inner(jsobj.Inner(o, "iCalendar"), "convertedProperties"), "duration")
 		}
 
 		if !jsobj.Equal(jscal.Simplify(got[0]), jscal.Simplify(again[0])) {
@@ -433,7 +433,7 @@ func TestForeignZones(t *testing.T) {
 
 			continue
 		} else {
-			got = str(all[0], "start") + " " + str(all[0], "timeZone")
+			got = jsobj.Text(all[0], "start") + " " + jsobj.Text(all[0], "timeZone")
 
 			if all[0]["duration"] != "PT1H" || all[0]["endTimeZone"] != nil {
 				t.Errorf("%s: %s", tc.name, show(all))
