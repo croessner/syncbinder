@@ -1,7 +1,7 @@
 # Working on SyncBinder
 
 - Read [POLICY.md](POLICY.md) and the relevant part of [ARCHITECTURE.md](ARCHITECTURE.md). The [developer guide](docs/developers/README.md) names the packages and who owns what.
-- For protocol behavior, follow the [RFC review checklist](.agents/skills/syncbinder-rfc-review/SKILL.md). Cite the relevant section and test observable results.
+- For protocol behavior, follow the [RFC review checklist](.agents/skills/syncbinder-rfc-review/SKILL.md). Cite the relevant section and test observable results. Before a release, go through the whole server with it.
 - Inspect the current checkout and existing changes first. Keep unrelated work intact.
 - Check sources before guessing. Ask one focused question when ambiguity changes observable behavior, permissions or data safety. State small reversible assumptions and proceed.
 - Choose the simplest change that satisfies the request. Avoid speculative abstractions, unrelated refactors and new dependencies without a concrete benefit.
