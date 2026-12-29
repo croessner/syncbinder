@@ -43,8 +43,10 @@ type Check func(v any, at string, z *caltime.Zones) error
 type Property struct {
 	Check    Check
 	Required bool
-	Standard any    // the default value, nil if none
-	Needs    string // another property that must be set as well
+	Standard any     // the default value, nil if none
+	Needs    string  // another property that must be set as well
+	Inner    *Schema // the type of the value, for Simplify
+	Each     *Schema // the type of the values in the object or list, for Simplify
 }
 
 // Schema is a known type of object.
@@ -52,7 +54,8 @@ type Schema struct {
 	Name       string // the value of @type
 	NeedsType  bool
 	Properties map[string]Property
-	Reserved   map[string]string // names that must not occur, and why
+	Reserved   map[string]string               // names that must not occur, and why
+	Together   func(o Object, at string) error // checks what depends on several properties
 }
 
 // Text is a string.
@@ -286,8 +289,8 @@ func (s *Schema) Check(v any, at string, z *caltime.Zones) error {
 		return Wrong(Under(at, "@type"), "not "+s.Name)
 	}
 
-	for name, v := range o {
-		if err := s.one(o, name, v, at, z); err != nil {
+	for _, name := range jsobj.Keys(o) {
+		if err := s.one(o, name, o[name], at, z); err != nil {
 			return err
 		}
 	}
@@ -298,7 +301,65 @@ func (s *Schema) Check(v any, at string, z *caltime.Zones) error {
 		}
 	}
 
+	if s.Together != nil {
+		return s.Together(o, at)
+	}
+
 	return nil
+}
+
+// Simplify removes the values that are the default anyway and the type names
+// that go without saying.
+func (s *Schema) Simplify(o Object) {
+	if !s.NeedsType && o["@type"] == s.Name {
+		delete(o, "@type")
+	}
+
+	for name, p := range s.Properties {
+		if p.Standard != nil && o[name] == p.Standard {
+			delete(o, name)
+		}
+
+		if inner, ok := o[name].(Object); ok && p.Inner != nil {
+			p.Inner.Simplify(inner)
+		}
+
+		if p.Each != nil {
+			for _, v := range values(o[name]) {
+				if inner, ok := v.(Object); ok {
+					p.Each.Simplify(inner)
+				}
+			}
+		}
+	}
+}
+
+func values(v any) []any {
+	if l, ok := v.([]any); ok {
+		return l
+	}
+
+	o, _ := v.(Object)
+	all := make([]any, 0, len(o))
+
+	for _, v := range o {
+		all = append(all, v)
+	}
+
+	return all
+}
+
+// Of is a property that holds an object of this type.
+func (s *Schema) Of() Property { return Property{Check: s.Check, Inner: s} }
+
+// Map is a property that holds objects of this type under IDs.
+func (s *Schema) Map() Property { return Property{Check: MapOf(IsID, s.Check), Each: s} }
+
+// List is a property that holds a list of objects of this type.
+func (s *Schema) List() Property {
+	return Property{Each: s, Check: func(v any, at string, z *caltime.Zones) error {
+		return List(v, at, func(v any, at string) error { return s.Check(v, at, z) })
+	}}
 }
 
 func (s *Schema) one(o Object, name string, v any, at string, z *caltime.Zones) error {
@@ -326,7 +387,7 @@ func (s *Schema) one(o Object, name string, v any, at string, z *caltime.Zones) 
 
 var (
 	plainName  = regexp.MustCompile(`^[A-Za-z0-9@]+$`)
-	vendorName = regexp.MustCompile(`^[^\x00-\x20"/~:]+:[^\x00-\x08\x0a-\x1f\x7f"/~]+$`)
+	vendorName = regexp.MustCompile(`^[A-Za-z0-9.\-\x{80}-\x{10ffff}]+:[^\x00-\x08\x0a-\x1f\x7f"/~]+$`)
 )
 
 // unknown checks the name of a property that this schema does not have. The

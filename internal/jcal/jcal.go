@@ -10,8 +10,10 @@ package jcal
 import (
 	"cmp"
 	"crypto/sha1" //nolint:gosec // UUID version 5 is defined with it
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -126,6 +128,10 @@ var kinds = map[string]string{
 	"DESCRIPTION": "text", "LOCATION": "text", "NAME": "text", "RELATED-TO": "text", "REQUEST-STATUS": "text", "RESOURCES": "text",
 	"STATUS": "text", "SUMMARY": "text", "TRANSP": "text", "TZID": "text", "TZNAME": "text", "UID": "text", "RESOURCE-TYPE": "text",
 	"PARTICIPANT-TYPE": "text", "PROXIMITY": "text", "JSID": "text",
+	// vCard
+	"FN": "text", "NICKNAME": "text", "NOTE": "text", "ROLE": "text", "TITLE": "text", "EMAIL": "text", "TEL": "text", "PRODID": "text",
+	"IMPP": "uri", "SOURCE": "uri", "PHOTO": "uri", "LOGO": "uri", "SOUND": "uri", "KEY": "uri", "MEMBER": "uri", "RELATED": "uri",
+	"CALURI": "uri", "CALADRURI": "uri", "FBURL": "uri", "HOBBY": "text", "INTEREST": "text", "EXPERTISE": "text",
 }
 
 // Property writes a property as jCal. A type that is not known, or that needs
@@ -137,6 +143,10 @@ func Property(p contentline.Property) []any {
 	params := Parameters(p, "VALUE")
 	if params == nil {
 		params = Object{}
+	}
+
+	if p.Group != "" {
+		params["group"] = strings.ToLower(p.Group)
 	}
 
 	v := typed(kind, p.Value)
@@ -233,6 +243,10 @@ func WithParameters(p contentline.Property, v any) contentline.Property {
 	slices.Sort(names)
 
 	for _, name := range names {
+		if name == "group" {
+			continue // jCard only (RFC 7095, section 7.1)
+		}
+
 		var values []string
 
 		switch v := o[name].(type) {
@@ -273,6 +287,11 @@ func ParseProperty(v any) (contentline.Property, bool) {
 	p := contentline.Property{Name: strings.ToUpper(name)}
 	if kind != "unknown" && kind != kinds[p.Name] {
 		p = p.With("VALUE", strings.ToUpper(kind))
+	}
+
+	o, _ := l[1].(Object)
+	if group := jsobj.Text(o, "group"); contentline.IsName(group) {
+		p.Group = group
 	}
 
 	p = WithParameters(p, l[1])
@@ -368,4 +387,45 @@ func Number(v any) string {
 	n, _ := v.(float64)
 
 	return strconv.FormatInt(int64(n), 10)
+}
+
+// ReadExtensions adds what JSPROP properties hold to o. They only add what is
+// not there. Pointers that begin with own are left out.
+func ReadExtensions(o Object, all []contentline.Property, own string) {
+	for _, p := range all {
+		pointer := p.Param("JSPTR")
+		if p.Name != "JSPROP" || pointer == "" || strings.HasPrefix(pointer, own) {
+			continue
+		}
+
+		var v any
+		if err := json.Unmarshal([]byte(contentline.Unescape(p.Value)), &v); err != nil || v == nil {
+			continue
+		}
+
+		if jsobj.Get(o, jsobj.Path(pointer)...) != nil {
+			continue
+		}
+
+		if patched, err := jsobj.Apply(o, Object{pointer: v}); err == nil {
+			maps.Copy(o, patched)
+		}
+	}
+}
+
+// WriteExtensions adds what want has and got lacks as JSPROP properties.
+// Pointers with a part that begins with own are left out.
+func WriteExtensions(c *contentline.Component, want, got Object, own string) {
+	missing := jsobj.Diff(got, want)
+
+	for _, pointer := range jsobj.Keys(missing) {
+		v, path := missing[pointer], jsobj.Path(pointer)
+		if v == nil || jsobj.Get(got, path...) != nil || slices.ContainsFunc(path, func(s string) bool { return strings.HasPrefix(s, own) }) {
+			continue
+		}
+
+		if raw, err := json.Marshal(v); err == nil {
+			c.Append(contentline.Property{Name: "JSPROP", Value: contentline.Escape(string(raw))}.With("JSPTR", pointer))
+		}
+	}
 }

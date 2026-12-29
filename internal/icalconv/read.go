@@ -5,7 +5,6 @@
 package icalconv
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -310,7 +309,7 @@ func (c *Converter) readEvent(comp *contentline.Component, find lookup) (*event,
 		return nil, err
 	}
 
-	e.extensions(comp, e.o)
+	jcal.ReadExtensions(e.o, comp.Properties, "iCalendar")
 
 	return e, nil
 }
@@ -669,32 +668,7 @@ func (e *event) inner(t *part, c *contentline.Component) {
 		t.component = append(t.component, jcal.Component(inner))
 	}
 
-	e.extensions(c, t.o)
-}
-
-// extensions adds what JSPROP properties hold. They only add what is not there.
-func (e *event) extensions(c *contentline.Component, o Object) {
-	for _, p := range c.Properties {
-		pointer := p.Param("JSPTR")
-		if p.Name != "JSPROP" || pointer == "" || strings.HasPrefix(pointer, "iCalendar") {
-			continue
-		}
-
-		var v any
-		if err := json.Unmarshal([]byte(contentline.Unescape(p.Value)), &v); err != nil || v == nil {
-			continue
-		}
-
-		if jsobj.Get(o, jsobj.Path(pointer)...) != nil {
-			continue
-		}
-
-		if patched, err := jsobj.Apply(o, Object{pointer: v}); err == nil {
-			for k, v := range patched {
-				o[k] = v
-			}
-		}
-	}
+	jcal.ReadExtensions(t.o, c.Properties, "iCalendar")
 }
 
 func (e *event) alarms() {

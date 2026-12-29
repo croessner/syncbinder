@@ -6,7 +6,6 @@ package icalconv
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -613,21 +612,5 @@ func (c *Converter) extend(comp *contentline.Component, e Object) {
 		delete(got, name)
 	}
 
-	missing := jsobj.Diff(got, want)
-
-	for _, pointer := range jsobj.Keys(missing) {
-		v := missing[pointer]
-
-		path := jsobj.Path(pointer)
-		if v == nil || jsobj.Get(got, path...) != nil || slices.Contains(path, "iCalendar") {
-			continue
-		}
-
-		raw, err := json.Marshal(v)
-		if err != nil {
-			continue
-		}
-
-		comp.Append(contentline.Property{Name: "JSPROP", Value: contentline.Escape(string(raw))}.With("JSPTR", pointer))
-	}
+	jcal.WriteExtensions(comp, want, got, "iCalendar")
 }

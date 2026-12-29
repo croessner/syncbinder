@@ -1,0 +1,2 @@
+go test fuzz v1
+string("BEGIN:VCARD\nVERSION:4.0\nUID:0\nN:\nN:孫;山;文,仙\nN;PHONETIC=0:0;0;0,0\nEND:VCARD ")

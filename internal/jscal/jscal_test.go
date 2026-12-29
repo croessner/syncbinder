@@ -86,7 +86,7 @@ func TestValidate(t *testing.T) {
 		`"recurrenceRule":{"frequency":"weekly","byDay":[]}`:                              "recurrenceRule/byDay",
 		`"recurrenceRule":{"frequency":"weekly","count":1,"until":"2026-04-01T00:00:00"}`: "recurrenceRule/until",
 		`"recurrenceId":"2026-04-01T00:00:00","recurrenceRule":{"frequency":"weekly"}`:    "recurrenceId",
-		`"recurrenceRule":{"frequency":"yearly","rscale":"hebrew","byMonth":["5L"]}`:      "recurrenceRule/rscale",
+		`"recurrenceRule":{"frequency":"yearly","rscale":"hebrew","byMonth":["5"]}`:       "recurrenceRule/rscale",
 		`"recurrenceOverrides":{"2026-04-01T00:00:00":{"excluded":true,"title":"x"}}`:     "recurrenceOverrides/2026-04-01T00:00:00",
 		`"recurrenceOverrides":{"2026-04-01T00:00:00":{"uid":"x"}}`:                       "recurrenceOverrides/2026-04-01T00:00:00/uid",
 		`"recurrenceOverrides":{"2026-04-01T00:00:00":{"priority":11}}`:                   "recurrenceOverrides/2026-04-01T00:00:00/priority",
