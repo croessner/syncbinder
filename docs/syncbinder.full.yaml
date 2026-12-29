@@ -126,7 +126,11 @@ tenants:
         client_secret_file: /etc/syncbinder/secrets/introspection
         # tls:
         #   ca_file: /etc/syncbinder/tls/ca.pem
-        # The claim with the name for the lookup at Nauthilus.
+        # The claim with the name for the lookup at Nauthilus. The answer to the
+        # introspection has to contain it. For clients that register themselves,
+        # Nauthilus adds it only with a scope of your own that lists it
+        # (custom_scopes, claims) and a mapping to it
+        # (dynamic_client_registration.access_token_claims.mappings).
         # account_claim: username
         # A token must be meant for this resource, or for the one of its
         # protocol.

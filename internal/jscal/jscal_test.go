@@ -231,3 +231,28 @@ func TestEachStops(t *testing.T) {
 		t.Errorf("%d calls, %v", calls, err)
 	}
 }
+
+// TestCheck: what a rule costs is known before it is stored.
+func TestCheck(t *testing.T) {
+	for rule, ok := range map[string]bool{
+		`{"frequency":"daily"}`: true,
+		`{"frequency":"yearly","byMonth":["2"],"byMonthDay":[29]}`:                    true,
+		`{"frequency":"daily","count":5000}`:                                          true,
+		`{"frequency":"hourly","byHour":[8,12]}`:                                      true,
+		`{"frequency":"yearly","byMonth":["2"],"byMonthDay":[30]}`:                    true, // only the start
+		`{"frequency":"secondly","count":2000000000}`:                                 false,
+		`{"frequency":"secondly"}`:                                                    false,
+		`{"frequency":"secondly","interval":2,"bySecond":[1]}`:                        false,
+		`{"frequency":"secondly","byMonth":["2"],"byMonthDay":[30]}`:                  true,
+		`{"frequency":"daily","byHour":[1,2,3,4,5,6,7,8],"bySecond":[1],"count":2e9}`: false,
+	} {
+		s, err := Open(event1(t, `"recurrenceRule":`+rule), zones(t), time.UTC)
+		if err != nil {
+			t.Fatal(rule, err)
+		}
+
+		if err := s.Check(); (err == nil) != ok || err != nil && !errors.Is(err, ErrCalculate) {
+			t.Errorf("%s: %v", rule, err)
+		}
+	}
+}

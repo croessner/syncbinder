@@ -116,13 +116,77 @@ func (r Range) times() (from, to *time.Time) {
 	return from, to
 }
 
+const inRange = ` AND ($4::timestamptz IS NULL OR o.ends IS NULL OR o.ends >= $4) AND ($5::timestamptz IS NULL OR o.starts IS NULL OR o.starts <= $5)
+	AND ($6::text[] IS NULL OR EXISTS (SELECT 1 FROM memberships m WHERE m.tenant = o.tenant AND m.account = o.account AND m.object = o.id AND m.collection = ANY($6)))`
+
 // ItemsIn returns the items that may lie in the range.
 func (v *View) ItemsIn(ctx context.Context, k Kind, r Range) ([]*Item, error) {
 	from, to := r.times()
 
-	return v.items(ctx, k, ` AND ($4::timestamptz IS NULL OR o.ends IS NULL OR o.ends >= $4) AND ($5::timestamptz IS NULL OR o.starts IS NULL OR o.starts <= $5)
-		AND ($6::text[] IS NULL OR EXISTS (SELECT 1 FROM memberships m WHERE m.tenant = o.tenant AND m.account = o.account AND m.object = o.id AND m.collection = ANY($6)))`,
-		from, to, r.Collections)
+	return v.items(ctx, k, inRange, from, to, r.Collections)
+}
+
+// The items that Each reads at once.
+const (
+	eachItems = 200
+	eachBytes = 8 << 20
+)
+
+// Each calls f with the items that may lie in the range, in the order of their
+// creation. It holds only some of them at a time.
+func (v *View) Each(ctx context.Context, k Kind, r Range, f func(*Item) error) error {
+	type size struct {
+		id   string
+		size int
+	}
+
+	from, to := r.times()
+
+	found, err := all(ctx, v.q, func(row pgx.CollectableRow) (o size, err error) { return o, row.Scan(&o.id, &o.size) },
+		`SELECT o.id, o.size FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+inRange+` ORDER BY o.created`,
+		v.Tenant, v.ID, k, from, to, r.Collections)
+	if err != nil {
+		return err
+	}
+
+	for len(found) > 0 {
+		var ids []string
+
+		for size := 0; len(found) > 0 && len(ids) < eachItems && size < eachBytes; found = found[1:] {
+			ids = append(ids, found[0].id)
+			size += found[0].size
+		}
+
+		items, err := v.Items(ctx, k, ids)
+		if err != nil {
+			return err
+		}
+
+		for _, i := range items {
+			if err := ctx.Err(); err != nil {
+				return wrap(err)
+			}
+
+			if err := f(i); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// UIDsIn returns the UIDs of the items that may lie in the range.
+func (v *View) UIDsIn(ctx context.Context, k Kind, r Range) ([]string, error) {
+	from, to := r.times()
+
+	return all(ctx, v.q, pgx.RowTo[string], `SELECT DISTINCT o.uid FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+inRange,
+		v.Tenant, v.ID, k, from, to, r.Collections)
+}
+
+// Count returns how many items of a kind there are.
+func (v *View) Count(ctx context.Context, k Kind) (int, error) {
+	return one(ctx, v.q, pgx.RowTo[int], `SELECT count(*) FROM objects WHERE tenant = $1 AND account = $2 AND kind = $3`, v.Tenant, v.ID, k)
 }
 
 // Changes are the IDs of what was created, changed and deleted, in the order

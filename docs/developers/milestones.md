@@ -4,7 +4,7 @@ The content of each milestone stands in the [architecture](../../ARCHITECTURE.md
 
 | Milestone | State |
 |---|---|
-| 1 Foundation | In work |
+| 1 Foundation | Built and reviewed. Tried together with Nauthilus 4.4.0 and the Director 1.4.0; not yet with real programs such as Apple Calendar, Thunderbird and DAVx5. |
 | 2 Working together | Open |
 | 3 Invitations and alerts by mail | Open |
 | 4 Rooms, address book of the organization, task lists, import | Open |

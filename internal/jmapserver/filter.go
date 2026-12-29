@@ -210,6 +210,9 @@ func (c *candidate) variants() ([]groupware.Object, error) {
 	}
 
 	c.forms = []groupware.Object{c.Data}
+	if c.series == nil { // a contact
+		return c.forms, nil
+	}
 
 	for _, id := range jsobj.Keys(c.Data["recurrenceOverrides"]) {
 		o, ok, err := c.series.Occurrence(id)

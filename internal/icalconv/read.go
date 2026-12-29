@@ -845,6 +845,10 @@ func (e *event) series() error {
 	}
 
 	if p := e.comp.Get("RRULE"); p != nil {
+		if slices.ContainsFunc(e.comp.Properties, func(o contentline.Property) bool { return o.Name == "RRULE" && o.Value != p.Value }) {
+			return invalid("RRULE", "more than one")
+		}
+
 		o, until, err := parseRule(p.Value)
 		if err != nil {
 			return err

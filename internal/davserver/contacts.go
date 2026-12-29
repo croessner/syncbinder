@@ -187,7 +187,7 @@ func (f contacts) report(ctx context.Context, q *request, name string) error {
 			return err
 		}
 
-		items, err := r.ItemsIn(ctx, store.Contact, store.Range{Collections: []string{in.c.ID}})
+		all, err = q.within(r, all, store.Range{Collections: []string{in.c.ID}})
 		if err != nil {
 			return err
 		}
@@ -197,7 +197,7 @@ func (f contacts) report(ctx context.Context, q *request, name string) error {
 			files = names(filter, "PHOTO", "LOGO", "SOUND", "KEY", "ATTACH")
 		)
 
-		out, err = q.answerQuery(attach(all, items), limit(q.body.Get(davxml.CardDAV, "limit").Get(davxml.CardDAV, "nresults"), math.MaxInt), func(s *resource) (bool, error) {
+		out, err = q.answerQuery(all, limit(q.body.Get(davxml.CardDAV, "limit").Get(davxml.CardDAV, "nresults"), math.MaxInt), func(s *resource) (bool, error) {
 			if len(filter.Children) == 0 {
 				return true, nil
 			}

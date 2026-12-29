@@ -151,7 +151,7 @@ func (w *Writer) absorb(ctx context.Context, n *store.Item) error {
 	for _, p := range places(n.Data) {
 		uri := jsobj.Text(p.at, p.uri)
 		if len(uri) < 5 || !strings.EqualFold(uri[:5], "data:") {
-			if p.at["blobId"] != nil && uri == "" {
+			if p.at["blobId"] != nil {
 				own = append(own, p)
 			}
 

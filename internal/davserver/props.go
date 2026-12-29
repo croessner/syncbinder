@@ -5,6 +5,7 @@
 package davserver
 
 import (
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -283,6 +284,13 @@ func (q *request) describe(s *resource, want *node) (*node, error) {
 
 	for _, n := range asked.Children {
 		p, err := q.part(s, n)
+		if errors.Is(err, groupware.ErrCalculate) {
+			// One object must not hide the others.
+			q.log.Warn("object cannot be written", "protocol", q.root, "account", q.user.Name, "name", s.at.name, "error", err)
+
+			return dav("response", davxml.Href(q.href(s.at)), statusLine(http.StatusInternalServerError)), nil
+		}
+
 		if err != nil {
 			return nil, err
 		}

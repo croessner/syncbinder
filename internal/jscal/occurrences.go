@@ -61,6 +61,39 @@ type Series struct {
 	rule     *recur.Rule
 	start    caltime.Local
 	patches  map[caltime.Local]Object
+	counted  map[caltime.Local]bool // all occurrences of a rule with a count
+}
+
+const (
+	// checked is the period that Check calculates, in days.
+	checked = 3 * 366
+	// maxCounted bounds the occurrences of a rule with a count, which are kept.
+	maxCounted = 100_000
+)
+
+// Check reports whether the series can be calculated without too much work: all
+// of it if it has a count, otherwise its first years. It leaves room for later
+// years, which may take a little more.
+func (s *Series) Check() error {
+	if s.rule == nil {
+		return nil
+	}
+
+	i, err := recur.New(*s.rule, s.start)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCalculate, err)
+	}
+
+	for n := 0; ; n++ {
+		id, ok := i.Next()
+
+		switch {
+		case i.Err() != nil || i.Effort() > recur.MaxEffort/2 || s.rule.Count != 0 && n > maxCounted:
+			return fmt.Errorf("%w: too much work", ErrCalculate)
+		case !ok || s.rule.Count == 0 && id > s.start.AddDays(checked):
+			return nil
+		}
+	}
 }
 
 // Open prepares the calculation. Times without a zone count in floating. The
@@ -309,6 +342,10 @@ func (s *Series) IsRegular(l caltime.Local) (bool, error) {
 		return l == s.start, nil
 	}
 
+	if s.rule.Count != 0 {
+		return s.isCounted(l)
+	}
+
 	i, err := recur.New(*s.rule, s.start)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrCalculate, err)
@@ -328,8 +365,29 @@ func (s *Series) IsRegular(l caltime.Local) (bool, error) {
 	}
 }
 
-// maxCount bounds the occurrences that Span counts.
-const maxCount = 20_000
+// isCounted calculates all occurrences of a rule with a count once, because each
+// question would begin at the start.
+func (s *Series) isCounted(l caltime.Local) (bool, error) {
+	if s.counted == nil {
+		i, err := recur.New(*s.rule, s.start)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", ErrCalculate, err)
+		}
+
+		all := map[caltime.Local]bool{}
+		for id, ok := i.Next(); ok; id, ok = i.Next() {
+			all[id] = true
+		}
+
+		if err := i.Err(); err != nil {
+			return false, fmt.Errorf("%w: %w", ErrCalculate, err)
+		}
+
+		s.counted = all
+	}
+
+	return s.counted[l], nil
+}
 
 // Span is the time that all occurrences lie in, wide enough for any zone and
 // any version of its rules. A zero end means that there is none.
@@ -380,7 +438,7 @@ func (s *Series) Span() (from, to time.Time, err error) {
 // too much work.
 func (s *Series) lastCounted() *caltime.Local {
 	i, err := recur.New(*s.rule, s.start)
-	if err != nil || s.rule.Count > maxCount {
+	if err != nil {
 		return nil
 	}
 

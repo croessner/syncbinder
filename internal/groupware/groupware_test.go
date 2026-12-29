@@ -4,9 +4,12 @@ package groupware_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -306,6 +309,66 @@ func TestFilesOfRefused(t *testing.T) {
 
 		return err
 	})
+}
+
+// TestRefused: what cannot be calculated or refers to nothing is refused, and
+// names never meet.
+func TestRefused(t *testing.T) {
+	f := newFixture(t)
+	cal, book := f.collections(store.Calendar)[0].ID, f.collections(store.AddressBook)[0].ID
+
+	costly := &groupware.Draft{New: event(t, "a", `,"recurrenceRule":{"frequency":"secondly","count":2000000000}`, cal)}
+	f.apply(store.Event, costly)
+
+	lost := &groupware.Draft{New: contact(t, "b", `,"media":{"1":{"@type":"Media","kind":"sound","uri":"https://example.org/x","blobId":"none"}}`, book)}
+	good := &groupware.Draft{New: contact(t, "c", "", book)}
+	f.apply(store.Contact, lost, good)
+
+	if costly.Err == nil || lost.Err == nil || good.Err != nil {
+		t.Errorf("%v, %v, %v", costly.Err, lost.Err, good.Err)
+	}
+
+	// A name that a new calendar would get is taken already.
+	if err := f.write(func(ctx context.Context, w *groupware.Writer) error {
+		if _, err := w.AddCollection(ctx, store.Calendar, "c"+strconv.FormatInt(w.Seq+2, 36), object{"name": "x"}); err != nil {
+			return err
+		}
+
+		_, err := w.AddCollection(ctx, store.Calendar, "", object{"name": "y"})
+
+		return err
+	}); err != nil {
+		t.Error(err)
+	}
+
+	if err := f.write(func(ctx context.Context, w *groupware.Writer) error {
+		_, err := w.AddCollection(ctx, store.Calendar, "z", object{"name": "z", groupware.DAVProperties: "text"})
+
+		return err
+	}); err == nil {
+		t.Error("properties that are no object were stored")
+	}
+}
+
+// TestFreeName: an object of JMAP never takes the address of another one.
+func TestFreeName(t *testing.T) {
+	f := newFixture(t)
+	c := f.collections(store.Calendar)[0]
+	sum := sha256.Sum256([]byte("v"))
+
+	for _, name := range []string{"v.ics", hex.EncodeToString(sum[:20]) + ".ics"} {
+		if err := f.put(c.Name, name, "u"+name, func(_, _ []*store.Item) ([]groupware.Incoming, error) {
+			return []groupware.Incoming{{Data: event(t, "u"+name, "").Data}}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	f.apply(store.Event, &groupware.Draft{New: event(t, "v", "", c.ID)})
+
+	if all := f.entries(c.ID); len(all) != 3 {
+		t.Error(all)
+	}
 }
 
 // A transaction must not wait for a second connection.

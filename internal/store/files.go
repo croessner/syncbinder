@@ -100,20 +100,18 @@ func (v *View) Usage(ctx context.Context) (u Usage, err error) {
 // Clean deletes files that no object has referred to for the time unused, and
 // the traces of deletions that are older than history.
 func (s *Store) Clean(ctx context.Context, unused, history time.Duration) (files, traces int64, err error) {
-	t, err := s.pool.Exec(ctx, `DELETE FROM files f WHERE uploaded < now() - $1::interval
-		AND NOT EXISTS (SELECT 1 FROM file_uses u WHERE u.tenant = f.tenant AND u.account = f.account AND u.file = f.id)`, unused)
+	const old = ` AND f.uploaded < now() - $1::interval
+		AND NOT EXISTS (SELECT 1 FROM file_uses u WHERE u.tenant = f.tenant AND u.account = f.account AND u.file = f.id)`
+
+	accounts, err := all(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM accounts a WHERE
+		EXISTS (SELECT 1 FROM files f WHERE f.tenant = a.tenant AND f.account = a.id`+old+`) OR
+		EXISTS (SELECT 1 FROM gone g WHERE g.tenant = a.tenant AND g.account = a.id AND g.at < now() - $2::interval)`, unused, history)
 	if err != nil {
-		return 0, 0, wrap(err)
+		return 0, 0, err
 	}
 
-	files = t.RowsAffected()
-
-	// The account is locked like for every change, so that floor and traces fit.
-	accounts, err := all(ctx, s.pool, scanAccount, `SELECT `+accountColumns+` FROM accounts a WHERE EXISTS
-		(SELECT 1 FROM gone g WHERE g.tenant = a.tenant AND g.account = a.id AND g.at < now() - $1::interval)`, history)
-	if err != nil {
-		return files, 0, err
-	}
+	// The account is locked like for every change, so that floor and traces fit and
+	// nobody is about to refer to a file.
 
 	for _, a := range accounts {
 		err = wrap(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -121,8 +119,15 @@ func (s *Store) Clean(ctx context.Context, unused, history time.Duration) (files
 				return err
 			}
 
-			t, err := tx.Exec(ctx, `WITH old AS (DELETE FROM gone WHERE tenant = $1 AND account = $2 AND at < now() - $3::interval RETURNING changed)
-				UPDATE accounts SET floor = greatest(floor, (SELECT max(changed) FROM old)) WHERE tenant = $1 AND id = $2`, a.Tenant, a.ID, history)
+			t, err := tx.Exec(ctx, `DELETE FROM files f WHERE f.tenant = $2 AND f.account = $3`+old, unused, a.Tenant, a.ID)
+			if err != nil {
+				return err
+			}
+
+			files += t.RowsAffected()
+
+			t, err = tx.Exec(ctx, `WITH old AS (DELETE FROM gone WHERE tenant = $1 AND account = $2 AND at < now() - $3::interval RETURNING changed)
+				UPDATE accounts SET floor = greatest(floor, (SELECT max(changed) FROM old)) WHERE tenant = $1 AND id = $2 AND EXISTS (SELECT 1 FROM old)`, a.Tenant, a.ID, history)
 			traces += t.RowsAffected()
 
 			return err

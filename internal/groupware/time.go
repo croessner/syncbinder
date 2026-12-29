@@ -31,28 +31,23 @@ type Period struct {
 // Busy returns when the events of a calendar make the user busy, in the order
 // of their start. Events without a time zone lie in that of the calendar.
 func (r *Reader) Busy(ctx context.Context, c *store.Collection, from, to time.Time) ([]Period, error) {
-	items, err := r.ItemsIn(ctx, store.Event, store.Range{From: from, To: to, Collections: []string{c.ID}})
-	if err != nil {
-		return nil, err
-	}
-
 	var (
 		all  []Period
 		loc  = r.Location([]*store.Collection{c})
 		left = r.User.Tenant.Limits.Occurrences
 	)
 
-	for _, i := range items {
+	err := r.Each(ctx, store.Event, store.Range{From: from, To: to, Collections: []string{c.ID}}, func(i *store.Item) error {
 		s, err := jscal.Open(i.Data, r.Rules, loc)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		found, err := s.Between(from, to, left, func(o jscal.Occurrence) bool {
 			return o.Start.Before(to) && o.End.After(from) && o.End.After(o.Start) && o.Event["freeBusyStatus"] != "free" && o.Event["status"] != "cancelled"
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		left -= len(found)
@@ -60,6 +55,11 @@ func (r *Reader) Busy(ctx context.Context, c *store.Collection, from, to time.Ti
 		for _, o := range found {
 			all = append(all, Period{Start: o.Start, End: o.End, Tentative: o.Event["status"] == "tentative", Item: i, Event: o.Event})
 		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	slices.SortStableFunc(all, func(a, b Period) int { return a.Start.Compare(b.Start) })

@@ -7,6 +7,7 @@ package jmapserver
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -247,22 +248,25 @@ type row struct {
 }
 
 func (s *search) run(ctx context.Context, r *groupware.Reader) ([]string, error) {
-	items, err := s.candidates(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-
 	var rows []row
 
-	for _, i := range items {
+	if err := s.candidates(ctx, r, func(i *store.Item) error {
 		found, err := s.rows(i, r)
+		if errors.Is(err, groupware.ErrCalculate) {
+			return nil // one object must not hide the others
+		}
+
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		if rows = append(rows, found...); s.Expand && len(rows) > r.User.Tenant.Limits.Occurrences {
-			return nil, &methodError{Type: errOccurrences, Description: "too many occurrences"}
+			return &methodError{Type: errOccurrences, Description: "too many occurrences"}
 		}
+
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	slices.SortFunc(rows, func(a, b row) int {
@@ -288,13 +292,18 @@ func (s *search) run(ctx context.Context, r *groupware.Reader) ([]string, error)
 	return ids, nil
 }
 
-// candidates reads the items that the filter may accept.
-func (s *search) candidates(ctx context.Context, r *groupware.Reader) ([]*store.Item, error) {
+// candidates calls each with the items that the filter may accept.
+func (s *search) candidates(ctx context.Context, r *groupware.Reader, each func(*store.Item) error) error {
 	in := store.Range{}
 
 	for _, f := range s.filter.needed() {
 		if f.uid != nil {
-			return r.ItemsWith(ctx, s.kind, *f.uid)
+			items, err := r.ItemsWith(ctx, s.kind, *f.uid)
+			for _, i := range items {
+				err = errors.Join(err, each(i))
+			}
+
+			return err
 		}
 
 		if f.in != nil {
@@ -315,7 +324,7 @@ func (s *search) candidates(ctx context.Context, r *groupware.Reader) ([]*store.
 		in.To = in.To.AddDate(0, 0, 2)
 	}
 
-	return r.ItemsIn(ctx, s.kind, in)
+	return r.Each(ctx, s.kind, in, each)
 }
 
 func (s *search) rows(i *store.Item, r *groupware.Reader) ([]row, error) {

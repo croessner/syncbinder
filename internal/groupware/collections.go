@@ -67,7 +67,11 @@ var collectionChecks = map[string]jsschema.Check{
 	"defaultAlertsWithTime":    defaultAlerts,
 	"defaultAlertsWithoutTime": defaultAlerts,
 	DAVProperties: func(v any, at string, _ *caltime.Zones) error {
-		o, _ := v.(Object)
+		o, ok := v.(Object)
+		if !ok {
+			return jsschema.Wrong(at, "not an object")
+		}
+
 		size := 0
 
 		for name, value := range o {
@@ -197,6 +201,9 @@ func (w *Writer) AddCollection(ctx context.Context, k store.Kind, name string, d
 	if name == "" {
 		// The ID is the number of the change that creates it.
 		n.Name = "c" + strconv.FormatInt(w.Seq+1, 36)
+		for slices.ContainsFunc(all, func(c *store.Collection) bool { return c.Name == n.Name }) {
+			n.Name += "-"
+		}
 	}
 
 	for _, c := range all {

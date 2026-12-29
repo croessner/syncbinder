@@ -437,6 +437,11 @@ func TestContacts(t *testing.T) {
 		f.call("ContactCard/query", `{"filter":`+filter+`}`).want("ids = " + want)
 	}
 
+	// A property that means something for events only.
+	f.call("ContactCard/set", `{"create":{"o":{"addressBookIds":{"$b":true},"name":{"full":"Odd"},"recurrenceOverrides":{"2026-01-01T00:00:00":{}}}}}`).keep("o = created/o/id")
+	f.call("ContactCard/query", `{"filter":{"text":"odd"}}`).want(`ids = ["$o"]`)
+	f.call("ContactCard/set", `{"destroy":["$o"]}`).want(`destroyed = ["$o"]`)
+
 	f.call("ContactCard/query", `{"sort":[{"property":"name/surname","isAscending":false},{"property":"updated"}]}`).want(`ids/0 = "$a"`)
 	f.call("ContactCard/query", `{"filter":{"other":"x"}}`).want(`type = "unsupportedFilter"`)
 

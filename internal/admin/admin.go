@@ -316,7 +316,7 @@ func (a *Admin) PutAccount(ctx context.Context, tenant, subject string, n NewAcc
 	}
 
 	u := &groupware.User{Tenant: t, Subject: subject, Attribute: found.Attribute, Name: found.Name, Calendars: true, Contacts: true}
-	if err := a.Service.Open(ctx, u, nil); err != nil {
+	if err := a.Service.Open(ctx, u, func(string) error { return nil }); err != nil {
 		return nil, err
 	}
 

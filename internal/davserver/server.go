@@ -240,7 +240,10 @@ func (s *Server) Options(w http.ResponseWriter, r *http.Request) {
 
 // Serve answers a request of a user.
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request, u *groupware.User) {
-	q := &request{Server: s, ctx: r.Context(), w: w, r: r, user: u, at: s.place(r.URL.EscapedPath())}
+	ctx, cancel := context.WithTimeout(r.Context(), groupware.RequestTime)
+	defer cancel()
+
+	q := &request{Server: s, ctx: ctx, w: w, r: r, user: u, at: s.place(r.URL.EscapedPath())}
 
 	w.Header().Set("DAV", s.features)
 

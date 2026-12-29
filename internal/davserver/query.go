@@ -47,7 +47,7 @@ func (f calendars) report(ctx context.Context, q *request, name string) error {
 	var out *node
 
 	if err := q.read(func(r *groupware.Reader) (err error) {
-		out, err = f.query(ctx, q, r, filter)
+		out, err = f.query(q, r, filter)
 
 		return err
 	}); err != nil {
@@ -59,7 +59,7 @@ func (f calendars) report(ctx context.Context, q *request, name string) error {
 	return nil
 }
 
-func (f calendars) query(ctx context.Context, q *request, r *groupware.Reader, filter *node) (*node, error) {
+func (f calendars) query(q *request, r *groupware.Reader, filter *node) (*node, error) {
 	in, all, err := q.candidates(r)
 	if err != nil {
 		return nil, err
@@ -74,23 +74,18 @@ func (f calendars) query(ctx context.Context, q *request, r *groupware.Reader, f
 	// that a resource holds.
 	times, simple := quick(filter)
 
-	items, err := r.ItemsIn(ctx, store.Event, store.Range{From: times.from, To: times.to, Collections: []string{in.c.ID}})
+	all, err = q.within(r, all, store.Range{From: times.from, To: times.to, Collections: []string{in.c.ID}})
 	if err != nil {
 		return nil, err
 	}
 
-	return q.answerQuery(attach(all, items), math.MaxInt, func(s *resource) (bool, error) {
+	return q.answerQuery(all, math.MaxInt, func(s *resource) (bool, error) {
 		m, err := newMatcher(r, s.items, loc)
 		if err != nil {
 			return false, err
 		}
 
 		if simple {
-			// Other occurrences of an incomplete series may lie elsewhere.
-			if len(s.items) > 1 || key(s.items[0].Data) != "" {
-				s.items = nil
-			}
-
 			if times == (period{}) {
 				return true, nil
 			}

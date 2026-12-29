@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -437,4 +438,50 @@ func TestErrors(t *testing.T) {
 	if !errors.Is(err, store.ErrDatabase) || strings.Contains(err.Error(), "secret") {
 		t.Error(err)
 	}
+}
+
+func TestEach(t *testing.T) {
+	s := storetest.Open(t)
+	a := account(t, s, "t", "x")
+
+	const n = 450
+
+	change(t, s, a, func(ctx context.Context, c *store.Change) error {
+		for i := range n {
+			if err := c.PutItem(ctx, &store.Item{Kind: store.Contact, UID: strconv.Itoa(i), Data: store.Object{}}); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+
+	view(t, s, a, func(ctx context.Context, v *store.View) error {
+		next := 0
+		if err := v.Each(ctx, store.Contact, store.Range{}, func(i *store.Item) error {
+			if i.UID != strconv.Itoa(next) {
+				t.Fatalf("%s instead of %d", i.UID, next)
+			}
+
+			next++
+
+			return nil
+		}); err != nil || next != n {
+			t.Errorf("%d, %v", next, err)
+		}
+
+		stop := errors.New("stop")
+		if err := v.Each(ctx, store.Contact, store.Range{}, func(*store.Item) error { return stop }); !errors.Is(err, stop) {
+			t.Error(err)
+		}
+
+		count, err := v.Count(ctx, store.Contact)
+		uids, err2 := v.UIDsIn(ctx, store.Contact, store.Range{Collections: []string{"none"}})
+
+		if err := errors.Join(err, err2); err != nil || count != n || len(uids) != 0 {
+			t.Errorf("%d, %v, %v", count, uids, err)
+		}
+
+		return nil
+	})
 }

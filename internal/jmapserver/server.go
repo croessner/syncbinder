@@ -5,6 +5,7 @@
 package jmapserver
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -277,7 +278,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, u *groupware.User) 
 		t.created[k] = v
 	}
 
-	t.run(r.Context(), req.MethodCalls)
+	ctx, cancel := context.WithTimeout(r.Context(), groupware.RequestTime)
+	defer cancel()
+
+	t.run(ctx, req.MethodCalls)
 
 	out := response{MethodResponses: t.done, SessionState: s.describe(u).State}
 	if out.MethodResponses == nil {

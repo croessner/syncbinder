@@ -59,6 +59,9 @@ func invalid(property, format string, a ...any) *Refusal {
 	return &Refusal{Kind: ErrInvalid, Property: property, Text: fmt.Sprintf(format, a...)}
 }
 
+// RequestTime bounds how long one request may calculate.
+const RequestTime = 2 * time.Minute
+
 // Limits bound what an account can hold.
 type Limits struct {
 	ItemBytes        int

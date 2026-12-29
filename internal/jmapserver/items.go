@@ -85,12 +85,13 @@ func (t *turn) items(ctx context.Context, r *groupware.Reader, k store.Kind, ids
 		return r.Items(ctx, k, ids)
 	}
 
-	items, err := r.ItemsIn(ctx, k, store.Range{})
-	if len(items) > maxObjectsInGet {
+	if n, err := r.Count(ctx, k); err != nil {
+		return nil, err
+	} else if n > maxObjectsInGet {
 		return nil, tooMany()
 	}
 
-	return items, err
+	return r.ItemsIn(ctx, k, store.Range{})
 }
 
 func missing(ids []string, items []*store.Item) []string {

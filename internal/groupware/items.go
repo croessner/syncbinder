@@ -13,6 +13,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/croessner/syncbinder/internal/caltime"
@@ -211,6 +212,10 @@ func (w *Writer) examine(n *store.Item) error {
 	n.Occurrence = jsobj.Text(n.Data, "recurrenceId")
 
 	s, err := jscal.Open(n.Data, w.Rules, time.UTC)
+	if err == nil {
+		err = s.Check()
+	}
+
 	if err == nil {
 		n.Starts, n.Ends, err = s.Span()
 	}
@@ -454,15 +459,22 @@ func (w *Writer) FreeName(ctx context.Context, c *store.Collection, uid string) 
 func (w *Writer) freeName(ctx context.Context, k store.Kind, collection, uid string) (string, error) {
 	end := map[store.Kind]string{store.Event: ".ics", store.Contact: ".vcf"}[k]
 
-	if plainName.MatchString(uid) {
-		if _, err := w.Entry(ctx, collection, uid+end); errors.Is(err, store.ErrNotFound) {
-			return uid + end, nil
-		} else if err != nil {
-			return "", err
-		}
+	name := uid
+	if !plainName.MatchString(uid) {
+		name = ""
 	}
 
-	sum := sha256.Sum256([]byte(uid))
+	// Somebody may have used a name for another object before.
+	for n := 0; ; n++ {
+		if name != "" {
+			if _, err := w.Entry(ctx, collection, name+end); errors.Is(err, store.ErrNotFound) {
+				return name + end, nil
+			} else if err != nil {
+				return "", err
+			}
+		}
 
-	return hex.EncodeToString(sum[:20]) + end, nil
+		sum := sha256.Sum256([]byte(strings.Repeat("\x00", n) + uid))
+		name = hex.EncodeToString(sum[:20])
+	}
 }

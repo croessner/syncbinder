@@ -331,6 +331,7 @@ func TestReadErrors(t *testing.T) {
 		"letters":            {calendar(vevent("DTSTART:2026A102T100000Z")), ErrInvalid},
 		"end of other kind":  {calendar(vevent(start + "DTEND;VALUE=DATE:20260103")), ErrInvalid},
 		"bad rule":           {calendar(vevent(start + "RRULE:FREQ=DAILY;BYHOUR=25")), ErrInvalid},
+		"two rules":          {calendar(vevent(start + "RRULE:FREQ=DAILY\nRRULE:FREQ=YEARLY")), ErrInvalid},
 		"rule without FREQ":  {calendar(vevent(start + "RRULE:COUNT=5")), ErrInvalid},
 		"other calendar":     {calendar(vevent(start + "RRULE:RSCALE=CHINESE;FREQ=YEARLY")), ErrScale},
 		"year out of range":  {calendar(vevent("DTSTART:18000102T100000Z")), ErrInvalid},

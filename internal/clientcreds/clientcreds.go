@@ -246,7 +246,12 @@ func tokenResponse(raw []byte) (string, time.Duration, error) {
 var b64token = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 
 // Until is when the cached token is given up; zero without one.
-func (s *Source) Until() time.Time { return s.until }
+func (s *Source) Until() time.Time {
+	s.slot <- struct{}{}
+	defer func() { <-s.slot }()
+
+	return s.until
+}
 
 // Close ends idle connections to the token endpoint.
 func (s *Source) Close() { s.client.CloseIdleConnections() }

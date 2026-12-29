@@ -96,6 +96,10 @@ func (r Rule) Validate() error {
 		{r.BySecond, 0, 60, false},
 		{r.BySetPosition, 1, 366 * day, true},
 	} {
+		if len(l.values) > maxList {
+			return ErrRule
+		}
+
 		for _, n := range l.values {
 			if l.negative {
 				n = max(n, -n)
@@ -113,6 +117,10 @@ func (r Rule) Validate() error {
 
 	return nil
 }
+
+// maxList bounds the values of one part of a rule. There are 732 days of a year,
+// counted from both ends.
+const maxList = 1000
 
 const (
 	minute = 60
@@ -179,9 +187,9 @@ func sorted(v []int) []int { return slices.Compact(slices.Sorted(slices.Values(v
 // weekday counts from Monday.
 func weekday(l caltime.Local) int { return (int(l.Fields().Weekday()) + 6) % 7 }
 
-// maxEffort bounds the periods and days one Iterator looks at between two
-// occurrences. 300 years have about 110,000 days.
-const maxEffort = 400_000
+// MaxEffort bounds what one Iterator looks at in all: periods and times. 300
+// years have about 110,000 days.
+const MaxEffort = 2_000_000
 
 // maxSet bounds the occurrences of one period, one for each second of a day.
 const maxSet = day
@@ -237,8 +245,6 @@ func (i *Iterator) Next() (caltime.Local, bool) {
 		return i.start, true
 	}
 
-	i.effort = 0
-
 	for {
 		for len(i.ready) > 0 {
 			l := i.ready[0]
@@ -270,6 +276,9 @@ func (i *Iterator) Next() (caltime.Local, bool) {
 
 // errEnd marks the regular end.
 var errEnd = errors.New("end of the recurrence")
+
+// Effort is what the iterator looked at until now.
+func (i *Iterator) Effort() int { return i.effort }
 
 // Err tells why the calculation stopped early, nil after a regular end.
 func (i *Iterator) Err() error {
@@ -365,7 +374,7 @@ func (i *Iterator) fill() bool {
 		days = i.append(nil, begin.Midnight())
 	}
 
-	if i.effort++; i.effort > maxEffort {
+	if i.effort++; i.effort > MaxEffort {
 		i.err = ErrEffort
 
 		return false
@@ -514,7 +523,10 @@ func (i *Iterator) times(days []caltime.Local, begin caltime.Local) []caltime.Lo
 		seconds = fixed(seconds, clock%minute)
 	}
 
-	if len(days)*len(hours)*len(minutes)*len(seconds) > maxSet {
+	size := len(days) * len(hours) * len(minutes) * len(seconds)
+	i.effort += size + size*len(r.BySetPosition)/8
+
+	if size > maxSet {
 		i.err = ErrEffort
 
 		return nil

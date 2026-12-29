@@ -24,7 +24,7 @@ type Files struct {
 	ProdID  string
 }
 
-var fileLimits = contentline.Limits{Bytes: 256 << 20, Properties: 10_000_000, Depth: 4}
+const maxProperties = 10_000_000
 
 // ErrFile is a file that cannot be read at all.
 var ErrFile = errors.New("the file cannot be read")
@@ -86,9 +86,9 @@ type Refused struct {
 // piece is what a file says about one UID.
 type piece struct{ uid, text string }
 
-// pieces takes a file apart.
+// pieces takes a file apart. Its size was checked when it was read.
 func pieces(k store.Kind, text string) ([]piece, error) {
-	all, err := contentline.Parse(strings.TrimPrefix(text, "\ufeff"), fileLimits)
+	all, err := contentline.Parse(strings.TrimPrefix(text, "\ufeff"), contentline.Limits{Bytes: len(text), Properties: maxProperties, Depth: 4})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFile, err)
 	}

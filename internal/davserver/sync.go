@@ -129,7 +129,7 @@ func (q *request) changed(in *resource, entries []*store.Entry, out *node) (int,
 	}
 
 	n := 0
-	err := q.each(all, func(s *resource) (bool, error) {
+	err := q.each(all, q.wantsData(), func(s *resource) (bool, error) {
 		n++
 
 		if s.entry.Gone {

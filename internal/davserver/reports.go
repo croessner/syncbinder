@@ -5,6 +5,7 @@
 package davserver
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -69,16 +70,16 @@ func (q *request) report() error {
 	return q.tree.report(q.ctx, q, q.body.Name.Local)
 }
 
-// each calls f with resources of one collection that have their contents, until
-// f returns false.
-func (q *request) each(all []*resource, f func(*resource) (bool, error)) error {
+// each calls f with resources of one collection until f returns false. If data is
+// set, they have their contents.
+func (q *request) each(all []*resource, data bool, f func(*resource) (bool, error)) error {
 	for part := range slices.Chunk(all, batch) {
 		var (
 			uids []string
 			with = map[string][]*resource{}
 		)
 
-		if q.wantsData() {
+		if data {
 			for _, s := range part {
 				if s.items == nil && !s.entry.Gone {
 					uids, with[s.entry.UID] = append(uids, s.entry.UID), append(with[s.entry.UID], s)
@@ -209,7 +210,7 @@ func (q *request) fetch(r *groupware.Reader, names []string) (map[string]*node, 
 
 	found := map[string]*node{}
 
-	return found, q.each(all, func(s *resource) (bool, error) {
+	return found, q.each(all, q.wantsData(), func(s *resource) (bool, error) {
 		if q.size >= maxAnswer {
 			found[s.at.name] = dav("response", davxml.Href(q.href(s.at)), statusLine(http.StatusInsufficientStorage))
 
@@ -227,49 +228,50 @@ func (q *request) fetch(r *groupware.Reader, names []string) (map[string]*node, 
 func (q *request) answerQuery(all []*resource, most int, keep func(*resource) (bool, error)) (*node, error) {
 	out := dav("multistatus")
 
-	for _, s := range all {
-		ok, err := keep(s)
-		if err != nil {
-			return nil, err
+	return out, q.each(all, true, func(s *resource) (bool, error) {
+		if err := q.ctx.Err(); err != nil {
+			return false, err
 		}
 
-		if !ok {
-			s.items = nil
-
-			continue
+		switch ok, err := keep(s); {
+		case errors.Is(err, groupware.ErrCalculate):
+			return true, nil // one object must not hide the others
+		case err != nil || !ok:
+			return true, err
 		}
 
 		if len(out.Children) >= most {
-			return out.Add(q.cut()), nil
+			out.Add(q.cut())
+
+			return false, nil
 		}
 
 		n, err := q.describe(s, q.body)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
-
-		s.items = nil
 
 		if out.Add(n); q.size >= maxAnswer {
-			return nil, condition(http.StatusForbidden, dav("number-of-matches-within-limits"), "the answer is too large, ask for less")
+			return false, condition(http.StatusForbidden, dav("number-of-matches-within-limits"), "the answer is too large, ask for less")
 		}
-	}
 
-	return out, nil
+		return true, nil
+	})
 }
 
-// attach gives the resources their items.
-func attach(all []*resource, items []*store.Item) []*resource {
-	with := map[string][]*store.Item{}
-	for _, i := range items {
-		with[i.UID] = append(with[i.UID], i)
+// within returns the resources that may have something in the range.
+func (q *request) within(r *groupware.Reader, all []*resource, in store.Range) ([]*resource, error) {
+	uids, err := r.UIDsIn(q.ctx, q.collection.Of(), in)
+	if err != nil {
+		return nil, err
 	}
 
-	return slices.DeleteFunc(all, func(s *resource) bool {
-		s.items = with[s.entry.UID]
+	there := make(map[string]bool, len(uids))
+	for _, uid := range uids {
+		there[uid] = true
+	}
 
-		return len(s.items) == 0
-	})
+	return slices.DeleteFunc(all, func(s *resource) bool { return !there[s.entry.UID] }), nil
 }
 
 // expand answers expand-property (RFC 3253, section 3.8).
