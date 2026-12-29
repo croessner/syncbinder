@@ -46,6 +46,10 @@ func occurrence(e Object, id string, patch Object) (Object, error) {
 	return jsobj.Apply(one, patch)
 }
 
+// OccurrenceOf returns the event as it is at the recurrence id with this patch,
+// whether or not the rule gives that id.
+func OccurrenceOf(e Object, id string, patch Object) (Object, error) { return occurrence(e, id, patch) }
+
 // Occurrence is one time that an event takes place.
 type Occurrence struct {
 	ID         string // the recurrence id, "" for an event that does not recur
