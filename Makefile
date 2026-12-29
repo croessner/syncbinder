@@ -49,7 +49,7 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz pgtest image \
+.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz pgtest alert-rules image \
 	check-tools check-docs check-openapi check-proto generate-proto check-generate check-workflows check-scripts check-private \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-archives release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
@@ -111,6 +111,13 @@ pgtest:
 	@[ -x contrib/pgtest/run.sh ] || { echo "pgtest: FAIL: contrib/pgtest/run.sh is missing or not executable"; exit 1; }
 	contrib/pgtest/run.sh
 
+## alert-rules: check and test the alert rules (contrib/prometheus) with the promtool of the pinned Prometheus image.
+PROMETHEUS_IMAGE ?= quay.io/prometheus/prometheus:v3.16.0
+PROMTOOL = $(DOCKER) run --rm --network none -v "$(CURDIR)/contrib/prometheus:/rules:ro" -w /rules --entrypoint /bin/promtool $(PROMETHEUS_IMAGE)
+alert-rules:
+	$(PROMTOOL) check rules syncbinder-alerts.yml
+	$(PROMTOOL) test rules syncbinder-alerts_test.yml
+
 ## check-tools: require the pinned tool versions and print them.
 check-tools:
 	@$(TOOL_ENV) ./scripts/check-tools.sh $(TOOLS)
@@ -157,7 +164,7 @@ guardrails:
 		diff <(echo "$$before") <(echo "$$after"); exit 1; fi; \
 	echo "guardrails: PASSED"
 
-guardrails-run: check-tools check-private fmt-check vet lint check-workflows check-scripts build-check test race pgtest check-generate
+guardrails-run: check-tools check-private fmt-check vet lint check-workflows check-scripts build-check test race pgtest alert-rules check-generate
 
 check-dist-dir:
 	@[[ "$(DIST_DIR)" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$$ ]] || { echo "DIST_DIR must be a plain directory name, got '$(DIST_DIR)'"; exit 1; }

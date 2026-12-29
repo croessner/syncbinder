@@ -1,0 +1,85 @@
+# promtool test rules for syncbinder-alerts.yml: make alert-rules
+rule_files:
+  - syncbinder-alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Everything is well: nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="syncbinder",instance="a:9464"}'
+        values: '1x60'
+      - series: 'syncbinder_info{job="syncbinder",instance="a:9464",version="dev",time_zones="2026a"}'
+        values: '1x60'
+      - series: 'syncbinder_database_up{instance="a:9464"}'
+        values: '1x60'
+      - series: 'syncbinder_database_connections{instance="a:9464",state="in_use"}'
+        values: '3x60'
+      - series: 'syncbinder_database_connections{instance="a:9464",state="most"}'
+        values: '20x60'
+      - series: 'syncbinder_requests_total{tenant="t",protocol="caldav",status="207"}'
+        values: '0+100x60'
+      - series: 'syncbinder_requests_total{tenant="t",protocol="caldav",status="500"}'
+        values: '0+1x60'
+      - series: 'syncbinder_logins_total{tenant="t",protocol="caldav",way="password",cause="refused"}'
+        values: '0+5x60'
+      - series: 'syncbinder_mails_waiting_seconds{tenant="t",instance="a:9464"}'
+        values: '30x60'
+      - series: 'syncbinder_mails_total{tenant="t",result="accepted"}'
+        values: '0+1x60'
+      - series: 'syncbinder_push_messages_total{tenant="t",result="sent"}'
+        values: '0+10x60'
+      - series: 'syncbinder_push_messages_total{tenant="t",result="failed"}'
+        values: '0+1x60'
+      - series: 'syncbinder_otlp_failing_since_timestamp_seconds{instance="a:9464"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: count(ALERTS) or vector(0)
+        eval_time: 60m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  # Everything is broken: each alert fires, and only after its time.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="syncbinder",instance="a:9464"}'
+        values: '0x60'
+      - series: 'syncbinder_database_up{instance="a:9464"}'
+        values: '0x60'
+      - series: 'syncbinder_database_connections{instance="a:9464",state="in_use"}'
+        values: '20x60'
+      - series: 'syncbinder_database_connections{instance="a:9464",state="most"}'
+        values: '20x60'
+      - series: 'syncbinder_requests_total{tenant="t",protocol="caldav",status="207"}'
+        values: '0+10x60'
+      - series: 'syncbinder_requests_total{tenant="t",protocol="caldav",status="503"}'
+        values: '0+10x60'
+      - series: 'syncbinder_logins_total{tenant="t",protocol="caldav",way="password",cause="timeout"}'
+        values: '0+5x60'
+      - series: 'syncbinder_mails_waiting_seconds{tenant="t",instance="a:9464"}'
+        values: '0+60x60'
+      - series: 'syncbinder_mails_total{tenant="t",result="lost"}'
+        values: '0+1x60'
+      - series: 'syncbinder_push_messages_total{tenant="t",result="failed"}'
+        values: '0+10x60'
+      - series: 'syncbinder_otlp_failing_since_timestamp_seconds{instance="a:9464"}'
+        values: '1x60'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 0m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 60m
+        exp_samples:
+          - {labels: '{alertname="SyncBinderAbsent"}', value: 1}
+          - {labels: '{alertname="SyncBinderDatabaseConnectionsUsedUp"}', value: 1}
+          - {labels: '{alertname="SyncBinderDatabaseDown"}', value: 1}
+          - {labels: '{alertname="SyncBinderDown"}', value: 1}
+          - {labels: '{alertname="SyncBinderLoginsUnchecked"}', value: 1}
+          - {labels: '{alertname="SyncBinderMailsLost"}', value: 1}
+          - {labels: '{alertname="SyncBinderMailsWaiting"}', value: 1}
+          - {labels: '{alertname="SyncBinderPushFails"}', value: 1}
+          - {labels: '{alertname="SyncBinderServerErrors"}', value: 1}
+          - {labels: '{alertname="SyncBinderTelemetryFails"}', value: 1}

@@ -1,6 +1,6 @@
 # Developer guide
 
-[Architecture](../../ARCHITECTURE.md) · [Milestones](milestones.md) · [Toolchain](toolchain.md)
+[Architecture](../../ARCHITECTURE.md) · [Milestones](milestones.md) · [Toolchain](toolchain.md) · [Operations](../operations.md)
 
 | Package | Owns |
 |---|---|

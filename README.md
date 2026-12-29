@@ -5,6 +5,7 @@ SyncBinder is one server for calendars and contacts. It speaks JMAP, CalDAV and 
 **Status: in development.** Nothing is released yet. The [milestones](docs/developers/milestones.md) say what is built.
 
 - [Architecture and decisions](ARCHITECTURE.md)
+- [Operations](docs/operations.md): installation, backup, monitoring
 - [Developer guide](docs/developers/README.md) and [toolchain](docs/developers/toolchain.md)
 - [Changes](CHANGELOG.md)
 
@@ -17,6 +18,7 @@ SyncBinder is one server for calendars and contacts. It speaks JMAP, CalDAV and 
 - Login with passwords, app passwords and access tokens, all checked by Nauthilus.
 - Several instances on one PostgreSQL database.
 - Administration over an [HTTP interface](docs/api/admin-v1.yaml) and `syncbinderctl`, with export and import of whole accounts, and a read-only MCP endpoint. `syncbinderctl fetch` copies from other CalDAV and CardDAV servers.
+- Metrics for Prometheus with alert rules, and metrics, traces and logs for OpenTelemetry.
 
 ## Start
 

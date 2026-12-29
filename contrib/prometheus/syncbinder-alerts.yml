@@ -1,0 +1,105 @@
+# SyncBinder alert rules, see docs/operations.md.
+#
+# The rules assume that the name of the Prometheus job starts with "syncbinder"
+# and that each process has an "instance" label. The thresholds are starting
+# points: copy the file and tune them.
+groups:
+  - name: syncbinder
+    rules:
+      - alert: SyncBinderDown
+        expr: up{job=~"syncbinder.*"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SyncBinder on {{ $labels.instance }} does not answer"
+          description: "Check the process and its log."
+
+      - alert: SyncBinderAbsent
+        expr: absent(syncbinder_info)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No SyncBinder is measured"
+          description: "No instance has delivered metrics for 5 minutes."
+
+      - alert: SyncBinderDatabaseDown
+        expr: syncbinder_database_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SyncBinder on {{ $labels.instance }} does not reach its database"
+          description: "Nothing can be read or written. The health check fails too, so a Director stops sending requests here."
+
+      # A connection that is needed at once waits when all are in use.
+      - alert: SyncBinderDatabaseConnectionsUsedUp
+        expr: syncbinder_database_connections{state="in_use"} >= ignoring (state) syncbinder_database_connections{state="most"}
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SyncBinder on {{ $labels.instance }} uses all its database connections"
+          description: "Look for slow queries in PostgreSQL, or raise database.pool_size."
+
+      - alert: SyncBinderServerErrors
+        expr: |
+          sum by (tenant, protocol) (rate(syncbinder_requests_total{status=~"5.."}[5m]))
+            > 0.05 * sum by (tenant, protocol) (rate(syncbinder_requests_total[5m]))
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 5 % of the {{ $labels.protocol }} requests of {{ $labels.tenant }} fail"
+          description: "The log of the server says why."
+
+      # It is Nauthilus or the access to it, not the password of a person.
+      - alert: SyncBinderLoginsUnchecked
+        expr: |
+          sum by (tenant, cause) (
+            rate(syncbinder_logins_total{cause=~"tempfail|unavailable|timeout|service_credentials|contract|no_unique_id"}[5m])
+          ) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Logins of {{ $labels.tenant }} cannot be checked: {{ $labels.cause }}"
+          description: "service_credentials is SyncBinder's own access to Nauthilus, no_unique_id and contract its answer, the others the connection."
+
+      - alert: SyncBinderMailsWaiting
+        expr: max by (tenant) (syncbinder_mails_waiting_seconds) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Invitations or alerts of {{ $labels.tenant }} have waited for SwitchPost for more than 15 minutes"
+          description: "Check the submission service of SwitchPost and the client certificate for it."
+
+      # Nobody knows whether these arrived, and SyncBinder does not repeat them.
+      - alert: SyncBinderMailsLost
+        expr: sum by (tenant) (increase(syncbinder_mails_total{result="lost"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "It is not known whether mails of {{ $labels.tenant }} about events were sent"
+          description: "SwitchPost no longer knows the job. The log has the IDs."
+
+      - alert: SyncBinderPushFails
+        expr: |
+          sum by (tenant) (rate(syncbinder_push_messages_total{result="failed"}[15m]))
+            > 0.5 * sum by (tenant) (rate(syncbinder_push_messages_total[15m]))
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Most push messages of {{ $labels.tenant }} fail"
+          description: "Check the way to the internet and the key for push. Programs learn of changes only when they ask."
+
+      - alert: SyncBinderTelemetryFails
+        expr: syncbinder_otlp_failing_since_timestamp_seconds > 0 and time() - syncbinder_otlp_failing_since_timestamp_seconds > 900
+        labels:
+          severity: warning
+        annotations:
+          summary: "SyncBinder on {{ $labels.instance }} does not reach its collector"
+          description: "Requests are not affected. Metrics, traces and copies of the log are missing there."

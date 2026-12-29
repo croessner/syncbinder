@@ -11,7 +11,7 @@ Install exactly the versions pinned in [`tools/versions.mk`](../../tools/version
 | Go, golangci-lint | everything |
 | actionlint, ShellCheck | `make check-workflows`, `make check-scripts` |
 | govulncheck, Syft | `make govulncheck`, `make sbom` |
-| Docker | `make pgtest`, `make image` |
+| Docker | `make pgtest`, `make alert-rules`, `make image` |
 | protoc and its Go plugins | `make generate-proto` only |
 | GNU Make 3.81 or newer, Bash, Python 3, Git | scripts |
 
@@ -22,6 +22,7 @@ Install exactly the versions pinned in [`tools/versions.mk`](../../tools/version
 | `make build` | Builds every program under `cmd/` into `bin/`. `VERSION=1.2.3` embeds the version; without it the programs report `dev`. |
 | `make test`, `make race` | Unit tests, without and with the race detector |
 | `make pgtest` | The tests that need PostgreSQL, against a throwaway server without network |
+| `make alert-rules` | Checks and tests the [alert rules](../../contrib/prometheus/syncbinder-alerts.yml) for Prometheus |
 | `make fuzz` | Every fuzz target for `FUZZTIME` each |
 | `make guardrails` | All read-only checks. Required before a change is finished. |
 | `make toolchain-selftest` | Injects one defect after the other into a copy and expects the matching check to fail |
