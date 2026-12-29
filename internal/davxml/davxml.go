@@ -51,7 +51,10 @@ const (
 )
 
 // Parse reads a document. An empty one is nil.
-func Parse(r io.Reader) (*Node, error) {
+func Parse(r io.Reader) (*Node, error) { return ParseUpTo(r, maxNodes) }
+
+// ParseUpTo is Parse with another limit of elements.
+func ParseUpTo(r io.Reader, most int) (*Node, error) {
 	var (
 		dec   = xml.NewDecoder(r)
 		root  *Node
@@ -73,7 +76,7 @@ func Parse(r io.Reader) (*Node, error) {
 		case xml.Directive:
 			return nil, fmt.Errorf("%w: a document type is not allowed", ErrSyntax)
 		case xml.StartElement:
-			if nodes++; nodes > maxNodes || len(stack) >= maxDepth || root != nil && len(stack) == 0 {
+			if nodes++; nodes > most || len(stack) >= maxDepth || root != nil && len(stack) == 0 {
 				return nil, fmt.Errorf("%w: too many elements", ErrSyntax)
 			}
 

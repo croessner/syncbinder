@@ -108,9 +108,10 @@ func (f *fixture) ids(tenant, subject string) (calendar, book string) {
 	f.Helper()
 
 	for _, m := range defaults.FindAllStringSubmatch(f.run("Subject", "accounts", "show", tenant, subject), -1) {
-		if m[2] == "calendar" {
+		switch m[2] {
+		case kindCalendar:
 			calendar = m[1]
-		} else {
+		case kindContacts:
 			book = m[1]
 		}
 	}

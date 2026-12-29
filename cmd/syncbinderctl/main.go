@@ -65,7 +65,7 @@ func program() *cobra.Command {
 	f.StringVar(&c.keyFile, "key-file", env("SYNCBINDER_KEY_FILE", ""), "its key (SYNCBINDER_KEY_FILE)")
 	f.BoolVar(&c.json, "json", false, "write the answer of the server as JSON")
 
-	root.AddCommand(c.status(), c.tenants(), c.zones(), c.accounts(), c.rooms(), c.collections(), c.shares(), c.delegates(), c.backup(), c.restore())
+	root.AddCommand(c.status(), c.tenants(), c.zones(), c.accounts(), c.rooms(), c.collections(), c.fetch(), c.shares(), c.delegates(), c.backup(), c.restore())
 
 	return root
 }
