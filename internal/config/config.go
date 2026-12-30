@@ -236,11 +236,13 @@ type Tokens struct {
 	TLS              *ClientTLS `yaml:"tls"`
 	AccountClaim     string     `yaml:"account_claim"`
 	// Resource is good for all protocols, those of Resources for one each.
-	Resource       string    `yaml:"resource"`
-	Resources      Resources `yaml:"resources"`
-	CalendarScopes []string  `yaml:"calendar_scopes"`
-	ContactScopes  []string  `yaml:"contact_scopes"`
-	Cache          Duration  `yaml:"cache"`
+	Resource  string    `yaml:"resource"`
+	Resources Resources `yaml:"resources"`
+	// WithoutResource also takes tokens that are bound to no resource.
+	WithoutResource bool     `yaml:"without_resource"`
+	CalendarScopes  []string `yaml:"calendar_scopes"`
+	ContactScopes   []string `yaml:"contact_scopes"`
+	Cache           Duration `yaml:"cache"`
 }
 
 // Resources names a resource for each protocol.

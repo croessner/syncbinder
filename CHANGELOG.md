@@ -1,5 +1,9 @@
 # Changes
 
+## 0.2.1
+
+- Programs whose access tokens name no resource can use calendars and contacts: `without_resource: true` under [`tokens`](docs/syncbinder.full.yaml). It is off unless you set it, and needed behind a Director with `token_binding: introspection_allowlist`. Until now such a program was refused with the cause `audience`, although it could read mail.
+
 ## 0.2.0
 
 - Fast with tens of thousands of people and very large calendars, see [size](docs/operations.md#size): searches in the address book of the organization, reports of CalDAV for a period, searches for texts, changes in full accounts, and what changed in shared collections.

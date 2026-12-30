@@ -31,6 +31,10 @@ type OAuthConfig struct {
 	// Resources are the audiences the token may be meant for; one of them must
 	// be in it.
 	Resources []string
+	// WithoutResource also accepts the token of a person that is bound to no
+	// resource at all. The login server then decides alone which programs' tokens
+	// it reports as active to ClientID.
+	WithoutResource bool
 	// Now is the clock; default time.Now.
 	Now func() time.Time
 }
@@ -137,6 +141,9 @@ type claims struct {
 	Nbf       *json.Number    `json:"nbf"`
 	Iss       string          `json:"iss"`
 	Aud       json.RawMessage `json:"aud"`
+	Azp       *string         `json:"azp"`
+	ClientID  json.RawMessage `json:"client_id"`
+	Resource  json.RawMessage `json:"resource"`
 	Scope     string          `json:"scope"`
 }
 
@@ -201,7 +208,7 @@ func (o *OAuth) checkClaims(c claims) *Verdict {
 		return fail(Invalid, CauseNotYetValid)
 	case o.c.Issuer != "" && c.Iss != "" && c.Iss != o.c.Issuer:
 		return fail(Invalid, CauseWrongIssuer)
-	case !audience(c.Aud, o.c.Resources):
+	case !audience(c.Aud, o.c.Resources) && (!o.c.WithoutResource || !unbound(c)):
 		return fail(Invalid, CauseWrongAudience)
 	}
 
@@ -219,16 +226,44 @@ func before(now int64, t json.Number, exp bool) bool {
 	return float64(now) < v
 }
 
-// audience accepts a string or an array of strings with one of want.
-func audience(raw json.RawMessage, want []string) bool {
+// audiences reads a string or an array of strings; anything else has none.
+func audiences(raw json.RawMessage) []string {
 	var one string
-	if json.Unmarshal(raw, &one) == nil {
-		return slices.Contains(want, one)
+	if json.Unmarshal(raw, &one) == nil && one != "" {
+		return []string{one}
 	}
 
 	var many []string
+	if json.Unmarshal(raw, &many) != nil {
+		return nil
+	}
 
-	return json.Unmarshal(raw, &many) == nil && slices.ContainsFunc(many, func(a string) bool { return slices.Contains(want, a) })
+	return many
+}
+
+// audience tells whether one of want is among the audiences.
+func audience(raw json.RawMessage, want []string) bool {
+	return slices.ContainsFunc(audiences(raw), func(a string) bool { return slices.Contains(want, a) })
+}
+
+// unbound tells whether a person's token is meant for no resource (RFC 8707):
+// its only audience is the program that got it, named in azp. Nauthilus gives
+// the tokens of services a client_id and those of persons none. A token for
+// another resource names it and is never unbound.
+func unbound(c claims) bool {
+	aud := audiences(c.Aud)
+	if len(aud) == 0 || aud[0] == "" || len(c.ClientID) > 0 || len(c.Resource) > 0 {
+		return false
+	}
+
+	program := aud[0]
+	if c.Azp != nil {
+		program = *c.Azp
+	} else if len(aud) > 1 {
+		return false
+	}
+
+	return !slices.ContainsFunc(aud, func(a string) bool { return a != program })
 }
 
 // claimString returns a string claim by name.

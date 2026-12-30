@@ -102,6 +102,41 @@ func TestOAuthDecisions(t *testing.T) {
 	}
 }
 
+func TestOAuthWithoutResource(t *testing.T) {
+	const aud = `"aud":"submission"`
+
+	for name, tc := range map[string]struct {
+		claims string
+		ok     bool
+	}{
+		"only audience":          {`"aud":"app"`, true},
+		"program in azp":         {`"aud":["app"],"azp":"app"`, true},
+		"own resource":           {`"aud":["app","submission"],"azp":"app"`, true},
+		"other resource":         {`"aud":["app","https://other.example.test/"],"azp":"app"`, false},
+		"other resource, no azp": {`"aud":["app","https://other.example.test/"]`, false},
+		"resource alone":         {`"aud":"https://other.example.test/","azp":"app"`, false},
+		"resource claim":         {`"aud":"app","azp":"app","resource":"https://other.example.test/"`, false},
+		"service":                {`"aud":"app","azp":"app","client_id":"app"`, false},
+		"empty program":          {`"aud":"app","azp":""`, false},
+		"empty audience":         {`"aud":""`, false},
+		"no audience":            {`"azp":"app"`, false},
+		"empty list":             {`"aud":[],"azp":"app"`, false},
+	} {
+		o, _, _ := startIntrospection(t, 200, "{"+strings.Replace(goodClaims, aud, tc.claims, 1)+"}")
+		o.c.WithoutResource = true
+
+		if got := introspect(o); (got.Result == OK) != tc.ok || !tc.ok && got.Cause != CauseWrongAudience {
+			t.Errorf("%s: %+v, want ok %v", name, got, tc.ok)
+		}
+	}
+
+	// Without the switch, no such token is good.
+	o, _, _ := startIntrospection(t, 200, "{"+strings.Replace(goodClaims, aud, `"aud":"app","azp":"app"`, 1)+"}")
+	if got := introspect(o); got.Cause != CauseWrongAudience {
+		t.Errorf("switched off: %+v", got)
+	}
+}
+
 func TestOAuthRequest(t *testing.T) {
 	o, seen, _ := startIntrospection(t, 200, "{"+goodClaims+"}")
 	introspect(o)

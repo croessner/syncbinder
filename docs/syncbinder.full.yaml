@@ -191,6 +191,13 @@ tenants:
         #   jmap: https://mail.example.com/.well-known/jmap
         #   caldav: https://mail.example.com/caldav/
         #   carddav: https://mail.example.com/carddav/
+        # Also take tokens that are meant for no resource. Mail programs that
+        # register themselves often cannot ask for one. Nauthilus then decides
+        # alone whose tokens are good here: only clients and registration
+        # profiles in token_introspection of client_id. So keep that list to
+        # programs of people. A token for another resource stays refused, and
+        # the scopes are needed as before.
+        # without_resource: false
         calendar_scopes:
           - calendars
         contact_scopes:

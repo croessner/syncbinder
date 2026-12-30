@@ -177,6 +177,7 @@ func tokenCheck(c *config.Tokens, protocol string) (*nauthilus.OAuth, error) {
 
 	return nauthilus.NewOAuth(nauthilus.OAuthConfig{
 		URL: c.IntrospectionURL, TLS: t, ClientID: c.ClientID, ClientSecret: secret, AccountClaim: c.AccountClaim, Issuer: c.Issuer, Resources: c.For(protocol),
+		WithoutResource: c.WithoutResource,
 	})
 }
 

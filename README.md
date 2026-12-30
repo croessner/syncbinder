@@ -4,7 +4,7 @@ SyncBinder is one server for calendars and contacts. It speaks JMAP, CalDAV and 
 
 **[syncbinder.de](https://syncbinder.de/)** has a [tour of ten minutes](https://syncbinder.de/get-started/) and the [handbook](https://syncbinder.de/handbook/).
 
-**Status:** 0.2.0 is the current release and in production use. It has not been tried with calendar programs such as Apple Calendar or Thunderbird yet. The [milestones](docs/developers/milestones.md) say what is built.
+**Status:** 0.2.1 is the current release and in production use. It has not been tried with calendar programs such as Apple Calendar or Thunderbird yet. The [milestones](docs/developers/milestones.md) say what is built.
 
 - [Architecture and decisions](ARCHITECTURE.md)
 - [Operations](docs/operations.md): installation, backup, monitoring
