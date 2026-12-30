@@ -78,7 +78,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) serve(mail *jmapserver.MailStore) {
-	f.srv = jmapserver.New(f.s, jmapserver.Options{PublicURL: "https://dav.example.org", Requests: 8, Streams: 10, StreamsEach: 2, Mail: mail, Log: slog.New(slog.NewTextHandler(f.Output(), nil))})
+	f.srv = jmapserver.New(f.s, jmapserver.Options{PublicURL: "https://dav.example.org", Requests: 8, Streams: 10, StreamsEach: 2, Mail: mail, ProdID: "-//Test//EN", Log: slog.New(slog.NewTextHandler(f.Output(), nil))})
 }
 
 func (f *fixture) do(method, path, body string, headers ...string) *httptest.ResponseRecorder {
@@ -246,7 +246,7 @@ func TestSession(t *testing.T) {
 		t.Fatal(w.Code, err)
 	}
 
-	(&result{f, s}).want(`primaryAccounts = {"https://syncbinder.de/jmap/delegates":"max-1","https://syncbinder.de/jmap/private-events":"max-1","https://syncbinder.de/jmap/sharing":"max-1","urn:ietf:params:jmap:calendars":"max-1","urn:ietf:params:jmap:calendars:parse":"max-1","urn:ietf:params:jmap:contacts":"max-1","urn:ietf:params:jmap:principals":"max-1","urn:ietf:params:jmap:principals:availability":"max-1"}`,
+	(&result{f, s}).want(`primaryAccounts = {"https://syncbinder.de/jmap/delegates":"max-1","https://syncbinder.de/jmap/files":"max-1","https://syncbinder.de/jmap/private-events":"max-1","https://syncbinder.de/jmap/sharing":"max-1","urn:ietf:params:jmap:calendars":"max-1","urn:ietf:params:jmap:calendars:parse":"max-1","urn:ietf:params:jmap:contacts":"max-1","urn:ietf:params:jmap:principals":"max-1","urn:ietf:params:jmap:principals:availability":"max-1"}`,
 		`apiUrl = "https://dav.example.org/jmap/api"`, `capabilities/urn:ietf:params:jmap:calendars = {}`,
 		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:calendars/minDateTime = "1900-01-01T00:00:00Z"`,
 		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:contacts/mayCreateAddressBook = true`, `accounts/max-1/name = "max@example.org"`)

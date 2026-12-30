@@ -50,6 +50,8 @@ type Options struct {
 	// Streams is how many event streams may be open, StreamsEach how many of
 	// one account.
 	Streams, StreamsEach int
+	// ProdID names the program in the files that it writes.
+	ProdID string
 	// Mail is where files of messages come from, nil without.
 	Mail *MailStore
 	// Tenant and Push are for messages to programs that do not run; Push is nil
@@ -358,6 +360,10 @@ func capabilitiesFor(u *groupware.User, mayCreate bool) map[string]any {
 
 	if u.Contacts {
 		all[capContacts] = map[string]any{"maxAddressBooksPerCard": l.CollectionsEach, "mayCreateAddressBook": mayCreate}
+	}
+
+	if may(u, capFiles) {
+		all[capFiles] = map[string]any{}
 	}
 
 	return all

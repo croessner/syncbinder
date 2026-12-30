@@ -6,6 +6,7 @@ package davserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -98,6 +99,8 @@ func pieces(k store.Kind, text string) ([]piece, error) {
 	for _, c := range all {
 		switch {
 		case k == store.AddressBook && c.Name == "VCARD":
+			identify(c)
+
 			found = append(found, piece{contentline.Unescape(c.Value("UID")), c.String()})
 		case k != store.AddressBook && c.Name == "VCALENDAR":
 			found = append(found, events(c)...)
@@ -109,6 +112,19 @@ func pieces(k store.Kind, text string) ([]piece, error) {
 	return found, nil
 }
 
+// identify gives an object without a UID one that depends on nothing but its
+// text, so that reading the file again finds it. Some programs write none.
+func identify(c *contentline.Component) {
+	if c.Value("UID") != "" {
+		return
+	}
+
+	c.Properties = slices.DeleteFunc(c.Properties, func(p contentline.Property) bool { return p.Name == "UID" })
+	sum := sha256.Sum256([]byte(c.String()))
+	sum[6], sum[8] = sum[6]&0x0f|0x80, sum[8]&0x3f|0x80 // a UUID of version 8
+	c.Add("UID", fmt.Sprintf("urn:uuid:%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16]))
+}
+
 func events(cal *contentline.Component) (found []piece) {
 	var (
 		zones []*contentline.Component
@@ -117,6 +133,10 @@ func events(cal *contentline.Component) (found []piece) {
 	)
 
 	for _, c := range cal.Components {
+		if c.Name == "VEVENT" || c.Name == "VTODO" {
+			identify(c)
+		}
+
 		uid := c.Value("UID")
 
 		switch {

@@ -178,7 +178,7 @@ func New(s *groupware.Service, t *groupware.Tenant, c *config.Tenant, m *Metrics
 	}
 
 	f.JMAP = jmapserver.New(s, jmapserver.Options{
-		Tenant: t, Push: push,
+		Tenant: t, Push: push, ProdID: ProdID(),
 		PublicURL: f.origin(), Requests: c.Limits.ConcurrentPerUser, Streams: c.Limits.EventStreams, StreamsEach: c.Limits.EventStreamsPerUser, Mail: f.mail, Log: log,
 		Count: func(method, result string) {
 			m.methods.Inc(c.Name, strings.ToLower(strings.ReplaceAll(method, "/", ".")), strings.ToLower(result))

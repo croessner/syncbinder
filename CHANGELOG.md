@@ -1,5 +1,10 @@
 # Changes
 
+## 0.3.0
+
+- People can save a calendar or an address book as a file and read such a file in, with a program that knows the [JMAP extension](ARCHITECTURE.md) for it. Until now only the administration could. The same file read twice adds nothing, and nobody gets an invitation from it. Behind a Director, add `https://syncbinder.de/jmap/files` to its capabilities for this server.
+- Events and contacts without a UID are read from files too, as some programs write them. Until now they were refused.
+
 ## 0.2.2
 
 - Contacts and events show up in the programs of Apple. They ask for changes with `Depth: 1` beside the level 1. RFC 6578 wants `Depth: 0` there, so the server refused, and the programs showed empty address books and calendars without a message. This form is taken now.

@@ -108,6 +108,8 @@ func allMethods() map[string]served {
 	for _, d := range []*dataType{calendarType, addressBookType} {
 		all[d.name+"/get"] = served{d.capability, collectionGet(d)}
 		all[d.name+"/set"] = served{d.capability, collectionSet(d)}
+		all[d.name+"/export"] = served{capFiles, exportOf(d)}
+		all[d.name+"/import"] = served{capFiles, importOf(d)}
 	}
 
 	for _, d := range []*noticeType{eventNoticeType, shareNoticeType} {
@@ -142,6 +144,8 @@ func may(u *groupware.User, capability string) bool {
 		return u.Calendars && u.Contacts
 	case capPrivate:
 		return u.Calendars
+	case capFiles:
+		return u.Calendars || u.Contacts
 	case capLinks:
 		return u.Calendars && u.Tenant.Links != ""
 	}
