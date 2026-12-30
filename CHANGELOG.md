@@ -6,6 +6,9 @@
 - The alerts of all people are calculated over a longer time after a start, so that a large installation does not delay those that are due.
 - **Before the update**, stop all instances of 0.1.0. The first start changes the tables, and that takes minutes with millions of events, see [update](docs/operations.md#update).
 - Each person can decide whether invitations that arrive by mail are entered into the calendar: with a program that knows the JMAP extension for it, or through the administration (`syncbinderctl accounts set --invitations`). As before, they are.
+- Each person can appoint and remove their delegates, with a program that knows the JMAP extension for it. Until now only the administration could.
+- The owner of a calendar can let single persons, groups and delegates read what stands in private events (`mayReadPrivate`, also with `syncbinderctl shares set` and `syncbinderctl delegates add --private`). Without that, others see only the time, as before.
+- A calendar can be shown to people without an account under a secret address that every calendar program can subscribe to: only when the owner is busy, or with details. It needs [`links`](docs/syncbinder.full.yaml) in the configuration. `syncbinderctl links` lists, makes, renews and ends them.
 - `make loadtest` measures a server on the database of a large organization.
 
 ## 0.1.0

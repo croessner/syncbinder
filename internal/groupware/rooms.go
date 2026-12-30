@@ -317,8 +317,8 @@ func (w *Writer) decide(ctx context.Context, drafts []*Draft, m *understood, org
 // mayBook reports whether somebody may book the room: those who may see when it
 // is free.
 func (w *Writer) mayBook(ctx context.Context, who *User) (bool, error) {
-	rights, delegate, err := w.whole.Rights(ctx, who.Grantees(), int32(MayReadItems))
-	if err != nil || delegate >= 0 {
+	rights, acts, err := w.whole.Rights(ctx, who.Grantees(), int32(MayReadItems))
+	if err != nil || acts != nil {
 		return err == nil, err
 	}
 

@@ -126,15 +126,28 @@ type Right struct {
 	Began  int64
 }
 
+// Acting is somebody who acts for the owner of an account in everything, and
+// since when. With Private they see what stands in private events.
+type Acting struct {
+	Began   int64
+	Private bool
+}
+
 // Rights returns what the grantees may do together in the collections of the
-// account, and since when one of them acts for its owner in everything, -1 if
-// none does. A right counts from the first grant on that has one of reading.
-func (v *View) Rights(ctx context.Context, grantees []string, reading int32) (rights map[string]Right, delegate int64, err error) {
+// account, and as whom one of them acts for its owner in everything, nil if none
+// does. A right counts from the first grant on that has one of reading.
+func (v *View) Rights(ctx context.Context, grantees []string, reading int32) (rights map[string]Right, acts *Acting, err error) {
 	rights = map[string]Right{}
 
-	if err := v.q.QueryRow(ctx, `SELECT coalesce(min(began), -1) FROM delegates WHERE tenant = $1 AND account = $2 AND grantee = ANY($3)`,
-		v.Tenant, v.ID, grantees).Scan(&delegate); err != nil {
-		return nil, -1, wrap(err)
+	acting := Acting{}
+
+	if err := v.q.QueryRow(ctx, `SELECT coalesce(min(began), -1), coalesce(bool_or(private), false) FROM delegates WHERE tenant = $1 AND account = $2 AND grantee = ANY($3)`,
+		v.Tenant, v.ID, grantees).Scan(&acting.Began, &acting.Private); err != nil {
+		return nil, nil, wrap(err)
+	}
+
+	if acting.Began >= 0 {
+		acts = &acting
 	}
 
 	type right struct {
@@ -152,7 +165,7 @@ func (v *View) Rights(ctx context.Context, grantees []string, reading int32) (ri
 		rights[r.collection] = r.Right
 	}
 
-	return rights, delegate, err
+	return rights, acts, err
 }
 
 // Share is what a principal may do in a collection.
@@ -200,19 +213,38 @@ func (c *Change) Touch(ctx context.Context, n *Collection) error {
 	return wrap(err)
 }
 
+// Delegate is who acts for the owner of an account. With Private they see what
+// stands in private events.
+type Delegate struct {
+	Principal
+
+	Private bool
+}
+
 // Delegates returns those who act for the owner of the account.
-func (v *View) Delegates(ctx context.Context) ([]Principal, error) {
-	return all(ctx, v.q, scanPrincipal, `SELECT p.id, p.name, p.display FROM delegates d JOIN principals p ON p.tenant = d.tenant AND p.id = d.grantee
+func (v *View) Delegates(ctx context.Context) ([]*Delegate, error) {
+	return all(ctx, v.q, func(row pgx.CollectableRow) (*Delegate, error) {
+		d := &Delegate{}
+
+		return d, row.Scan(&d.ID, &d.Name, &d.Display, &d.Private)
+	}, `SELECT p.id, p.name, p.display, d.private FROM delegates d JOIN principals p ON p.tenant = d.tenant AND p.id = d.grantee
 		WHERE d.tenant = $1 AND d.account = $2 ORDER BY lower(p.name), p.id`, v.Tenant, v.ID)
 }
 
-// SetDelegates sets who acts for the owner of the account.
-func (c *Change) SetDelegates(ctx context.Context, grantees []string) error {
-	if _, err := c.q.Exec(ctx, `DELETE FROM delegates WHERE tenant = $1 AND account = $2 AND grantee <> ALL($3)`, c.Tenant, c.ID, grantees); err != nil {
+// SetDelegates sets who acts for the owner of the account, and which of them see
+// what stands in private events.
+func (c *Change) SetDelegates(ctx context.Context, grantees map[string]bool) error {
+	names, private := make([]string, 0, len(grantees)), make([]bool, 0, len(grantees))
+	for name, sees := range grantees {
+		names, private = append(names, name), append(private, sees)
+	}
+
+	if _, err := c.q.Exec(ctx, `DELETE FROM delegates WHERE tenant = $1 AND account = $2 AND grantee <> ALL($3)`, c.Tenant, c.ID, names); err != nil {
 		return wrap(err)
 	}
 
-	_, err := c.q.Exec(ctx, `INSERT INTO delegates (tenant, account, grantee, began) SELECT $1, $2, unnest($3::text[]), $4 ON CONFLICT DO NOTHING`, c.Tenant, c.ID, grantees, c.Seq)
+	_, err := c.q.Exec(ctx, `INSERT INTO delegates (tenant, account, grantee, private, began) SELECT $1, $2, n.grantee, n.private, $5 FROM unnest($3::text[], $4::boolean[]) n (grantee, private)
+		ON CONFLICT (tenant, account, grantee) DO UPDATE SET private = excluded.private`, c.Tenant, c.ID, names, private, c.Seq)
 	if err == nil {
 		c.Seq++ // so that the others hear of it
 	}

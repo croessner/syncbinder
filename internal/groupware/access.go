@@ -32,6 +32,9 @@ const (
 	MayRSVP
 	MayShare
 	MayDelete
+	// MayReadPrivate shows what stands in private events. It is an extension, see
+	// User.Standard.
+	MayReadPrivate
 )
 
 type right struct {
@@ -39,6 +42,19 @@ type right struct {
 	is   Rights
 	// with are the rights that come with it.
 	with Rights
+}
+
+// ReadPrivate is the name of the right that is an extension.
+const ReadPrivate = "mayReadPrivate"
+
+// Kept adds the extension to rights from somebody who does not know it, if it was
+// there and what it needs still is.
+func Kept(before, after Rights) Rights {
+	if after&MayReadItems != 0 {
+		after |= before & MayReadPrivate
+	}
+
+	return after
 }
 
 var rightsOf = map[store.Kind][]right{
@@ -51,6 +67,7 @@ var rightsOf = map[store.Kind][]right{
 		{"mayRSVP", MayRSVP, MayReadFreeBusy | MayReadItems},
 		{"mayShare", MayShare, MayReadFreeBusy | MayReadItems},
 		{"mayDelete", MayDelete, MayReadFreeBusy | MayReadItems},
+		{ReadPrivate, MayReadPrivate, MayReadFreeBusy | MayReadItems},
 	},
 	store.TaskList: {
 		{"mayReadItems", MayReadItems, 0},
@@ -60,6 +77,7 @@ var rightsOf = map[store.Kind][]right{
 		{"mayRSVP", MayRSVP, MayReadItems},
 		{"mayShare", MayShare, MayReadItems},
 		{"mayDelete", MayDelete, MayReadItems},
+		{ReadPrivate, MayReadPrivate, MayReadItems},
 	},
 	store.AddressBook: {
 		{"mayRead", MayReadItems, 0},
@@ -236,33 +254,21 @@ func (r *Reader) admit(ctx context.Context) error {
 		return nil
 	}
 
-	given, delegate, err := r.whole.Rights(ctx, r.User.Grantees(), int32(MayReadItems))
+	given, acts, err := r.whole.Rights(ctx, r.User.Grantees(), int32(MayReadItems))
 	if err != nil {
 		return err
 	}
 
-	r.rights, r.delegate = map[string]Rights{}, delegate >= 0
-	began := map[string]int64{}
-	r.began = began
+	r.rights, r.delegate = map[string]Rights{}, acts != nil
+	r.began = map[string]int64{}
 
 	for id, n := range given {
-		r.rights[id], began[id] = Rights(n.Rights), n.Began
+		r.rights[id], r.began[id] = Rights(n.Rights), n.Began
 	}
 
 	if r.delegate {
-		for _, k := range Collections {
-			all, err := r.whole.Collections(ctx, k)
-			if err != nil {
-				return err
-			}
-
-			for _, c := range all {
-				if at, shared := began[c.ID]; !shared || r.rights[c.ID]&MayReadItems == 0 || at > delegate {
-					began[c.ID] = delegate
-				}
-
-				r.rights[c.ID] = AllRights(k)
-			}
+		if err := r.act(ctx, acts); err != nil {
+			return err
 		}
 	}
 
@@ -270,11 +276,45 @@ func (r *Reader) admit(ctx context.Context) error {
 		return &Refusal{Kind: ErrNotFound}
 	}
 
+	// It is the same for all programs, because news name only one state.
+	r.access = accessOf(r.rights)
+
+	if r.User.Standard {
+		for id := range r.rights {
+			r.rights[id] &^= MayReadPrivate
+		}
+	}
+
 	r.limit()
 
 	r.settings, err = r.whole.CollectionSettings(ctx, r.User.Subject)
 
 	return err
+}
+
+// act gives the user the rights of a delegate in all collections.
+func (r *Reader) act(ctx context.Context, acts *store.Acting) error {
+	for _, k := range Collections {
+		all, err := r.whole.Collections(ctx, k)
+		if err != nil {
+			return err
+		}
+
+		for _, c := range all {
+			if at, shared := r.began[c.ID]; !shared || r.rights[c.ID]&MayReadItems == 0 || at > acts.Began {
+				r.began[c.ID] = acts.Began
+			}
+
+			private := r.rights[c.ID] & MayReadPrivate
+			if acts.Private {
+				private = AllRights(k) & MayReadPrivate
+			}
+
+			r.rights[c.ID] = AllRights(k)&^MayReadPrivate | private
+		}
+	}
+
+	return nil
 }
 
 // limit shows only what the user may read, since they may.
@@ -312,14 +352,12 @@ func (r *Reader) everywhere(in []string, right Rights) bool {
 
 // Access names what the user sees of the account, empty for the owner. A state
 // that a client has counts only as long as it stays the same.
-func (r *Reader) Access() string {
-	if r.IsOwner() {
-		return ""
-	}
+func (r *Reader) Access() string { return r.access }
 
+func accessOf(rights map[string]Rights) string {
 	h := sha256.New()
-	for _, id := range jsobj.SortedKeys(r.rights) {
-		_, _ = fmt.Fprintf(h, "%s:%d\n", id, r.rights[id])
+	for _, id := range jsobj.SortedKeys(rights) {
+		_, _ = fmt.Fprintf(h, "%s:%d\n", id, rights[id])
 	}
 
 	return hex.EncodeToString(h.Sum(nil)[:5])

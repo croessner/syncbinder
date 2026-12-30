@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -160,13 +161,16 @@ const (
 	piece = one + "/collections/{id}"
 	share = piece + "/shares/{principal}"
 	acts  = one + "/delegates/{principal}"
+	links = one + "/links"
+	link  = links + "/{id}"
 	rooms = "/v1/tenants/{tenant}/rooms"
 	room  = rooms + "/{address}"
 )
 
 // operations are the calls of the API by pattern.
 func (a *Admin) operations() map[string]operation {
-	return map[string]operation{
+	all := a.sharingOperations()
+	maps.Copy(all, map[string]operation{
 		"GET /v1/status":     func(ctx context.Context, _ *call) (any, error) { return a.Status(ctx) },
 		"GET /v1/time-zones": func(ctx context.Context, _ *call) (any, error) { return a.Zones(ctx) },
 		"PUT /v1/time-zones/{version}": func(ctx context.Context, c *call) (any, error) {
@@ -222,12 +226,6 @@ func (a *Admin) operations() map[string]operation {
 			return nil, a.DeleteAccount(ctx, c.tenant, c.subject)
 		},
 		"GET " + one + "/shares": func(ctx context.Context, c *call) (any, error) { return a.Sharing(ctx, c.tenant, c.subject) },
-		"PUT " + acts: func(ctx context.Context, c *call) (any, error) {
-			return nil, a.SetDelegate(ctx, c.tenant, c.subject, c.principal(), true)
-		},
-		"DELETE " + acts: func(ctx context.Context, c *call) (any, error) {
-			return nil, a.SetDelegate(ctx, c.tenant, c.subject, c.principal(), false)
-		},
 		"PUT " + share: func(ctx context.Context, c *call) (any, error) {
 			var n NewShare
 			if err := c.json(&n); err != nil {
@@ -301,6 +299,50 @@ func (a *Admin) operations() map[string]operation {
 			}
 
 			return a.Import(ctx, c.tenant, c.subject, c.id, string(data), replace)
+		},
+	})
+
+	return all
+}
+
+// sharingOperations are about who else sees and does something in an account.
+func (a *Admin) sharingOperations() map[string]operation {
+	return map[string]operation{
+		"PUT " + acts: func(ctx context.Context, c *call) (any, error) {
+			var private *bool
+
+			if c.URL.Query().Has("private") {
+				v, err := c.flag("private")
+				if err != nil {
+					return nil, err
+				}
+
+				private = &v
+			}
+
+			return nil, a.PutDelegate(ctx, c.tenant, c.subject, c.principal(), private)
+		},
+		"DELETE " + acts: func(ctx context.Context, c *call) (any, error) {
+			return nil, a.DeleteDelegate(ctx, c.tenant, c.subject, c.principal())
+		},
+		"GET " + links: func(ctx context.Context, c *call) (any, error) { return a.Links(ctx, c.tenant, c.subject) },
+		"POST " + links: func(ctx context.Context, c *call) (any, error) {
+			var n NewLink
+			if err := c.json(&n); err != nil {
+				return nil, err
+			}
+
+			v, err := a.AddLink(ctx, c.tenant, c.subject, n)
+
+			return made{v}, err
+		},
+		"POST " + link + "/renew": func(ctx context.Context, c *call) (any, error) {
+			v, err := a.RenewLink(ctx, c.tenant, c.subject, c.id)
+
+			return made{v}, err
+		},
+		"DELETE " + link: func(ctx context.Context, c *call) (any, error) {
+			return nil, a.DeleteLink(ctx, c.tenant, c.subject, c.id)
 		},
 	}
 }

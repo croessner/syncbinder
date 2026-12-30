@@ -96,6 +96,8 @@ func (w *Writer) MayGive(ctx context.Context, c *store.Collection, want map[stri
 			return nil, nil, invalid(shareWith, "the owner has all rights already")
 		case rights&^(mine|have[who]) != 0:
 			return nil, nil, &Refusal{Kind: ErrForbidden, Property: shareWith, Text: "nobody can give a right that they do not have"}
+		case rights&^have[who]&MayReadPrivate != 0 && !w.IsOwner():
+			return nil, nil, &Refusal{Kind: ErrForbidden, Property: shareWith, Text: "only the owner shows what stands in private events"}
 		case have[who] == 0:
 			count++
 		case rights == 0:
@@ -109,17 +111,17 @@ func (w *Writer) MayGive(ctx context.Context, c *store.Collection, want map[stri
 		return nil, nil, &Refusal{Kind: ErrTooMany, Property: shareWith}
 	}
 
-	return have, changed, w.known(ctx, jsobj.SortedKeys(changed), have)
+	return have, changed, w.known(ctx, shareWith, jsobj.SortedKeys(changed), have)
 }
 
 const shareWith = "shareWith"
 
-// known refuses principals that nobody has heard of.
-func (w *Writer) known(ctx context.Context, principals []string, have map[string]Rights) error {
+// known refuses principals that nobody has heard of. property is where they stand.
+func (w *Writer) known(ctx context.Context, property string, principals []string, have map[string]Rights) error {
 	if slices.ContainsFunc(principals, func(id string) bool {
 		return strings.HasPrefix(id, store.RoomPrefix) || id == store.Everybody && !w.General
 	}) {
-		return &Refusal{Kind: ErrForbidden, Property: shareWith, Text: "nothing can be shared with a room, and only the administration shares with everybody"}
+		return &Refusal{Kind: ErrForbidden, Property: property, Text: "nothing can be shared with a room, and only the administration shares with everybody"}
 	}
 
 	principals = slices.DeleteFunc(principals, func(id string) bool { return have[id] != 0 })
@@ -131,7 +133,7 @@ func (w *Writer) known(ctx context.Context, principals []string, have map[string
 
 	for _, id := range principals {
 		if !slices.ContainsFunc(found, func(p store.Principal) bool { return p.ID == id }) {
-			return invalid(shareWith+"/"+jsobj.Pointer(PublicID(id)), "does not exist")
+			return invalid(property+"/"+jsobj.Pointer(PublicID(id)), "does not exist")
 		}
 	}
 
@@ -167,7 +169,10 @@ func (w *Writer) tell(ctx context.Context, c *store.Collection, name any, who st
 			return nil
 		}
 
-		return r.Object(c.Kind)
+		o := r.Object(c.Kind)
+		delete(o, ReadPrivate) // the notices are those of the standard
+
+		return o
 	}
 
 	return w.c.Send(ctx, who, typeNames[c.Kind]+" "+w.Subject+" "+c.ID, Object{
@@ -256,20 +261,39 @@ func deliver(ctx context.Context, c *store.Change, o *store.Outgoing) error {
 	return c.AddNotice(ctx, &store.Notice{Kind: store.ShareNotice, About: o.About, Data: o.Data})
 }
 
-// SetDelegates sets who acts for the owner of the account in everything. Only
-// the administration does that.
-func (w *Writer) SetDelegates(ctx context.Context, principals []string) error {
+// SetDelegates sets who acts for the owner of the account in everything, and
+// whether they see what stands in private events. Only the owner and the
+// administration do that.
+func (w *Writer) SetDelegates(ctx context.Context, all map[string]bool) error {
+	if !w.IsOwner() {
+		return errRights
+	}
+
+	principals := jsobj.SortedKeys(all)
+
 	if len(principals) > MaxShares {
-		return &Refusal{Kind: ErrTooMany}
+		return &Refusal{Kind: ErrTooMany, Property: delegates}
 	}
 
 	if slices.Contains(principals, store.PersonPrefix+w.Subject) {
-		return invalid("delegates", "the owner is none")
+		return invalid(delegates, "the owner is none")
 	}
 
-	if err := w.known(ctx, slices.Clone(principals), nil); err != nil {
+	have, err := w.Delegates(ctx)
+	if err != nil {
 		return err
 	}
 
-	return w.c.SetDelegates(ctx, principals)
+	old := map[string]Rights{}
+	for _, d := range have {
+		old[d.ID] = MayReadItems // is known
+	}
+
+	if err := w.known(ctx, delegates, slices.Clone(principals), old); err != nil {
+		return err
+	}
+
+	return w.c.SetDelegates(ctx, all)
 }
+
+const delegates = "delegates"

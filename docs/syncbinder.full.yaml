@@ -108,6 +108,19 @@ tenants:
           - 192.0.2.10
           - 2001:db8:10::/64
 
+    # Addresses under which people without an account read a calendar, if its
+    # owner makes one. Leave this out, and nobody can. They are served by
+    # listeners of their own, which answer nothing but these addresses.
+    links:
+      # /calendar-links/ and a secret are appended. A proxy in front has to pass
+      # this path on to a listener below, and must not log it.
+      public_url: https://calendars.example.com
+      listen: # each as above
+        - address: 0.0.0.0:8445
+          tls:
+            cert_file: /etc/syncbinder/tls/server.pem
+            key_file: /etc/syncbinder/tls/server.key
+
     login:
       nauthilus:
         endpoint: nauthilus.example.com:9444

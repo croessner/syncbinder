@@ -52,16 +52,7 @@ func settingsSet(ctx context.Context, t *turn, args object) (any, *methodError) 
 
 	out := t.newSet()
 
-	for name := range q.create {
-		out.NotCreated[name] = &setError{Type: errOneOnly}
-	}
-
-	for _, id := range q.destroy {
-		out.NotDestroyed[id] = &setError{Type: "notFound"}
-		if id == singleton {
-			out.NotDestroyed[id].Type = errOneOnly
-		}
-	}
+	onlyOne(q, out)
 
 	return out, t.write(ctx, func(w *groupware.Writer) error {
 		o, state := settings(w.Enter)
@@ -73,8 +64,6 @@ func settingsSet(ctx context.Context, t *turn, args object) (any, *methodError) 
 
 		for id, patch := range q.update {
 			if id != singleton {
-				out.NotUpdated[id] = &setError{Type: "notFound"}
-
 				continue
 			}
 

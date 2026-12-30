@@ -287,6 +287,14 @@ func (s *Server) ownAccount(u *groupware.User) sessionAccount {
 		all[capInvitations] = map[string]any{}
 	}
 
+	if may(u, capDelegates) {
+		all[capDelegates] = map[string]any{"maxDelegates": groupware.MaxShares}
+	}
+
+	if may(u, capLinks) {
+		all[capLinks] = map[string]any{"maxLinksPerCalendar": groupware.MaxLinks}
+	}
+
 	owned(all, u, store.PersonPrefix+u.Subject)
 
 	return sessionAccount{Name: u.Name, IsPersonal: true, Capabilities: all}
@@ -334,7 +342,7 @@ func capabilitiesFor(u *groupware.User, mayCreate bool) map[string]any {
 			"maxExpandedQueryDuration": longest(u),
 			"maxParticipantsPerEvent":  most, "mayCreateCalendar": mayCreate,
 		}
-		all[capParse] = map[string]any{}
+		all[capParse], all[capPrivate] = map[string]any{}, map[string]any{}
 	}
 
 	if u.Contacts {

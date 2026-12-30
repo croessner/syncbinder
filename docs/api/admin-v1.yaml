@@ -167,10 +167,12 @@ paths:
     put:
       operationId: addDelegate
       summary: Let somebody act for the owner in everything but private and secret events.
+      description: The owner can do the same with a program that knows the JMAP extension for it.
       parameters:
         - {$ref: "#/components/parameters/tenant"}
         - {$ref: "#/components/parameters/subject"}
         - {$ref: "#/components/parameters/principal"}
+        - {name: private, in: query, description: "Whether they can read what stands in private events. Without it, that stays as it is, and is false for somebody new.", schema: {type: boolean}}
       responses:
         "204": {description: Done.}
         default: {$ref: "#/components/responses/Error"}
@@ -183,6 +185,52 @@ paths:
         - {$ref: "#/components/parameters/principal"}
       responses:
         "204": {description: Done.}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}/links:
+    get:
+      operationId: listLinks
+      summary: The links that show calendars to people without an account.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+      responses:
+        "200": {description: The links without their addresses., content: {application/json: {schema: {$ref: "#/components/schemas/Links"}}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: addLink
+      summary: Show a calendar to who has the address.
+      description: The answer is the only one that has the address.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NewLink"}}}
+      responses:
+        "201": {description: The link with its address., content: {application/json: {schema: {$ref: "#/components/schemas/Link"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}/links/{id}:
+    delete:
+      operationId: deleteLink
+      summary: End a link. Its address shows nothing any more.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/link"}
+      responses:
+        "204": {description: Done.}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/accounts/{subject}/links/{id}/renew:
+    post:
+      operationId: renewLink
+      summary: Replace a link by one with a new address.
+      description: The address before shows nothing any more. The answer is the only one that has the new one.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/subject"}
+        - {$ref: "#/components/parameters/link"}
+      responses:
+        "201": {description: The new link with its address., content: {application/json: {schema: {$ref: "#/components/schemas/Link"}}}}
         default: {$ref: "#/components/responses/Error"}
   /v1/tenants/{tenant}/accounts/{subject}/collections/{id}/shares/{principal}:
     put:
@@ -314,6 +362,7 @@ components:
     collection: {name: id, in: path, required: true, description: The ID of the collection., schema: {type: string}}
     address: {name: address, in: path, required: true, description: "The mail address by which events name it.", schema: {type: string}}
     principal: {name: principal, in: path, required: true, description: "`person:` and the subject of an account, `group:` and the name of a group at the login server, or `everybody` for all users of the tenant.", schema: {type: string}}
+    link: {name: id, in: path, required: true, description: The ID of the link., schema: {type: string}}
     replace: {name: replace, in: query, description: "Replace events and contacts that are there already, instead of leaving them as they are.", schema: {type: boolean, default: false}}
   responses:
     Error:
@@ -493,7 +542,41 @@ components:
       required: [shares, delegates]
       properties:
         shares: {type: array, items: {$ref: "#/components/schemas/Share"}}
-        delegates: {type: array, items: {$ref: "#/components/schemas/Principal"}}
+        delegates: {type: array, items: {$ref: "#/components/schemas/Delegate"}}
+    Delegate:
+      type: object
+      required: [id, name, private]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        private: {type: boolean, description: Whether they can read what stands in private events.}
+    Links:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/Link"}}
+        next: {type: string, description: Never there.}
+    Link:
+      type: object
+      required: [id, collection, name, details, created]
+      properties:
+        id: {type: string}
+        collection: {type: string, description: The ID of the calendar.}
+        name: {type: string, description: What the owner calls the link.}
+        details: {type: boolean, description: "Whether titles, places and descriptions are shown, or only when the owner is busy. Of private events only the time is shown, of secret ones nothing."}
+        created: {type: string, format: date-time}
+        expires: {type: string, format: date-time, description: From when on nothing is shown any more.}
+        last_used: {type: string, description: The day on which somebody read there last.}
+        url: {type: string, description: "The address, which is a secret. Only the answer that creates or renews a link has it."}
+    NewLink:
+      type: object
+      additionalProperties: false
+      required: [collection]
+      properties:
+        collection: {type: string, description: The ID of a calendar.}
+        name: {type: string}
+        details: {type: boolean, default: false}
+        expires: {type: string, format: date-time}
     Share:
       type: object
       required: [collection, principal, rights]
@@ -517,7 +600,8 @@ components:
       type: array
       description: |
         The names of the rights in JMAP. In a calendar `mayReadFreeBusy`, `mayReadItems`, `mayWriteAll`,
-        `mayWriteOwn`, `mayUpdatePrivate`, `mayRSVP`, `mayShare` and `mayDelete`; in an address book `mayRead`,
+        `mayWriteOwn`, `mayUpdatePrivate`, `mayRSVP`, `mayShare`, `mayDelete`, and the extension
+        `mayReadPrivate` for what stands in private events; in an address book `mayRead`,
         `mayWrite`, `mayShare` and `mayDelete`. A right brings those with it that it needs.
       items: {type: string}
     Report:

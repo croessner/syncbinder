@@ -243,7 +243,7 @@ func TestSession(t *testing.T) {
 		t.Fatal(w.Code, err)
 	}
 
-	(&result{f, s}).want(`primaryAccounts = {"urn:ietf:params:jmap:calendars":"max-1","urn:ietf:params:jmap:calendars:parse":"max-1","urn:ietf:params:jmap:contacts":"max-1","urn:ietf:params:jmap:principals":"max-1","urn:ietf:params:jmap:principals:availability":"max-1"}`,
+	(&result{f, s}).want(`primaryAccounts = {"https://syncbinder.de/jmap/delegates":"max-1","https://syncbinder.de/jmap/private-events":"max-1","urn:ietf:params:jmap:calendars":"max-1","urn:ietf:params:jmap:calendars:parse":"max-1","urn:ietf:params:jmap:contacts":"max-1","urn:ietf:params:jmap:principals":"max-1","urn:ietf:params:jmap:principals:availability":"max-1"}`,
 		`apiUrl = "https://dav.example.org/jmap/api"`, `capabilities/urn:ietf:params:jmap:calendars = {}`,
 		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:calendars/minDateTime = "1900-01-01T00:00:00Z"`,
 		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:contacts/mayCreateAddressBook = true`, `accounts/max-1/name = "max@example.org"`)

@@ -223,6 +223,7 @@ func (t *Tenant) check(k *checker, at string) {
 		l.check(k, at+"listen["+strconv.Itoa(i)+"].")
 	}
 
+	t.Links.check(k, at+"links.")
 	t.Login.check(k, at+"login.")
 
 	if t.MailStore.SessionURL != "" {
@@ -242,6 +243,20 @@ func (t *Tenant) check(k *checker, at string) {
 
 	if l.ItemSize > 64<<20 || l.FileSize > 512<<20 {
 		k.wrong(at+"limits", "item_size is at most 64MiB, file_size at most 512MiB")
+	}
+}
+
+func (l *Links) check(k *checker, at string) {
+	if (l.PublicURL == "") != (len(l.Listen) == 0) {
+		k.wrong(at+"listen", "belongs together with public_url")
+	}
+
+	if l.PublicURL != "" {
+		k.https(at+"public_url", l.PublicURL, true)
+	}
+
+	for i, o := range l.Listen {
+		o.check(k, at+"listen["+strconv.Itoa(i)+"].")
 	}
 }
 

@@ -65,6 +65,8 @@ var (
 const (
 	identityName  = "ParticipantIdentity"
 	settingsName  = "InvitationSettings"
+	delegatesName = "DelegateSettings"
+	linkName      = "CalendarLink"
 	principalName = "Principal"
 )
 
@@ -82,6 +84,10 @@ func allMethods() map[string]served {
 		identityName + "/set":              {capCalendars, identitySet},
 		settingsName + "/get":              {capInvitations, settingsGet},
 		settingsName + "/set":              {capInvitations, settingsSet},
+		delegatesName + "/get":             {capDelegates, delegatesGet},
+		delegatesName + "/set":             {capDelegates, delegatesSet},
+		linkName + "/get":                  {capLinks, linkGet},
+		linkName + "/set":                  {capLinks, linkSet},
 		principalName + "/get":             {capPrincipals, principalGet},
 		principalName + "/changes":         {capPrincipals, principalChanges},
 		principalName + "/set":             {capPrincipals, principalSet},
@@ -132,6 +138,12 @@ func may(u *groupware.User, capability string) bool {
 		return u.Contacts
 	case capInvitations:
 		return u.Calendars && u.Tenant.Enter
+	case capDelegates: // they act in both
+		return u.Calendars && u.Contacts
+	case capPrivate:
+		return u.Calendars
+	case capLinks:
+		return u.Calendars && u.Tenant.Links != ""
 	}
 
 	return true
@@ -243,7 +255,7 @@ func (t *turn) visit(ctx context.Context, account string) (*groupware.User, *gro
 	for _, h := range t.hosts {
 		if h.Subject == account && (h.Calendars || h.Contacts) {
 			u := t.login.In(h.Account)
-			u.Calendars, u.Contacts = h.Calendars, h.Contacts
+			u.Calendars, u.Contacts, u.Standard = h.Calendars, h.Contacts, !slices.Contains(t.using, capPrivate)
 
 			return u, h, nil
 		}
@@ -251,6 +263,9 @@ func (t *turn) visit(ctx context.Context, account string) (*groupware.User, *gro
 
 	return nil, nil, nil
 }
+
+// personal are the capabilities that a person has in their own account only.
+var personal = []string{capPrincipals, capAvailability, capInvitations, capDelegates, capLinks}
 
 // enter makes an account that of the current call.
 func (t *turn) enter(ctx context.Context, account, capability string) *methodError {
@@ -261,7 +276,7 @@ func (t *turn) enter(ctx context.Context, account, capability string) *methodErr
 		return t.explain(err)
 	case u == nil:
 		return &methodError{Type: errAccountNotFound}
-	case !may(u, capability) || h != nil && (capability == capPrincipals || capability == capAvailability || capability == capInvitations):
+	case !may(u, capability) || h != nil && slices.Contains(personal, capability):
 		return &methodError{Type: errNotSupported}
 	}
 

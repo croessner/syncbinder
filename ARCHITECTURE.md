@@ -294,10 +294,10 @@ These are technical choices too, not confirmed one by one.
 **Shares**
 
 - **Rights.** A calendar and an address book can be shared with a person or a group of Nauthilus, with the rights that JMAP names. Who has `mayShare` can share further, but nobody can give a right that they lack themselves, unless the other one already had it. The owner never stands in the list. SyncBinder accepts only a person that Nauthilus knows, and only a group that one of its users belongs to.
-- **What others see.** Of a private event only when it takes place, of a secret one nothing, in searches, changes and notices too. What was there and changed before somebody could read in a calendar stays unknown to them. Name, color, order, alerts and personal notes of a shared calendar belong to each person who sees it.
+- **What others see.** Of a private event only when it takes place, of a secret one nothing, in searches, changes and notices too. The owner can let single persons, groups and delegates read what stands in private events, see below. What was there and changed before somebody could read in a calendar stays unknown to them. Name, color, order, alerts and personal notes of a shared calendar belong to each person who sees it.
 - **Subscribed at once.** A new share is visible without further steps, where the draft recommends to leave that to the person. Most CalDAV programs have no way to switch it on. Who deletes a shared calendar in such a program hides it, and only a JMAP program brings it back.
 - **Notices.** The notice of a share for a group describes the right that the group got. An event that moves between two calendars makes no notices of its removal and its creation for those who see both.
-- **Delegates** have all rights to all calendars and address books of a person, except seeing details of private events and anything of secret ones. Only the administration appoints them.
+- **Delegates** have all rights to all calendars and address books of a person, except seeing details of private events and anything of secret ones. The owner appoints them, or the administration, and a delegate never does.
 - **Free and busy times.** Over JMAP they are given to everybody who may see them in at least one calendar. Over CalDAV they come with milestone 3.
 
 **In CalDAV and CardDAV**
@@ -307,6 +307,13 @@ These are technical choices too, not confirmed one by one.
 - The method `ACL` (RFC 3744) shares calendars and address books with persons, groups and everybody: to read free and busy times, to read, or to write. Entries that forbid something or mean everybody else are refused, as `DAV:acl-restrictions` announces.
 - Nobody can move an event out of the calendar of somebody else, and what somebody else writes there with an organizer has to name the owner of the calendar as such. Both come from the extension for shares.
 - The proxy extension for delegates is not offered.
+
+**Links for people without an account**
+
+- **A listener of its own** serves nothing but these addresses, for reading only, so that opening it to everybody opens nothing else. Without `links` in the configuration nobody can make one.
+- **The address is the only protection**, as with every calendar that other programs subscribe to. It has 130 random bits, is told only to the owner, and stands neither in the log nor in what the administration lists. The database keeps it readable, because the owner can copy it again; it opens nothing that is not in the same database. A wrong address, one whose time is over and one that never existed get the same answer.
+- **What is shown**: the events of the last year and all later ones. Either only when the owner is busy, or also title, place, description and whether the time is free. Private events only ever show their time, and secret ones and drafts do not appear. Participants, files, addresses of conferences, categories, notes and alerts are never shown. Identifiers are other ones for each link.
+- Nothing is shown any more once the owner cannot log in, or is deleted.
 
 **Persons in JMAP**
 
@@ -325,6 +332,9 @@ These are technical choices too, not confirmed one by one.
 - That is less than RFC 8620 demands (section 7.2): a subscription should end at once with the password or the token that made it. Nauthilus does not tell whether a certain password or token is still valid without showing it, and SyncBinder does not keep it. So news can go on for up to seven days after a password was revoked. They name changed types and alerts, and nothing can be read with them.
 - The ID of a subscription comes from the server. Only a request that names the extension `https://nauthilus.org/ns/jmap/joined-subscriptions` may choose it, which the Director does to join two products.
 - Whether invitations that arrive by mail are entered is a setting of each person. The extension `https://syncbinder.de/jmap/invitation-settings` has the object type `InvitationSettings` with `InvitationSettings/get` and `InvitationSettings/set`, for one object with the ID `singleton` and the property `addToCalendar` (true or false). It works like `VacationResponse` (RFC 8621, section 8), only in the account of the person and only if the operator does not ignore all invitations. A change is no news for push.
+- Who acts for a person is a setting of that person too. The extension `https://syncbinder.de/jmap/delegates` has the object type `DelegateSettings` with `/get` and `/set`, for one object with the ID `singleton`. Its property `delegates` has an object for each ID of a principal, with `mayReadPrivate` (true or false, false if missing). It works like the one for invitations, and is there for programs that may use both calendars and contacts.
+- The extension `https://syncbinder.de/jmap/private-events` adds the right `mayReadPrivate` to `CalendarRights`: who has it reads what stands in private events, and still cannot change or delete them. Only the owner gives it. The draft (section 5.7) says that a server must not return those details to others, so both the right and the details are there only for a request that names the extension in `using`. A program that begins to name it has to read the account of the other person again, because the states are the same with and without it. CalDAV has no such rule, and shows the details to who has the right. Secret events stay hidden from everybody else.
+- The extension `https://syncbinder.de/jmap/calendar-links` has the object type `CalendarLink` with `/get` and `/set`: an address under which people without an account read a calendar. It has `calendarId`, `name`, `showDetails` (false), `expires` (a UTC date or null), and from the server `created`, `lastUsed` and `url`. The owner can change the name, the details and the end. A new address needs a new link.
 - Messages go only to addresses on the internet, unless the operator names networks, and never to one that did not confirm the code. The code is sent once.
 - With the Director in front, the mail store and SyncBinder need the same push key, because a program can subscribe with one key only, and each of the two sends a code of its own.
 - `CalendarAlert` comes with milestone 3.

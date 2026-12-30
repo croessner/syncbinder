@@ -9,6 +9,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -21,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +52,7 @@ tenants:
       - address: localhost:0
         proxy_protocol: v1
         trusted_proxies: [127.0.0.0/8, "::1"]
+    links: {public_url: "https://calendars.example.com", listen: [{address: "127.0.0.1:0"}]}
     login:
       nauthilus: {endpoint: "NAUTHILUS", tls: {ca_file: DIR/nauthilus.pem}, user: service, password_file: DIR/service}
       passwords: [caldav, jmap]
@@ -72,6 +75,7 @@ type peers struct {
 	login  *nauthilustest.Server
 	config *config.Config
 	client *http.Client
+	log    io.Writer // nil for the output of the test
 }
 
 func newPeers(t *testing.T) *peers {
@@ -131,7 +135,7 @@ func newPeers(t *testing.T) *peers {
 
 // instance is a running server.
 type instance struct {
-	front, proxied, admin, metrics string
+	front, proxied, links, admin, metrics string
 
 	stop func() error
 }
@@ -143,7 +147,7 @@ func (p *peers) start() *instance {
 	up, done := make(chan []*httpserve.Listener, 1), make(chan error, 1)
 
 	go func() {
-		done <- run(ctx, p.store, p.config, slog.New(slog.NewTextHandler(p.Output(), nil)), func(l []*httpserve.Listener) { up <- l })
+		done <- run(ctx, p.store, p.config, slog.New(slog.NewTextHandler(cmp.Or(p.log, p.Output()), &slog.HandlerOptions{Level: slog.LevelDebug})), func(l []*httpserve.Listener) { up <- l })
 	}()
 
 	i := &instance{}
@@ -163,7 +167,8 @@ func (p *peers) start() *instance {
 
 	select {
 	case l := <-up:
-		i.front, i.proxied, i.admin, i.metrics = "https://"+l[0].Addr().String(), l[1].Addr().String(), "http://"+l[2].Addr().String(), "http://"+l[3].Addr().String()
+		i.front, i.proxied, i.links = "https://"+l[0].Addr().String(), l[1].Addr().String(), "http://"+l[2].Addr().String()
+		i.admin, i.metrics = "http://"+l[3].Addr().String(), "http://"+l[4].Addr().String()
 	case err := <-done:
 		done = nil
 
@@ -426,6 +431,117 @@ func TestAssistants(t *testing.T) {
 	} {
 		if a := call(key, c[0], c[1]); a.StatusCode != 200 || !strings.Contains(a.text, c[2]) {
 			t.Errorf("%s %s: %d %s", c[0], c[1], a.StatusCode, a.text)
+		}
+	}
+}
+
+// Somebody without an account reads a calendar under its address, and nothing
+// else is there.
+func TestLinks(t *testing.T) {
+	var log bytes.Buffer
+
+	p := newPeers(t)
+	p.log = &log
+	i := p.start()
+
+	const (
+		key     = "Bearer synthetic-token-of-the-admin"
+		account = "/v1/tenants/example/accounts/anna"
+	)
+
+	p.want(200, []string{"https://syncbinder.de/jmap/calendar-links"}, "GET", i.front+"/.well-known/jmap", "synthetic", "")
+
+	var a struct {
+		Collections []struct{ ID, Kind string } `json:"collections"`
+	}
+
+	if err := json.Unmarshal([]byte(p.want(200, nil, "GET", i.admin+account, key, "").text), &a, json.MatchCaseInsensitiveNames(true)); err != nil {
+		t.Fatal(err)
+	}
+
+	calendar := a.Collections[slices.IndexFunc(a.Collections, func(c struct{ ID, Kind string }) bool { return c.Kind == "calendar" })].ID
+
+	link := func(at, body string) (id, path string) {
+		var l struct{ ID, URL string }
+		if err := json.Unmarshal([]byte(p.want(201, nil, "POST", i.admin+account+"/links"+at, key, body).text), &l, json.MatchCaseInsensitiveNames(true)); err != nil {
+			t.Fatal(err)
+		}
+
+		path, ok := strings.CutPrefix(l.URL, "https://calendars.example.com")
+		if !ok {
+			t.Fatal(l.URL)
+		}
+
+		return l.ID, path
+	}
+
+	id, path := link("", `{"collection":"`+calendar+`","name":"Family","details":true}`)
+
+	w := p.want(200, []string{"BEGIN:VCALENDAR", "X-WR-CALNAME:Calendar"}, "GET", i.links+path, "", "")
+	for name, value := range map[string]string{"Content-Type": "text/calendar; charset=utf-8", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer", "Cache-Control": "private, no-cache"} {
+		if w.Header.Get(name) != value {
+			t.Errorf("%s: %q", name, w.Header.Get(name))
+		}
+	}
+
+	r, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, i.links+path, nil)
+	r.Header.Set("If-None-Match", w.Header.Get("ETag"))
+
+	if again, err := p.client.Do(r); err != nil || again.StatusCode != http.StatusNotModified || again.Body.Close() != nil {
+		t.Error(again, err)
+	}
+
+	if h := p.want(200, nil, "HEAD", i.links+path, "", ""); h.text != "" {
+		t.Error(h.text)
+	}
+
+	p.want(405, nil, "PUT", i.links+path, "", "x")
+	p.want(404, nil, "GET", i.links+path[:len(path)-6]+"A.ics", "", "")
+	p.want(404, nil, "GET", i.links+"/jmap/api", "synthetic", "")
+	p.want(404, nil, "PROPFIND", i.links+"/caldav/", "synthetic", "")
+	p.want(404, nil, "GET", i.links+"/healthz", "", "")
+	p.want(404, nil, "GET", i.front+path, "", "")
+
+	secret := strings.TrimSuffix(path[strings.LastIndex(path, "/")+1:], ".ics")
+
+	for _, a := range []*answer{
+		p.want(200, []string{id, `"last_used": "`}, "GET", i.admin+account+"/links", key, ""),
+		p.want(200, []string{id}, "POST", i.admin+"/mcp", key, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"account_links","arguments":{"tenant":"example","subject":"anna"}}}`),
+	} {
+		if strings.Contains(a.text, secret) {
+			t.Error("a list tells the address")
+		}
+	}
+
+	p.want(400, nil, "POST", i.admin+account+"/links", key, `{"collection":"nothing"}`)
+	p.want(404, nil, "POST", i.admin+account+"/links/nothing/renew", key, "")
+
+	next, now := link("/"+id+"/renew", "")
+
+	p.want(404, nil, "GET", i.links+path, "", "")
+	p.want(200, []string{"X-WR-CALNAME:Calendar"}, "GET", i.links+now, "", "")
+
+	// Nothing is shown of somebody who cannot log in any more, or while nobody
+	// knows.
+	p.login.SetDown(true)
+
+	if h := p.want(503, nil, "GET", i.links+now, "", "").Header.Get("Retry-After"); h == "" {
+		t.Error("no Retry-After")
+	}
+
+	p.login.SetDown(false)
+	p.want(204, nil, "DELETE", i.admin+account+"/links/"+next, key, "")
+	p.want(404, nil, "GET", i.links+now, "", "")
+	p.want(404, nil, "DELETE", i.admin+account+"/links/"+next, key, "")
+	p.want(200, []string{`syncbinder_requests_total{tenant="example",protocol="links",status="200"} 3`}, "GET", i.metrics+"/metrics", "", "")
+
+	if err := i.stop(); err != nil {
+		t.Error(err)
+	}
+
+	for _, path := range []string{path, now} {
+		if strings.Contains(log.String(), path[strings.LastIndex(path, "/")+1:]) {
+			t.Error("the log has an address")
 		}
 	}
 }

@@ -133,12 +133,20 @@ type Tenant struct {
 	AddressBookName string    `yaml:"address_book_name"`
 	PublicURL       string    `yaml:"public_url"`
 	Listen          []Listen  `yaml:"listen"`
+	Links           Links     `yaml:"links"`
 	Login           Login     `yaml:"login"`
 	MailStore       MailStore `yaml:"mail_store"`
 	Push            Push      `yaml:"push"`
 	Mail            Mail      `yaml:"mail"`
 	Directory       Directory `yaml:"directory"`
 	Limits          Limits    `yaml:"limits"`
+}
+
+// Links are addresses under which people without an account read a calendar that
+// its owner shows them. Without a public URL there are none.
+type Links struct {
+	PublicURL string   `yaml:"public_url"`
+	Listen    []Listen `yaml:"listen"`
 }
 
 // Directory is the address book of the organization. Without a name there is

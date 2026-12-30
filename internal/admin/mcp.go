@@ -53,6 +53,8 @@ func (a *Admin) tools() []tool {
 			func(ctx context.Context, in arguments) (any, error) { return a.ListRooms(ctx, in.Tenant) }},
 		{"account_shares", "Shares of one account", "Who may do what in the calendars and address books of an account, and who acts for its owner in everything.", []string{"tenant", "subject"}, nil,
 			func(ctx context.Context, in arguments) (any, error) { return a.Sharing(ctx, in.Tenant, in.Subject) }},
+		{"account_links", "Calendars shown to people without an account", "The links to the calendars of an account: to which calendar, with how much detail, until when, and when somebody read there last. Their addresses are secrets and are not told.", []string{"tenant", "subject"}, nil,
+			func(ctx context.Context, in arguments) (any, error) { return a.Links(ctx, in.Tenant, in.Subject) }},
 	}
 }
 

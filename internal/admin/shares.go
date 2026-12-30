@@ -6,6 +6,7 @@ package admin
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 
@@ -16,8 +17,8 @@ import (
 
 // Sharing is what others may do in an account.
 type Sharing struct {
-	Shares    []Share     `json:"shares"`
-	Delegates []Principal `json:"delegates"`
+	Shares    []Share    `json:"shares"`
+	Delegates []Delegate `json:"delegates"`
 }
 
 // Share is what a principal may do in a collection.
@@ -31,6 +32,14 @@ type Share struct {
 type Principal struct {
 	ID   string `json:"id"` // person: and the subject, group: and the name, or everybody
 	Name string `json:"name"`
+}
+
+// Delegate acts for the owner of an account in everything. With Private they see
+// what stands in private events.
+type Delegate struct {
+	Principal
+
+	Private bool `json:"private"`
 }
 
 // NewShare is what a share is set with.
@@ -96,7 +105,7 @@ func (a *Admin) Sharing(ctx context.Context, tenant, subject string) (*Sharing, 
 		return nil, err
 	}
 
-	out := &Sharing{Shares: []Share{}, Delegates: []Principal{}}
+	out := &Sharing{Shares: []Share{}, Delegates: []Delegate{}}
 
 	return out, a.Service.Read(ctx, u, func(r *groupware.Reader) error {
 		collections := map[string]store.Kind{}
@@ -123,7 +132,7 @@ func (a *Admin) Sharing(ctx context.Context, tenant, subject string) (*Sharing, 
 
 		delegates, err := r.Delegates(ctx)
 		for _, p := range delegates {
-			out.Delegates = append(out.Delegates, showPrincipal(p))
+			out.Delegates = append(out.Delegates, Delegate{showPrincipal(p.Principal), p.Private})
 		}
 
 		return err
@@ -172,9 +181,33 @@ func (a *Admin) PutShare(ctx context.Context, tenant, subject, id, principal str
 	})
 }
 
-// SetDelegate lets a principal act for the owner of an account in everything,
-// or not any more.
-func (a *Admin) SetDelegate(ctx context.Context, tenant, subject, principal string, on bool) error {
+// PutDelegate lets a principal act for the owner of an account in everything.
+// private says whether they see what stands in private events; without it, that
+// stays as it is.
+func (a *Admin) PutDelegate(ctx context.Context, tenant, subject, principal string, private *bool) error {
+	if who, err := readPrincipal(principal); err == nil {
+		if t, err := a.tenant(tenant); err != nil {
+			return err
+		} else if err := a.know(ctx, t, who); err != nil {
+			return err
+		}
+	}
+
+	return a.delegate(ctx, tenant, subject, principal, func(all map[string]bool, who string) {
+		if _, there := all[who]; private != nil {
+			all[who] = *private
+		} else if !there {
+			all[who] = false
+		}
+	})
+}
+
+// DeleteDelegate ends that.
+func (a *Admin) DeleteDelegate(ctx context.Context, tenant, subject, principal string) error {
+	return a.delegate(ctx, tenant, subject, principal, func(all map[string]bool, who string) { delete(all, who) })
+}
+
+func (a *Admin) delegate(ctx context.Context, tenant, subject, principal string, change func(all map[string]bool, who string)) error {
 	who, err := readPrincipal(principal)
 	if err != nil {
 		return err
@@ -185,31 +218,22 @@ func (a *Admin) SetDelegate(ctx context.Context, tenant, subject, principal stri
 		return err
 	}
 
-	if on {
-		if err := a.know(ctx, u.Tenant, who); err != nil {
-			return err
-		}
-	}
-
 	return a.Service.Write(ctx, u, func(w *groupware.Writer) error {
 		have, err := w.Delegates(ctx)
 		if err != nil {
 			return err
 		}
 
-		all := []string{}
-		for _, p := range have {
-			all = append(all, p.ID)
+		before := map[string]bool{}
+		for _, d := range have {
+			before[d.ID] = d.Private
 		}
 
-		if slices.Contains(all, who) == on {
+		after := maps.Clone(before)
+		if change(after, who); maps.Equal(before, after) {
 			return nil
 		}
 
-		if all = append(all, who); !on {
-			all = slices.DeleteFunc(all, func(id string) bool { return id == who })
-		}
-
-		return w.SetDelegates(ctx, all)
+		return w.SetDelegates(ctx, after)
 	})
 }

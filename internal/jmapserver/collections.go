@@ -18,14 +18,14 @@ import (
 // are the rights of others, nil if the user may not know them.
 func (t *turn) viewCollection(r *groupware.Reader, c *store.Collection, shares map[string]groupware.Rights) groupware.Object {
 	rights := r.Rights(c)
-	o := groupware.Object{"id": c.ID, "isDefault": groupware.IsDefault(c), "shareWith": nil, "myRights": rights.Object(c.Kind)}
+	o := groupware.Object{"id": c.ID, "isDefault": groupware.IsDefault(c), "shareWith": nil, "myRights": t.viewRights(rights, c.Kind)}
 
 	if rights&groupware.MayShare != 0 && len(shares) > 0 {
 		with := groupware.Object{}
 
 		for who, rights := range shares {
 			if id := groupware.IDOf(who); id != "" {
-				with[id] = rights.Object(c.Kind)
+				with[id] = t.viewRights(rights, c.Kind)
 			}
 		}
 
@@ -38,6 +38,17 @@ func (t *turn) viewCollection(r *groupware.Reader, c *store.Collection, shares m
 		} else {
 			o[name] = standard
 		}
+	}
+
+	return o
+}
+
+// viewRights leaves the right out that a program does not know. It counts for
+// calendars only.
+func (t *turn) viewRights(rights groupware.Rights, k store.Kind) groupware.Object {
+	o := rights.Object(k)
+	if !slices.Contains(t.using, capPrivate) {
+		delete(o, groupware.ReadPrivate)
 	}
 
 	return o
@@ -78,7 +89,7 @@ func stored(k store.Kind, o, before, old groupware.Object) (groupware.Object, er
 
 // sharesOf reads the property shareWith. The result has the principals whose
 // rights change.
-func sharesOf(k store.Kind, o, before groupware.Object) (map[string]groupware.Rights, error) {
+func (t *turn) sharesOf(k store.Kind, o, before groupware.Object, have map[string]groupware.Rights) (map[string]groupware.Rights, error) {
 	want := map[string]groupware.Rights{}
 
 	if jsobj.Equal(o["shareWith"], before["shareWith"]) {
@@ -109,6 +120,14 @@ func sharesOf(k store.Kind, o, before groupware.Object) (map[string]groupware.Ri
 		who := groupware.PrincipalOf(id)
 		if who == "" {
 			return nil, wrongProperty("shareWith/"+jsobj.Pointer(id), "does not exist")
+		}
+
+		if one := jsobj.Inner(with, id); !slices.Contains(t.using, capPrivate) {
+			if _, given := one[groupware.ReadPrivate]; given {
+				return nil, wrongProperty("shareWith", "no such right")
+			}
+
+			rights = groupware.Kept(have[who], rights)
 		}
 
 		want[who] = rights
@@ -280,7 +299,7 @@ func (s *collectionRun) make(ctx context.Context, w *groupware.Writer, name stri
 		return err
 	}
 
-	want, err := sharesOf(s.kind, s.create[name], nil)
+	want, err := s.sharesOf(s.kind, s.create[name], nil, nil)
 	if err != nil {
 		return err
 	}
@@ -343,7 +362,7 @@ func (s *collectionRun) change(ctx context.Context, w *groupware.Writer, c *stor
 		return err
 	}
 
-	want, err := sharesOf(s.kind, n, before)
+	want, err := s.sharesOf(s.kind, n, before, s.shares[c.ID])
 	if err != nil {
 		return err
 	}

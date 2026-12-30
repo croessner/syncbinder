@@ -434,7 +434,9 @@ func TestDelegate(t *testing.T) {
 	owner := newFixture(t)
 	eve := owner.person("eve")
 
-	if err := owner.write(func(ctx context.Context, w *groupware.Writer) error { return w.SetDelegates(ctx, []string{"p:eve"}) }); err != nil {
+	if err := owner.write(func(ctx context.Context, w *groupware.Writer) error {
+		return w.SetDelegates(ctx, map[string]bool{"p:eve": false})
+	}); err != nil {
 		t.Fatal(err)
 	}
 

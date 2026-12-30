@@ -39,9 +39,20 @@ const (
 	// capInvitations is an extension: whether invitations that arrive by mail are
 	// entered.
 	capInvitations = "https://syncbinder.de/jmap/invitation-settings"
+
+	// capDelegates is an extension: who acts for a person.
+	capDelegates = "https://syncbinder.de/jmap/delegates"
+
+	// capPrivate is an extension: the owner of a calendar can let others see what
+	// stands in private events, and only a request that names it gets that.
+	capPrivate = "https://syncbinder.de/jmap/private-events"
+
+	// capLinks is an extension: addresses under which people without an account
+	// read a calendar.
+	capLinks = "https://syncbinder.de/jmap/calendar-links"
 )
 
-var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability, capVAPID, capJoined, capInvitations}
+var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability, capVAPID, capJoined, capInvitations, capDelegates, capPrivate, capLinks}
 
 // The limits of the core capability (RFC 8620 §2).
 const (

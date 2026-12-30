@@ -11,6 +11,16 @@
 
 A Director in front asks `/healthz` on the listener of a tenant. The answer is 204, or 503 while the database does not answer or has another schema.
 
+## Links for people without an account
+
+With `links` in the [configuration](syncbinder.full.yaml), people can show a calendar to others who have no account. The listeners for it answer nothing but `/calendar-links/…`, and need no login. A proxy in front
+
+- passes on this path only, and to these listeners only,
+- does not write it to its log, because the address is the secret,
+- limits how often one address on the internet asks. SyncBinder answers at most eight such requests at a time, two for one client address, for which it needs the PROXY header.
+
+`syncbinderctl links list` tells which links an account has and when somebody last read there. `syncbinderctl links delete` ends one, and `renew` gives it another address.
+
 ## Several instances
 
 Any number of instances can use one database, with the same configuration. They tell each other about changes through PostgreSQL. SIGTERM ends an instance: it takes no new requests and gives those under way 20 seconds.

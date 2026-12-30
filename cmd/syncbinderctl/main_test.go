@@ -38,7 +38,7 @@ func newFixture(t *testing.T) *fixture {
 	a := &admin.Admin{Service: s, Files: davserver.Files{Service: s, ProdID: "-//Test//EN"}, Log: slog.New(slog.NewTextHandler(&f.log, nil))}
 
 	for _, name := range []string{"one", "two"} {
-		a.Tenants = append(a.Tenants, &groupware.Tenant{Name: name, TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: groupware.DefaultLimits})
+		a.Tenants = append(a.Tenants, &groupware.Tenant{Name: name, TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: groupware.DefaultLimits, Links: map[string]string{"one": "https://calendars.example.org"}[name]})
 	}
 
 	f.file("read", "synthetic-token-that-reads")
@@ -87,6 +87,17 @@ func (f *fixture) run(want string, args ...string) string {
 	}
 
 	if !strings.Contains(got, text) || (err != nil) != fails {
+		f.Errorf("%v: %q, not %q", args, got, want)
+	}
+
+	return got
+}
+
+func (f *fixture) match(want string, args ...string) string {
+	f.Helper()
+
+	got := f.run("", args...)
+	if !regexp.MustCompile(want).MatchString(got) {
 		f.Errorf("%v: %q, not %q", args, got, want)
 	}
 
@@ -230,7 +241,25 @@ func TestShares(t *testing.T) {
 
 	f.run("", "delegates", "add", "one", "anna", "person:max")
 	f.run("", "delegates", "add", "one", "anna", "person:max")
+	f.run("", "delegates", "add", "one", "anna", "group:office", "--private")
 	f.run("", "delegates", "add", "one", "anna", "group:office")
+	f.match(`group:office +office +true\n`, "delegates", "list", "one", "anna")
+	f.run("", "delegates", "add", "one", "anna", "group:office", "--private=false")
+	f.match(`group:office +office +false\n`, "delegates", "list", "one", "anna")
+	f.run("", "shares", "set", "one", "anna", cal, "person:max", "mayReadPrivate")
+	f.run("mayReadFreeBusy,mayReadItems,mayReadPrivate", "shares", "list", "one", "anna")
+	f.run("", "shares", "set", "one", "anna", cal, "person:max", "mayWriteOwn,mayRSVP")
+
+	made := f.run("https://calendars.example.org/calendar-links/", "links", "add", "one", "anna", cal, "--name", "Family", "--details", "--expires", "2099-01-01T00:00:00Z")
+	link := regexp.MustCompile(`(?m)^(\S+) +https`).FindStringSubmatch(made)[1]
+
+	if got := f.match(`Family +true +2099-01-01T00:00:00Z`, "links", "list", "one", "anna"); !strings.Contains(got, link) || strings.Contains(got, "https:") {
+		t.Error(got)
+	}
+
+	next := f.run("https://calendars.example.org/calendar-links/", "links", "renew", "one", "anna", link)
+	f.run("!not_found", "links", "delete", "one", "anna", link)
+	f.run("", "links", "delete", "one", "anna", regexp.MustCompile(`(?m)^(\S+) +https`).FindStringSubmatch(next)[1])
 
 	if got := f.run("person:max", "delegates", "list", "one", "anna"); !strings.Contains(got, "group:office") {
 		t.Error(got)

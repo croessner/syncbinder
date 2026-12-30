@@ -437,7 +437,7 @@ func newRights(have groupware.Rights, on, all bool) groupware.Rights {
 		return have | writingRights
 	}
 
-	return readingRights
+	return groupware.Kept(have, readingRights)
 }
 
 // sharee finds the principal that an address means, "" if there is none.

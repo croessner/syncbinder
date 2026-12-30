@@ -28,7 +28,7 @@ type language struct {
 	answers                                             [3]string // accepted, tentative, declined: subjects
 	answered                                            [3]string // with the name of the participant
 	others                                              string    // with the number of further dates
-	alert, reminds                                      string
+	alert, reminds, busy                                string
 }
 
 var languages = map[string]*language{
@@ -45,7 +45,7 @@ var languages = map[string]*language{
 		answers:  [3]string{"Accepted: %s", "Tentative: %s", "Declined: %s"},
 		answered: [3]string{"%s accepts the invitation.", "%s will perhaps come.", "%s declines the invitation."},
 		others:   "The message is also about %d more dates of this event.",
-		alert:    "Reminder: %s", reminds: "This is the reminder of an event in your calendar.",
+		alert:    "Reminder: %s", reminds: "This is the reminder of an event in your calendar.", busy: "Busy",
 	},
 	"de": {
 		name:     "de",
@@ -60,9 +60,12 @@ var languages = map[string]*language{
 		answers:  [3]string{"Zugesagt: %s", "Unter Vorbehalt: %s", "Abgelehnt: %s"},
 		answered: [3]string{"%s nimmt die Einladung an.", "%s kommt vielleicht.", "%s lehnt die Einladung ab."},
 		others:   "Die Nachricht betrifft noch %d weitere Tage dieses Termins.",
-		alert:    "Erinnerung: %s", reminds: "Dies ist die Erinnerung an einen Termin im eigenen Kalender.",
+		alert:    "Erinnerung: %s", reminds: "Dies ist die Erinnerung an einen Termin im eigenen Kalender.", busy: "Belegt",
 	},
 }
+
+// Busy is the title of what somebody does not tell more about.
+func Busy(language string) string { return languageOf(language).busy }
 
 // Languages lists those that a text can be written in.
 func Languages() []string { return jsobj.SortedKeys(languages) }

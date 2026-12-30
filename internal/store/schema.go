@@ -401,6 +401,27 @@ ANALYZE accounts, memberships, objects;
 `}, {sql: `
 -- Whether invitations that arrive by mail are entered, as the person wants it.
 ALTER TABLE accounts ADD enter boolean NOT NULL DEFAULT true;
+
+-- Whether somebody who acts for the owner sees what stands in private events.
+ALTER TABLE delegates ADD private boolean NOT NULL DEFAULT false;
+
+-- Calendars that people without an account read under an address that nobody can
+-- guess. The secret is part of the address, and opens nothing that is not in
+-- this database too. used is the day on which somebody read there last.
+CREATE TABLE links (
+	tenant     text NOT NULL,
+	id         text NOT NULL,
+	account    bigint NOT NULL,
+	collection text NOT NULL,
+	secret     text NOT NULL,
+	name       text NOT NULL,
+	details    boolean NOT NULL,
+	expires    timestamptz,
+	created    timestamptz NOT NULL,
+	used       date,
+	PRIMARY KEY (tenant, id),
+	FOREIGN KEY (tenant, account, collection) REFERENCES collections ON DELETE CASCADE);
+CREATE INDEX links_collection ON links (tenant, account, collection);
 `}}
 
 // fillSearch writes what a search looks at for all objects that are there.

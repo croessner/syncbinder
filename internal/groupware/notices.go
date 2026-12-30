@@ -67,10 +67,10 @@ func (w *Writer) audience(ctx context.Context) (func(id string) bool, error) {
 		return nil, err
 	}
 
-	delegates, err := w.whole.Delegates(ctx)
+	acting, err := w.whole.Delegates(ctx)
 
 	return func(id string) bool {
-		return len(delegates) > 0 || slices.ContainsFunc(shares, func(s *store.Share) bool { return s.Collection == id && Rights(s.Rights)&MayReadItems != 0 })
+		return len(acting) > 0 || slices.ContainsFunc(shares, func(s *store.Share) bool { return s.Collection == id && Rights(s.Rights)&MayReadItems != 0 })
 	}, err
 }
 

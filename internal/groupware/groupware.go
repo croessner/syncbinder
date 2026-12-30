@@ -104,6 +104,9 @@ type Tenant struct {
 	Mail *Mailing
 	// Enter puts invitations that arrive by mail into the calendar.
 	Enter bool
+	// Links is where people outside find the calendars that somebody shows them,
+	// empty if nobody can.
+	Links string
 }
 
 // Service is the entrance of the package.
@@ -176,6 +179,9 @@ type User struct {
 	ClientIP string
 	// Calendars and Contacts say what the login is good for.
 	Calendars, Contacts bool
+	// Standard says that the program knows only what the drafts say: that others
+	// never see more of a private event than its time.
+	Standard bool
 }
 
 // May reports whether the login is good for a kind.
@@ -260,6 +266,7 @@ type Reader struct {
 	whole    *store.View       // as the owner sees it
 	rights   map[string]Rights // by collection, nil for the owner
 	began    map[string]int64  // since when they have the right to read, by the number of a change
+	access   string            // names the rights, empty for the owner
 	delegate bool
 	settings map[string]Object // of the user, by collection
 }

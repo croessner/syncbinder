@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -162,7 +163,7 @@ func Check(c *config.Config) error {
 			return fmt.Errorf("tenant %s: the time zone %s is not known", t.Name, t.TimeZone)
 		}
 
-		for _, l := range t.Listen {
+		for _, l := range slices.Concat(t.Listen, t.Links.Listen) {
 			if l.TLS != nil {
 				if _, err := credfile.Server(l.TLS); err != nil {
 					return fmt.Errorf("tenant %s: %w", t.Name, err)
@@ -323,6 +324,15 @@ func (s *server) listen(ctx context.Context) (all []*httpserve.Listener, err err
 			l, err := httpserve.Listen(ctx, c, s.fronts[i], s.log.With("tenant", t.Name))
 			if err != nil {
 				return all, fmt.Errorf("tenant %s: %w", t.Name, err)
+			}
+
+			all = append(all, l)
+		}
+
+		for _, c := range t.Links.Listen {
+			l, err := httpserve.Listen(ctx, c, s.fronts[i].Links(), s.log.With("tenant", t.Name))
+			if err != nil {
+				return all, fmt.Errorf("tenant %s: links: %w", t.Name, err)
 			}
 
 			all = append(all, l)

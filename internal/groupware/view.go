@@ -194,13 +194,19 @@ func (r *Reader) asSeen(i *store.Item, own Object) *store.Item {
 	return &n
 }
 
+// readsPrivate reports whether the owner lets the user see what stands in a
+// private event.
+func (r *Reader) readsPrivate(i *store.Item) bool {
+	return slices.ContainsFunc(i.In, func(id string) bool { return r.rights[id]&MayReadPrivate != 0 })
+}
+
 // shared is what others see of an event that is not their own.
 func (r *Reader) shared(i *store.Item) Object {
 	o, _ := split(i.Data)
 	r.tidy(o, i.Data)
 
 	switch {
-	case i.Private:
+	case i.Private && !r.readsPrivate(i):
 		maps.DeleteFunc(o, func(name string, _ any) bool { return !slices.Contains(basic, name) })
 
 		for _, id := range jsobj.Keys(o[overrides]) {

@@ -78,6 +78,7 @@ func NewMetrics(r *metrics.Registry) *Metrics {
 type checker interface {
 	Check(r *http.Request, protocol string) (*groupware.User, error)
 	Ways(protocol string) (password, token bool)
+	Still(ctx context.Context, u *groupware.User) (bool, error)
 	People(ctx context.Context, names config.DirectoryAttributes) ([]groupware.Contact, error)
 	Forget()
 	Close()
@@ -111,7 +112,7 @@ func Tenant(c *config.Tenant) *groupware.Tenant {
 	l.ItemBytes, l.FileBytes, l.Items, l.Bytes = int(c.Limits.ItemSize), int(c.Limits.FileSize), int64(c.Limits.Items), int64(c.Limits.Storage)
 	l.Collections, l.Participants, l.Occurrences, l.SearchedDuration = c.Limits.Collections, c.Limits.Participants, c.Limits.Occurrences, c.Limits.SearchPeriod.Std()
 
-	t := &groupware.Tenant{Name: c.Name, TimeZone: c.TimeZone, CalendarName: c.CalendarName, TaskListName: c.TaskListName, AddressBookName: c.AddressBookName, Limits: l, Enter: c.Mail.Invitations == config.Enter}
+	t := &groupware.Tenant{Name: c.Name, TimeZone: c.TimeZone, CalendarName: c.CalendarName, TaskListName: c.TaskListName, AddressBookName: c.AddressBookName, Limits: l, Enter: c.Mail.Invitations == config.Enter, Links: strings.TrimSuffix(c.Links.PublicURL, "/")}
 	if c.Mail.SwitchPost.Endpoint != "" {
 		t.Mail = &groupware.Mailing{Language: c.Mail.Language, ProdID: ProdID(), PerDay: int64(c.Mail.PerDay)}
 	}

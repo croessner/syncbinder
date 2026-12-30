@@ -20,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -65,7 +66,7 @@ func program() *cobra.Command {
 	f.StringVar(&c.keyFile, "key-file", env("SYNCBINDER_KEY_FILE", ""), "its key (SYNCBINDER_KEY_FILE)")
 	f.BoolVar(&c.json, "json", false, "write the answer of the server as JSON")
 
-	root.AddCommand(c.status(), c.tenants(), c.zones(), c.accounts(), c.rooms(), c.collections(), c.fetch(), c.shares(), c.delegates(), c.backup(), c.restore())
+	root.AddCommand(c.status(), c.tenants(), c.zones(), c.accounts(), c.rooms(), c.collections(), c.fetch(), c.shares(), c.delegates(), c.links(), c.backup(), c.restore())
 
 	return root
 }
@@ -600,7 +601,7 @@ func (c *ctl) shares() *cobra.Command {
 
 RIGHTS are names with commas between them. In a calendar: mayReadFreeBusy,
 mayReadItems, mayWriteAll, mayWriteOwn, mayUpdatePrivate, mayRSVP, mayShare,
-mayDelete. In an address book: mayRead, mayWrite, mayShare, mayDelete.`
+mayDelete, and mayReadPrivate for what stands in private events. In an address book: mayRead, mayWrite, mayShare, mayDelete.`
 
 	drop := command("delete TENANT SUBJECT ID PRINCIPAL", "End a share", func(cmd *cobra.Command, args []string) error {
 		_, err := c.call(cmd.Context(), http.MethodDelete, account(args[0], args[1], "collections", args[2], "shares", args[3]), nil)
@@ -618,24 +619,106 @@ func (c *ctl) delegates() *cobra.Command {
 			return err
 		}
 
-		rows := [][]string{{"PRINCIPAL", "NAME"}}
+		rows := [][]string{{"PRINCIPAL", "NAME", "PRIVATE"}}
 		for _, p := range s.Delegates {
-			rows = append(rows, []string{p.ID, p.Name})
+			rows = append(rows, []string{p.ID, p.Name, strconv.FormatBool(p.Private)})
 		}
 
 		return c.table(cmd.OutOrStdout(), raw, rows...)
 	})
 
-	change := func(use, short, method string) *cobra.Command {
-		return command(use+" TENANT SUBJECT PRINCIPAL", short, func(cmd *cobra.Command, args []string) error {
-			_, err := c.call(cmd.Context(), method, account(args[0], args[1], "delegates", args[2]), nil)
+	var private bool
 
+	add := command("add TENANT SUBJECT PRINCIPAL", "Let person:SUBJECT or group:NAME act for the owner", func(cmd *cobra.Command, args []string) error {
+		at := account(args[0], args[1], "delegates", args[2])
+		if cmd.Flags().Changed("private") {
+			at += "?private=" + strconv.FormatBool(private)
+		}
+
+		_, err := c.call(cmd.Context(), http.MethodPut, at, nil)
+
+		return err
+	})
+	add.Flags().BoolVar(&private, "private", false, "whether they can read what stands in private events (without it, as before)")
+
+	remove := command("remove TENANT SUBJECT PRINCIPAL", "End that", func(cmd *cobra.Command, args []string) error {
+		_, err := c.call(cmd.Context(), http.MethodDelete, account(args[0], args[1], "delegates", args[2]), nil)
+
+		return err
+	})
+
+	return group("delegates", "Who acts for the owner of an account", list, add, remove)
+}
+
+func (c *ctl) links() *cobra.Command {
+	list := command("list TENANT SUBJECT", "List the links, without their addresses", func(cmd *cobra.Command, args []string) error {
+		var l admin.List[admin.Link]
+
+		raw, err := c.get(cmd.Context(), account(args[0], args[1], "links"), &l)
+		if err != nil {
 			return err
-		})
+		}
+
+		rows := [][]string{{"ID", "COLLECTION", "NAME", "DETAILS", "EXPIRES", "LAST USED"}}
+
+		for _, o := range l.Items {
+			expires := ""
+			if !o.Expires.IsZero() {
+				expires = o.Expires.Format(time.RFC3339)
+			}
+
+			rows = append(rows, []string{o.ID, o.Collection, o.Name, strconv.FormatBool(o.Details), expires, o.LastUsed})
+		}
+
+		return c.table(cmd.OutOrStdout(), raw, rows...)
+	})
+
+	show := func(cmd *cobra.Command, raw []byte) error {
+		var l admin.Link
+		if err := json.Unmarshal(raw, &l); err != nil {
+			return err
+		}
+
+		return c.table(cmd.OutOrStdout(), raw, []string{"ID", "ADDRESS"}, []string{l.ID, l.URL})
 	}
 
-	return group("delegates", "Who acts for the owner of an account", list,
-		change("add", "Let person:SUBJECT or group:NAME act for the owner", http.MethodPut), change("remove", "End that", http.MethodDelete))
+	var (
+		n       admin.NewLink
+		expires string
+	)
+
+	add := command("add TENANT SUBJECT COLLECTION", "Show a calendar to who has the address, which is told only now", func(cmd *cobra.Command, args []string) error {
+		body := map[string]any{"collection": args[2], "name": n.Name, "details": n.Details}
+		if expires != "" {
+			body["expires"] = expires
+		}
+
+		raw, err := c.call(cmd.Context(), http.MethodPost, account(args[0], args[1], "links"), body)
+		if err != nil {
+			return err
+		}
+
+		return show(cmd, raw)
+	})
+	add.Flags().StringVar(&n.Name, "name", "", "what the link is called")
+	add.Flags().BoolVar(&n.Details, "details", false, "show titles, places and descriptions, not only when the owner is busy")
+	add.Flags().StringVar(&expires, "expires", "", "when it ends, such as 2027-01-31T00:00:00Z")
+
+	renew := command("renew TENANT SUBJECT ID", "Replace a link by one with a new address", func(cmd *cobra.Command, args []string) error {
+		raw, err := c.call(cmd.Context(), http.MethodPost, account(args[0], args[1], "links", args[2], "renew"), nil)
+		if err != nil {
+			return err
+		}
+
+		return show(cmd, raw)
+	})
+	drop := command("delete TENANT SUBJECT ID", "End a link", func(cmd *cobra.Command, args []string) error {
+		_, err := c.call(cmd.Context(), http.MethodDelete, account(args[0], args[1], "links", args[2]), nil)
+
+		return err
+	})
+
+	return group("links", "Calendars of an account that people without an account can read", list, add, renew, drop)
 }
 
 const archiveEnd = ".zip"
