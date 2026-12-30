@@ -7,9 +7,13 @@
 package davserver_test
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/store"
 )
 
 // as is somebody else at the same server.
@@ -160,4 +164,76 @@ func TestSharedWriting(t *testing.T) {
 	eva.want(207, "PROPFIND", evas, "", depth1, "!shared-")
 	f.want(403, "POST", cal, "<a/>", nil)
 	f.want(405, "POST", "/carddav/addressbooks/1/default/", share(""), nil)
+}
+
+// The rules for people count for CalDAV and CardDAV too.
+func TestRulesForPeople(t *testing.T) {
+	f := newFixture(t)
+	eva := f.as("eva")
+
+	far := *f.u
+	far.Subject, far.Name, far.DisplayName = "far", "far@example.net", "Far"
+
+	if err := f.s.Open(t.Context(), &far, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		evas   = "/caldav/calendars/2/"
+		invite = `<propfind` + xmlns + ` xmlns:S="http://calendarserver.org/ns/"><prop><S:invite/><acl/></prop></propfind>`
+		search = `<principal-property-search` + xmlns + `><property-search><prop><displayname/></prop><match>max</match></property-search><prop><displayname/></prop></principal-property-search>`
+	)
+
+	f.want(200, "POST", cal, share(`<S:set><href>mailto:eva@example.org</href><S:read-write/></S:set><S:set><href>mailto:far@example.net</href><S:read/></S:set>`), nil)
+
+	name := sharedName.FindString(eva.want(207, "PROPFIND", evas, invite, depth1))
+	if name == "" {
+		t.Fatal("nothing is shared")
+	}
+
+	// She may pass it on.
+	if err := f.s.Write(t.Context(), f.u, func(w *groupware.Writer) error {
+		c, err := w.Collections(t.Context(), store.Calendar)
+		if err != nil {
+			return err
+		}
+
+		b, err := w.Collections(t.Context(), store.AddressBook)
+		if err != nil {
+			return err
+		}
+
+		return errors.Join(w.Share(t.Context(), c[0], map[string]groupware.Rights{store.PersonPrefix + "eva": groupware.AllRights(store.Calendar) &^ groupware.MayReadPrivate}),
+			w.Share(t.Context(), b[0], map[string]groupware.Rights{store.PersonPrefix + "eva": groupware.MayReadItems}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eva.want(207, "PROPFIND", evas+name+"/", invite, depth0, "mailto:far@example.net")
+	eva.want(207, "PROPFIND", "/carddav/addressbooks/2/", invite, depth1, "shared-")
+
+	rule := func(r store.PeopleRule) {
+		t.Helper()
+
+		if err := f.s.PutPeopleRule(t.Context(), f.u.Tenant, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rule(store.PeopleRule{Sharing: true}) // within the own domain
+	eva.want(207, "PROPFIND", evas+name+"/", invite, depth0, "!example.net", "!Far")
+	f.want(207, "PROPFIND", cal, invite, depth0, "mailto:far@example.net") // the owner knows whom they chose
+	eva.want(207, "POST", evas+name+"/", share(`<S:set><href>mailto:far@example.net</href><S:read-write/></S:set>`), nil, "404")
+	f.want(207, "POST", cal, share(`<S:set><href>mailto:other@example.net</href><S:read/></S:set>`), nil, "404")
+	eva.want(207, "REPORT", "/caldav/principals/", search, depth0, "Max")
+
+	rule(store.PeopleRule{}) // nobody
+	eva.want(404, "PROPFIND", evas+name+"/", invite, depth0)
+	eva.want(207, "PROPFIND", evas, invite, depth1, "!shared-")
+	eva.want(207, "PROPFIND", "/carddav/addressbooks/2/", invite, depth1, "!shared-")
+	eva.want(207, "REPORT", "/caldav/principals/", search, depth0, "!Max")
+	eva.want(404, "PROPFIND", "/caldav/principals/1/", "", depth0)
+
+	rule(store.PeopleRule{Sharing: true})
+	eva.want(207, "PROPFIND", evas+name+"/", invite, depth0, "mailto:eva@example.org")
 }

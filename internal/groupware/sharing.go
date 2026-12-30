@@ -19,7 +19,8 @@ const MaxShares = 500
 
 // ShareWith returns the rights of others in the collections of the account, by
 // collection and principal. It has only the collections whose shares the user
-// may know.
+// may know, and to anybody but the owner only those with whom they can share
+// themselves.
 func (r *Reader) ShareWith(ctx context.Context) (map[string]map[string]Rights, error) {
 	all, err := r.whole.Shares(ctx)
 	if err != nil {
@@ -28,11 +29,15 @@ func (r *Reader) ShareWith(ctx context.Context) (map[string]map[string]Rights, e
 
 	shares := map[string]map[string]Rights{}
 
-	for _, s := range all {
-		if !r.IsOwner() && r.rights[s.Collection]&MayShare == 0 {
-			continue
-		}
+	if !r.IsOwner() {
+		all = slices.DeleteFunc(all, func(s *store.Share) bool { return r.rights[s.Collection]&MayShare == 0 })
 
+		if all, err = r.sharesSeen(ctx, all); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, s := range all {
 		if shares[s.Collection] == nil {
 			shares[s.Collection] = map[string]Rights{}
 		}
@@ -41,6 +46,36 @@ func (r *Reader) ShareWith(ctx context.Context) (map[string]map[string]Rights, e
 	}
 
 	return shares, nil
+}
+
+// sharesSeen are those of the shares of somebody else whose principal the user
+// can find.
+func (r *Reader) sharesSeen(ctx context.Context, all []*store.Share) ([]*store.Share, error) {
+	if len(all) == 0 || r.whole.Kind != store.Human {
+		return all, nil
+	}
+
+	ids := make([]string, len(all))
+	for i, s := range all {
+		ids[i] = s.ID
+	}
+
+	found, err := r.whole.Principals(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	p, err := r.reach(ctx, namesIn(found, r.User.Name)...)
+	if err != nil {
+		return nil, err
+	}
+
+	can := map[string]bool{}
+	for _, o := range found {
+		can[o.ID] = p.sees(r.User, o)
+	}
+
+	return slices.DeleteFunc(all, func(s *store.Share) bool { return !can[s.ID] }), nil
 }
 
 // Known returns the principals with these IDs that anybody has heard of.
@@ -200,6 +235,11 @@ func (w *Writer) tell(ctx context.Context, c *store.Collection, name any, who st
 		return nil // JMAP does not show it yet
 	}
 
+	// The notices are those of the standard, which does not know this right.
+	if before&^MayReadPrivate == after&^MayReadPrivate {
+		return nil
+	}
+
 	w.sent = true
 
 	rights := func(r Rights) any {
@@ -208,7 +248,7 @@ func (w *Writer) tell(ctx context.Context, c *store.Collection, name any, who st
 		}
 
 		o := r.Object(c.Kind)
-		delete(o, ReadPrivate) // the notices are those of the standard
+		delete(o, ReadPrivate)
 
 		return o
 	}

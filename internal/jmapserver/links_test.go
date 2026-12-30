@@ -32,7 +32,7 @@ func (f *fixture) with(more string) *fixture {
 }
 
 const synthetic = `{"create":{
-	"e":{"calendarIds":{"$c":true},"title":"Plan","description":"Text","start":"2026-02-01T10:00:00","timeZone":"Europe/Berlin","duration":"PT1H","mainLocationId":"2","locations":{"1":{"@type":"Location","name":"Annex"},"2":{"@type":"Location","name":"Room 1"}},"links":{"1":{"@type":"Link","href":"https://files.example.org/x"}},"virtualLocations":{"1":{"@type":"VirtualLocation","uri":"https://meet.example.org/key"}},"alerts":{"1":{"@type":"Alert","trigger":{"@type":"OffsetTrigger","offset":"-PT5M"}}}},
+	"e":{"calendarIds":{"$c":true},"title":"Plan","description":"Text","start":"2026-02-01T10:00:00","timeZone":"Europe/Berlin","duration":"PT1H","mainLocationId":"2","locations":{"1":{"@type":"Location","name":"Annex"},"2":{"@type":"Location","name":"Room 1","example.org:key":"Door 4711","links":{"1":{"@type":"Link","href":"https://rooms.example.org/key"}}}},"links":{"1":{"@type":"Link","href":"https://files.example.org/x"}},"virtualLocations":{"1":{"@type":"VirtualLocation","uri":"https://meet.example.org/key"}},"alerts":{"1":{"@type":"Alert","trigger":{"@type":"OffsetTrigger","offset":"-PT5M"}}}},
 	"p":{"calendarIds":{"$c":true},"title":"Doctor","privacy":"private","start":"2026-02-01T12:00:00","timeZone":"Europe/Berlin","duration":"PT1H"},
 	"s":{"calendarIds":{"$c":true},"title":"Gift","privacy":"secret","start":"2026-02-01T14:00:00","timeZone":"Europe/Berlin","duration":"PT1H"},
 	"f":{"calendarIds":{"$c":true},"title":"Vacant","freeBusyStatus":"free","start":"2026-02-01T16:00:00","timeZone":"Europe/Berlin","duration":"PT1H"},
@@ -83,8 +83,40 @@ func TestPrivateEvents(t *testing.T) {
 	f.call("Calendar/set", `{"update":{"$c":{"shareWith/eva":{"mayReadFreeBusy":true}}}}`).want("notUpdated = {}")
 	full.call("Calendar/get", `{"ids":["$c"]}`).want("list/0/shareWith/eva/mayReadPrivate = false")
 
-	// The notices are those of the standard.
+	// A file belongs to the event: who reads what stands there reads it too.
+	blob := upload(f, "of the doctor")
+	f.vars["blob"] = blob
+	f.call("CalendarEvent/set", `{"update":{"$p":{"links":{"1":{"@type":"Link","rel":"enclosure","blobId":"$blob"}}}}}`).want("notUpdated = {}")
+	full.call("Calendar/set", `{"update":{"$c":{"shareWith/eva":{`+reading+`}}}}`).want("notUpdated = {}")
+
+	file := "/jmap/download/max-1/" + blob + "/x?accept=text/plain"
+	if w := eva.do("GET", file, ""); w.Code != 404 {
+		t.Error("the file of a private event:", w.Code)
+	}
+
 	f.deliver()
+
+	news := func() int {
+		s := eva.do("POST", "/jmap/api", `{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:principals"],"methodCalls":[["ShareNotification/get",{"accountId":"eva","ids":null},"0"]]}`).Body.String()
+
+		return strings.Count(s, `"changedBy"`)
+	}
+
+	// The standard has no word for this right, so there is no notice of it.
+	before := news()
+
+	full.call("Calendar/set", `{"update":{"$c":{"shareWith/eva/mayReadPrivate":true}}}`).want("notUpdated = {}")
+	f.deliver()
+
+	if after := news(); before == 0 || after != before {
+		t.Error("notices:", before, after)
+	}
+
+	if w := eva.do("GET", file, ""); w.Code != 200 {
+		t.Error("the file of an event that she may read:", w.Code)
+	}
+
+	// The notices are those of the standard.
 
 	if s := eva.do("POST", "/jmap/api", `{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:principals","urn:ietf:params:jmap:calendars"],"methodCalls":[["ShareNotification/get",{"accountId":"eva","ids":null},"0"]]}`).Body.String(); !strings.Contains(s, "mayReadItems") || strings.Contains(s, "mayReadPrivate") {
 		t.Error(s)
@@ -220,7 +252,7 @@ func TestCalendarLinks(t *testing.T) {
 	f.shows(busy, []string{"SUMMARY:Belegt", "DTSTART;TZID=Europe/Berlin:20260201T100000", "20260201T120000", "20260209T110000", "DTSTART;TZID=Europe/Berlin:20260210T180000", "RRULE:", "EXDATE", "X-WR-CALNAME:Max", "REFRESH-INTERVAL;VALUE=DURATION:PT1H"},
 		[]string{"Plan", "Doctor", "Gift", "Vacant", "Weekly", "Moved", "Text", "Room 1", "files.example", "meet.example", "VALARM", "20260201T140000", "20260201T160000", "20260203T180000", "Mostly"})
 	f.shows(details, []string{"SUMMARY:Plan", "DESCRIPTION:Text", ":Room 1", "SUMMARY:Belegt", "SUMMARY:Vacant", "SUMMARY:Weekly", "SUMMARY:Moved"},
-		[]string{"Doctor", "Gift", "20260201T140000", "files.example", "meet.example", "VALARM"})
+		[]string{"Doctor", "Gift", "20260201T140000", "files.example", "meet.example", "VALARM", "4711", "rooms.example"})
 
 	// The identifiers tell nothing, and differ.
 	for _, text := range []string{busy, details} {

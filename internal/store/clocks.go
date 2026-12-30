@@ -56,17 +56,21 @@ const seeing = `WITH given AS (
 // alert that begins to exist after its time does not ring: up to the moment of
 // the change, only those count that were known before.
 func (s *Store) StirClocks(ctx context.Context, tenant string, accounts []int64) error {
+	return stirClocks(ctx, s.pool, tenant, accounts)
+}
+
+func stirClocks(ctx context.Context, q querier, tenant string, accounts []int64) error {
 	const put = ` ORDER BY a.id ON CONFLICT (tenant, account) DO UPDATE SET stale = true, due = least(k.due, excluded.due),
 		since = CASE WHEN k.stale THEN k.since ELSE greatest(k.since, least(k.next, now())) END`
 
 	if len(accounts) == 0 {
-		_, err := s.pool.Exec(ctx, `INSERT INTO clocks AS k (tenant, account, due) SELECT a.tenant, a.id, now() + random() * greatest($2::interval, $3::interval * (SELECT count(*) FROM accounts WHERE tenant = $1))
+		_, err := q.Exec(ctx, `INSERT INTO clocks AS k (tenant, account, due) SELECT a.tenant, a.id, now() + random() * greatest($2::interval, $3::interval * (SELECT count(*) FROM accounts WHERE tenant = $1))
 			FROM accounts a WHERE a.tenant = $1`+put, tenant, clocksSpread, clockEach)
 
 		return wrap(err)
 	}
 
-	_, err := s.pool.Exec(ctx, seeing+`INSERT INTO clocks AS k (tenant, account, due) SELECT a.tenant, a.id, now() + $3::interval
+	_, err := q.Exec(ctx, seeing+`INSERT INTO clocks AS k (tenant, account, due) SELECT a.tenant, a.id, now() + $3::interval
 		FROM accounts a JOIN seeing USING (id) WHERE a.tenant = $1`+put, tenant, accounts, clockRest)
 
 	return wrap(err)

@@ -159,7 +159,15 @@ func (w *Writer) Upload(ctx context.Context, mediaType string, data []byte) (*st
 // or because it belongs to something that they see. What nothing refers to is
 // for those who uploaded it only (RFC 8620, section 6.1).
 func (r *Reader) MayFetch(ctx context.Context, f *store.File) (bool, error) {
-	kinds, err := r.FileKinds(ctx, f.ID)
+	var open []string
+
+	for id, rights := range r.rights {
+		if rights&MayReadPrivate != 0 {
+			open = append(open, id)
+		}
+	}
+
+	kinds, err := r.FileKinds(ctx, f.ID, open...)
 	if err != nil || len(kinds) > 0 {
 		return slices.ContainsFunc(kinds, r.User.May), err
 	}

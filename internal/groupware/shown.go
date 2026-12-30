@@ -6,6 +6,7 @@ package groupware
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
@@ -30,15 +31,16 @@ func (r *Reader) Linked(ctx context.Context, l *store.Link, busy string) (all []
 		switch {
 		case i.Secret || i.Data["isDraft"] == true:
 		case l.Details && !i.Private:
-			o := only(i.Data, linkedDetails)
+			o := bare(only(i.Data, linkedDetails))
 			for _, id := range jsobj.Keys(o[overrides]) {
-				o[overrides].(Object)[id] = only(jsobj.Inner(o[overrides], id), linkedDetails)
+				o[overrides].(Object)[id] = bare(only(jsobj.Inner(o[overrides], id), linkedDetails))
 			}
 
 			all = append(all, hidden(o, l, i.UID))
 		default:
 			for _, o := range r.busyTimes(i.Data) {
 				o["title"] = busy
+				o["updated"] = l.Created.UTC().Format(time.RFC3339) // the time of a change is no time in which they are busy
 				all = append(all, hidden(o, l, jsobj.Text(o, "uid")))
 			}
 		}
@@ -49,8 +51,9 @@ func (r *Reader) Linked(ctx context.Context, l *store.Link, busy string) (all []
 
 // hidden gives an event an identifier that does not tell where it comes from.
 func hidden(o Object, l *store.Link, uid string) Object {
-	sum := sha256.Sum256([]byte(l.ID + "\n" + uid))
-	o["uid"] = hex.EncodeToString(sum[:16])
+	h := hmac.New(sha256.New, []byte(l.Secret))
+	h.Write([]byte(uid))
+	o["uid"] = hex.EncodeToString(h.Sum(nil)[:16])
 
 	return o
 }
@@ -100,6 +103,28 @@ func (r *Reader) busyTimes(o Object) (all []Object) {
 	}
 
 	return []Object{base}
+}
+
+// bare leaves of the places of an event, or in a patch of one, what they are and
+// where: links and all else that a program has put there stay with the owner.
+func bare(o Object) Object {
+	for pointer, v := range o {
+		path := jsobj.Path(pointer)
+
+		switch {
+		case path[0] != "locations":
+		case len(path) == 1:
+			for _, id := range jsobj.Keys(v) {
+				v.(Object)[id] = only(jsobj.Inner(v, id), placeDetails)
+			}
+		case len(path) == 2 && v != nil:
+			o[pointer] = only(jsobj.Inner(Object{"": v}, ""), placeDetails)
+		case len(path) > 2 && !slices.Contains(placeDetails, path[2]):
+			delete(o, pointer)
+		}
+	}
+
+	return o
 }
 
 // only is an object or a patch with nothing but some properties.

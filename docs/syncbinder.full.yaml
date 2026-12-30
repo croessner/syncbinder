@@ -252,8 +252,9 @@ tenants:
       # decide otherwise for themselves.
       # invitations: enter
 
-    # An address book with all people of the organization, which everybody can
-    # read. They are those whom Nauthilus lists (list_accounts, in its search for
+    # An address book with the people of the organization. Only those stand in it
+    # whose rule goes for all domains (--others '*', see people), and only they
+    # can read it. They are those whom Nauthilus lists (list_accounts, in its search for
     # the protocol account-provider), and SyncBinder asks for each of them once
     # per refresh, for the protocol jmap-groupware. Its own access needs the scope
     # nauthilus:list_accounts for that. Without a name there is no such address

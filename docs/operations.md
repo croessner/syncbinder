@@ -26,9 +26,13 @@ Nobody finds anybody until you allow it, because the people of a tenant do not h
 | Two domains together | the same for each, with `--others` and the other domain |
 | All but one domain | a rule for `*`, and `syncbinderctl people set TENANT example.net` without anything |
 
-The domain is the one in the name of the account. Two people of different domains find each other only if the rules of both allow it. The rules go for finding people, sharing, delegates, free and busy times and the address book of the organization, over JMAP and CalDAV, and for the administration too. Somebody who is found is found by exactly their name; there is never a list. Whoever is out of reach looks the same as somebody who does not exist.
+The domain is the one in the name of the account. Two people of different domains find each other only if the rules of both allow it. An international domain counts in its ASCII form, however you write it. The rules go for finding people, sharing, delegates and free and busy times, over JMAP and CalDAV, and for the administration too. Somebody who is found is found by exactly their name; there is never a list. Whoever is out of reach looks the same as somebody who does not exist.
 
-If a rule ends, the shares and delegates that it allowed rest: nobody sees anything through them, and they count again when a rule allows them. Rooms and equipment are for everybody in the tenant, and links for people without an account do not depend on the rules.
+If a rule ends, the shares and delegates that it allowed rest: nobody sees anything through them, and they count again when a rule allows them. The owner can still see and dismiss resting delegates. Whoever may share a calendar of somebody else sees only those of its shares whose people they could find themselves.
+
+The address book of the organization is stricter, because it is a list: only people whose rule has `*` in `--others` stand in it, and only they read it. For example, `example.com` with `--others example.net` and `example.net` with `--others example.com` can share with each other, but have no common address book.
+
+Rooms and equipment with a domain in their name are found by the people of that domain, and by those whose rule names it. Without a domain they are for everybody in the tenant. Links for people without an account do not depend on the rules.
 
 ## Links for people without an account
 

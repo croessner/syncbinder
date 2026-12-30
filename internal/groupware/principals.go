@@ -190,7 +190,9 @@ func (s *Service) Named(ctx context.Context, u *User, name string) ([]store.Prin
 
 // lookUp asks the directory for a person whom the user may find.
 func (s *Service) lookUp(ctx context.Context, u *User, name string) ([]store.Principal, error) {
-	if p, err := s.reach(ctx, u.Tenant, u.Name); err != nil || !p.shares(u.Name) && !u.isNamed(name) {
+	// Nobody is asked for whom the user could not find: that would take longer
+	// for those who exist.
+	if p, err := s.reach(ctx, u.Tenant, u.Name, name); err != nil || !u.isNamed(name) && (!p.shares(u.Name) || DomainOf(name) != "" && !p.finds(u.Name, name)) {
 		return nil, err
 	}
 

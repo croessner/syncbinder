@@ -10,10 +10,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/croessner/syncbinder/internal/davserver"
 	"github.com/croessner/syncbinder/internal/gate"
@@ -27,7 +28,27 @@ import (
 const (
 	linkReaders     = 8
 	linkReadersEach = 2
+	// linkWrite is the time in which a reader has to take the answer.
+	linkWrite = time.Minute
 )
+
+// readerOf is the holder of a place: an address, and for IPv6 the network that
+// one connection usually has for itself.
+func readerOf(r *http.Request) string {
+	from, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+
+	a := from.Addr().Unmap().WithZone("")
+	if a.Is6() {
+		if p, err := a.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+
+	return a.String()
+}
 
 // Links answers those who have the address of a calendar. It serves nothing
 // else, and has a listener of its own, so that no other request of a stranger
@@ -64,12 +85,7 @@ func (f *Front) serveLink(rw http.ResponseWriter, r *http.Request, places *gate.
 		return fail(http.StatusMethodNotAllowed)
 	}
 
-	client, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		client = r.RemoteAddr
-	}
-
-	release, ok := places.Acquire(r.Context(), client)
+	release, ok := places.Acquire(r.Context(), readerOf(r))
 	if !ok {
 		h.Set("Retry-After", "60")
 
@@ -81,6 +97,11 @@ func (f *Front) serveLink(rw http.ResponseWriter, r *http.Request, places *gate.
 	defer cancel()
 
 	text, err := f.linked(ctx, r.URL.Path)
+
+	// Who reads the answer slowly takes no place from others.
+	release()
+
+	_ = http.NewResponseController(rw).SetWriteDeadline(time.Now().Add(linkWrite)) // the time of the listener remains
 
 	switch {
 	case errors.Is(err, groupware.ErrNotFound) || errors.Is(err, store.ErrNotFound):

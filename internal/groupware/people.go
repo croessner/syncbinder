@@ -9,7 +9,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
+
+	"golang.org/x/net/idna"
 
 	"github.com/croessner/syncbinder/internal/store"
 )
@@ -43,7 +44,18 @@ func DomainOf(name string) string {
 		return ""
 	}
 
-	return strings.ToLower(name[at+1:])
+	return domainForm(name[at+1:])
+}
+
+// domainForm is the only form in which a domain is compared and stored: with
+// small letters, the ASCII form of an international one, and no dot at the end.
+func domainForm(d string) string {
+	d = strings.ToLower(strings.TrimSuffix(d, "."))
+	if a, err := idna.Lookup.ToASCII(d); err == nil {
+		return a
+	}
+
+	return d
 }
 
 // reach is what the rules say about some domains.
@@ -159,7 +171,9 @@ func (p *reach) sees(u *User, other store.Principal) bool {
 	case strings.HasPrefix(other.ID, store.RoomPrefix+orgID), strings.HasPrefix(other.ID, store.GroupPrefix):
 		return p.whole(u.Name)
 	case strings.HasPrefix(other.ID, store.RoomPrefix):
-		return true
+		to := DomainOf(other.Name) // the administration made it, for those of its domain if it has one
+
+		return to == "" || to == DomainOf(u.Name) || p.towards(u.Name, other.Name)
 	}
 
 	return p.finds(u.Name, other.Name)
@@ -251,61 +265,74 @@ func (s *Service) Reach(ctx context.Context, u *User) (*Reach, error) {
 
 // The limits of a rule.
 const (
-	maxDomain = 255
+	maxDomain = 253
 	maxOthers = 1000
 )
 
-func domainForm(d string) bool {
-	return d != "" && len(d) <= maxDomain && !strings.ContainsFunc(d, func(r rune) bool { return r <= ' ' || r == '@' || r == '*' || r == '/' })
+// isDomain checks a domain in the form of domainForm.
+func isDomain(d string) bool {
+	return d != "" && len(d) <= maxDomain && !strings.ContainsFunc(d, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '.' && r != '-' && r != '_'
+	})
 }
 
 // PutPeopleRule sets what the people of a domain can do. It refuses what the
 // configuration does not permit.
 func (s *Service) PutPeopleRule(ctx context.Context, t *Tenant, r *store.PeopleRule) error {
-	r.Domain = strings.ToLower(r.Domain)
-	if r.Domain != "" && !domainForm(r.Domain) {
-		return invalid("domain", "this is no domain")
+	if err := formRule(r); err != nil {
+		return err
 	}
 
-	var others []string
+	switch {
+	case r.Delegates && !r.Sharing:
+		return invalid("delegates", "delegates need sharing")
+	case r.Sharing && t.People.Sharing == Nobody, r.Delegates && !t.People.Delegates, len(r.Others) > 0 && t.People.Sharing != WholeTenant:
+		return &Refusal{Kind: ErrForbidden, Text: "the configuration of the tenant does not permit this (people)"}
+	}
+
+	return s.Store.PutPeopleRule(ctx, t.Name, r)
+}
+
+// formRule checks the domains of a rule and brings them into their form.
+func formRule(r *store.PeopleRule) error {
+	if len(r.Others) > maxOthers {
+		return &Refusal{Kind: ErrTooMany, Property: "others"}
+	}
+
+	if r.Domain != "" {
+		if r.Domain = domainForm(r.Domain); !isDomain(r.Domain) {
+			return invalid("domain", "this is no domain")
+		}
+	}
+
+	others := make([]string, 0, len(r.Others))
 
 	for _, d := range r.Others {
-		if d = strings.ToLower(d); d != store.AllDomains && !domainForm(d) {
+		if d != store.AllDomains {
+			d = domainForm(d)
+		}
+
+		if d != store.AllDomains && !isDomain(d) {
 			return invalid("others", "this is no domain")
-		} else if d != r.Domain && !slices.Contains(others, d) {
+		}
+
+		if d != r.Domain {
 			others = append(others, d)
 		}
 	}
 
 	slices.Sort(others)
-	r.Others = others
+	r.Others = slices.Compact(others)
 
-	switch {
-	case len(others) > maxOthers:
-		return &Refusal{Kind: ErrTooMany, Property: "others"}
-	case r.Delegates && !r.Sharing:
-		return invalid("delegates", "delegates need sharing")
-	case r.Sharing && t.People.Sharing == Nobody, r.Delegates && !t.People.Delegates, len(others) > 0 && t.People.Sharing != WholeTenant:
-		return &Refusal{Kind: ErrForbidden, Text: "the configuration of the tenant does not permit this (people)"}
-	}
-
-	return errors.Join(s.Store.PutPeopleRule(ctx, t.Name, r), s.directoryAgain(ctx, t))
+	return nil
 }
 
 // DeletePeopleRule ends a rule. The one for all others counts instead.
 func (s *Service) DeletePeopleRule(ctx context.Context, t *Tenant, domain string) error {
-	err := s.Store.DeletePeopleRule(ctx, t.Name, strings.ToLower(domain))
+	err := s.Store.DeletePeopleRule(ctx, t.Name, domainForm(domain))
 	if errors.Is(err, store.ErrNotFound) {
 		return &Refusal{Kind: ErrNotFound}
 	}
 
-	return errors.Join(err, s.directoryAgain(ctx, t))
-}
-
-// directoryAgain makes the address book of the organization due: who stands
-// there follows the rules.
-func (s *Service) directoryAgain(ctx context.Context, t *Tenant) error {
-	const long = 10 * 365 * 24 * time.Hour
-
-	return s.Store.ReturnPlace(ctx, t.Name, directorySubject, long, 0)
+	return err
 }

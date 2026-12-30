@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/croessner/syncbinder/internal/groupware"
@@ -55,7 +56,7 @@ func TestPeopleRules(t *testing.T) {
 
 	session("sharing/mayShare = true", "sharing/domains = null", "delegates/maxDelegates = ?")
 	put(store.PeopleRule{}) // for all: nothing
-	session("sharing/mayShare = false", "sharing/domains = []", "delegates = -")
+	session("sharing/mayShare = false", "sharing/domains = []", "delegates/maxDelegates = 0")
 
 	eva.call("Calendar/get", `{"accountId":"max-1","ids":null}`).want(`type = "accountNotFound"`)
 	f.call("Principal/query", `{"filter":{"email":"tom2@example.org"}}`).want("ids = []")
@@ -70,7 +71,7 @@ func TestPeopleRules(t *testing.T) {
 	f.call("Calendar/set", `{"update":{"$c":{"shareWith/$g":null}}}`).want("notUpdated = {}")
 
 	put(store.PeopleRule{Domain: "Example.org", Sharing: true})
-	session("sharing/mayShare = true", `sharing/domains = ["example.org"]`, "delegates = -")
+	session("sharing/mayShare = true", `sharing/domains = ["example.org"]`, "delegates/maxDelegates = 0")
 
 	eva.call("Calendar/get", `{"accountId":"max-1","ids":null}`).want(`list/0/name = "Team"`, "list/1 = -")
 	f.as("tom").call("Calendar/get", `{"accountId":"max-1","ids":null}`).want(`type = "accountNotFound"`) // a delegate only
@@ -121,5 +122,83 @@ func TestPeopleRules(t *testing.T) {
 		t.Error(err)
 	}
 
-	session("sharing/mayShare = false", "delegates = -")
+	session("sharing/mayShare = false", "delegates/maxDelegates = 0")
+
+	// Who acts for him can still be seen and dismissed, and does not come back.
+	acts.call("DelegateSettings/get", `{"ids":null}`).want(`list/0/delegates = {"tom":{"mayReadPrivate":false}}`)
+	acts.call("DelegateSettings/set", `{"update":{"singleton":{"delegates":{}}}}`).want("notUpdated = {}")
+	acts.call("DelegateSettings/get", `{"ids":null}`).want("list/0/delegates = {}")
+}
+
+// Who may share a calendar of somebody else hears only of those whom they could
+// find themselves, and changes nothing for others.
+func TestSharesOutOfReach(t *testing.T) {
+	f := newFixture(t)
+	eva := f.as("eva")
+
+	far := *f.u
+	far.Subject, far.Name, far.DisplayName = "far", "far@example.net", "Far"
+
+	if err := f.s.Open(t.Context(), &far, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	f.call("Calendar/set", `{"create":{"c":{"name":"Team","shareWith":{"eva":{`+writing+`,"mayShare":true},"far":{`+reading+`}}}}}`).want("notCreated = {}").keep("c = created/c/id")
+
+	at := `{"accountId":"max-1",`
+	eva.call("Calendar/get", at+`"ids":["$c"]}`).want("list/0/shareWith/far = ?")
+
+	for _, r := range []store.PeopleRule{{Sharing: true}, {Domain: "example.org", Sharing: true}} {
+		if err := f.s.PutPeopleRule(t.Context(), f.u.Tenant, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	eva.call("Calendar/get", at+`"ids":["$c"]}`).want("list/0/shareWith/eva = ?", "list/0/shareWith/far = -")
+	eva.call("Calendar/set", at+`"update":{"$c":{"shareWith/far":{`+writing+`}}}}`).want("notUpdated/$c = ?")
+	eva.call("Calendar/set", at+`"update":{"$c":{"shareWith":{"eva":{`+writing+`,"mayShare":true}}}}}`).want("notUpdated = {}")
+	f.call("Calendar/get", `{"ids":["$c"]}`).want("list/0/shareWith/far/mayReadItems = true", "list/0/shareWith/far/mayWriteAll = false")
+}
+
+// A rule goes for a domain in every form of its name.
+func TestDomainForms(t *testing.T) {
+	f := newFixture(t)
+
+	u := *f.u
+	u.Subject, u.Name = "ute", "ute@BÜRO.example."
+
+	if err := f.s.Open(t.Context(), &u, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &store.PeopleRule{Domain: "Büro.Example", Sharing: true, Others: []string{"example.org.", "EXAMPLE.org", "xn--bro-hoa.example"}}
+	if err := f.s.PutPeopleRule(t.Context(), f.u.Tenant, r); err != nil {
+		t.Fatal(err)
+	}
+
+	if r.Domain != "xn--bro-hoa.example" || len(r.Others) != 1 || r.Others[0] != "example.org" {
+		t.Error(r)
+	}
+
+	if got, err := f.s.Reach(t.Context(), &u); err != nil || !got.Sharing || len(got.Domains) != 2 {
+		t.Error(got, err)
+	}
+
+	many := make([]string, 1001)
+	for i := range many {
+		many[i] = "example.net"
+	}
+
+	for _, some := range []struct {
+		others []string
+		want   error
+	}{{many, groupware.ErrTooMany}, {many[:1000], nil}, {[]string{strings.Repeat("a", 254)}, groupware.ErrInvalid}} {
+		if err := f.s.PutPeopleRule(t.Context(), f.u.Tenant, &store.PeopleRule{Domain: "example.com", Sharing: true, Others: some.others}); !errors.Is(err, some.want) {
+			t.Error(len(some.others), err)
+		}
+	}
+
+	if err := f.s.DeletePeopleRule(t.Context(), f.u.Tenant, "BÜRO.example"); err != nil {
+		t.Error(err)
+	}
 }

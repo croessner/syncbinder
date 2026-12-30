@@ -126,8 +126,9 @@ paths:
       summary: Set what the people of a domain can do.
       description: |
         Without a rule nobody finds anybody. Two people of different domains find each other only if the
-        rules of both name the other one. The same goes for sharing, delegates, free and busy times and the
-        address book of the organization. Shares that the rules do not allow any more rest until they do
+        rules of both name the other one. The same goes for sharing, delegates and free and busy times. In the
+        address book of the organization stand only people whose rule has `*` in `others`, and only they
+        read it: two domains that name each other are not enough for it. Shares that the rules do not allow any more rest until they do
         again. A change counts at once, for all instances. What the configuration does not permit is
         refused with 403.
       parameters:
@@ -399,7 +400,7 @@ components:
     collection: {name: id, in: path, required: true, description: The ID of the collection., schema: {type: string}}
     address: {name: address, in: path, required: true, description: "The mail address by which events name it.", schema: {type: string}}
     principal: {name: principal, in: path, required: true, description: "`person:` and the subject of an account, `group:` and the name of a group at the login server, or `everybody` for all users of the tenant.", schema: {type: string}}
-    domain: {name: domain, in: path, required: true, description: "The domain in the names of the accounts, or `*` for all without a rule.", schema: {type: string, minLength: 1, maxLength: 255}}
+    domain: {name: domain, in: path, required: true, description: "The domain in the names of the accounts, or `*` for all without a rule. Compared in small letters, an international one in its ASCII form (`xn--…`), at most 253 characters of `a-z 0-9 . - _`.", schema: {type: string, minLength: 1, maxLength: 253}}
     link: {name: id, in: path, required: true, description: The ID of the link., schema: {type: string}}
     replace: {name: replace, in: query, description: "Replace events and contacts that are there already, instead of leaving them as they are.", schema: {type: boolean, default: false}}
   responses:
@@ -499,7 +500,7 @@ components:
       properties:
         sharing: {type: boolean, default: false, description: "Find others of the domain by exactly their name, and share with them."}
         delegates: {type: boolean, default: false, description: "Appoint delegates and be one. It needs sharing."}
-        others: {type: array, maxItems: 1000, items: {type: string}, description: "Domains besides their own, or `*` for all."}
+        others: {type: array, maxItems: 1000, items: {type: string, minLength: 1, maxLength: 253}, description: "Domains besides their own, or `*` for all. They have the form of the domain in the path."}
     RoomList:
       type: object
       required: [items]

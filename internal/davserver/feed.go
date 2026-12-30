@@ -45,7 +45,9 @@ func (f Files) Feed(ctx context.Context, r *groupware.Reader, l *store.Link, bus
 
 		name, _ := c.Data["name"].(string)
 		if !l.Details {
-			name = r.Shown()
+			if name = r.User.DisplayName; name == "" {
+				name = busy // not the name with which they log in
+			}
 		}
 
 		return titled(text, name), nil

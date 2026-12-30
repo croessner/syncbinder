@@ -28,7 +28,7 @@ components.parameters.domain.required
 components.parameters.domain.required=true
 components.parameters.domain.schema
 components.parameters.domain.schema.maxLength
-components.parameters.domain.schema.maxLength=255
+components.parameters.domain.schema.maxLength=253
 components.parameters.domain.schema.minLength
 components.parameters.domain.schema.minLength=1
 components.parameters.domain.schema.type
@@ -493,6 +493,10 @@ components.schemas.NewPeopleRule.properties.delegates.type
 components.schemas.NewPeopleRule.properties.delegates.type=boolean
 components.schemas.NewPeopleRule.properties.others
 components.schemas.NewPeopleRule.properties.others.items
+components.schemas.NewPeopleRule.properties.others.items.maxLength
+components.schemas.NewPeopleRule.properties.others.items.maxLength=253
+components.schemas.NewPeopleRule.properties.others.items.minLength
+components.schemas.NewPeopleRule.properties.others.items.minLength=1
 components.schemas.NewPeopleRule.properties.others.items.type
 components.schemas.NewPeopleRule.properties.others.items.type=string
 components.schemas.NewPeopleRule.properties.others.maxItems

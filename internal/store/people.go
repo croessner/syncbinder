@@ -6,9 +6,10 @@ package store
 
 import (
 	"context"
-	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/net/idna"
 )
 
 // PeopleRule says for the people of a domain whether they can find others and
@@ -46,48 +47,71 @@ func (v *View) PeopleRules(ctx context.Context, domains []string) ([]*PeopleRule
 
 // PutPeopleRule stores the rule for a domain.
 func (s *Store) PutPeopleRule(ctx context.Context, tenant string, r *PeopleRule) error {
-	return s.changePeople(ctx, tenant, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO people_rules (tenant, domain, sharing, delegates, others) VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (tenant, domain) DO UPDATE SET sharing = excluded.sharing, delegates = excluded.delegates, others = excluded.others`,
+	return s.changePeople(ctx, tenant, r.Domain, func(tx pgx.Tx) (bool, error) {
+		t, err := tx.Exec(ctx, `INSERT INTO people_rules AS o (tenant, domain, sharing, delegates, others) VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (tenant, domain) DO UPDATE SET sharing = excluded.sharing, delegates = excluded.delegates, others = excluded.others
+			WHERE (o.sharing, o.delegates, o.others) IS DISTINCT FROM (excluded.sharing, excluded.delegates, excluded.others)`,
 			tenant, r.Domain, r.Sharing, r.Delegates, append([]string{}, r.Others...))
 
-		return err
+		return t.RowsAffected() > 0, err
 	})
 }
 
 // DeletePeopleRule removes the rule for a domain. It fails if there is none.
 func (s *Store) DeletePeopleRule(ctx context.Context, tenant, domain string) error {
-	return s.changePeople(ctx, tenant, func(tx pgx.Tx) error {
+	return s.changePeople(ctx, tenant, domain, func(tx pgx.Tx) (bool, error) {
 		t, err := tx.Exec(ctx, `DELETE FROM people_rules WHERE tenant = $1 AND domain = $2`, tenant, domain)
 		if err == nil && t.RowsAffected() == 0 {
 			err = ErrNotFound
 		}
 
-		return err
+		return true, err
 	})
 }
 
-// changePeople changes the rules, and tells all instances that people see
-// something else now.
-func (s *Store) changePeople(ctx context.Context, tenant string, f func(pgx.Tx) error) error {
-	var giving []int64
+// giving are the accounts of the tenant $1 with shares or delegates for which a
+// rule counts: that of the domain $2, or any if it is empty. Those with a group
+// may have somebody of the domain in it.
+const giving = `SELECT DISTINCT g.account FROM (SELECT account, grantee FROM shares WHERE tenant = $1 UNION SELECT account, grantee FROM delegates WHERE tenant = $1) g
+	JOIN accounts a ON a.id = g.account LEFT JOIN principals p ON p.tenant = $1 AND p.id = g.grantee
+	WHERE $2 = '' OR g.grantee NOT LIKE '` + PersonPrefix + `%' OR lower(a.name) LIKE ANY($3) OR lower(p.name) LIKE ANY($3)`
 
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) (err error) {
-		if err := f(tx); err != nil {
+// changePeople changes a rule, and tells all instances who sees something else
+// now. All of it happens, or nothing.
+func (s *Store) changePeople(ctx context.Context, tenant, domain string, f func(pgx.Tx) (bool, error)) error {
+	return wrap(pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if changed, err := f(tx); err != nil || !changed {
 			return err
 		}
 
-		if giving, err = all(ctx, tx, pgx.RowTo[int64], `SELECT account FROM shares WHERE tenant = $1 UNION SELECT account FROM delegates WHERE tenant = $1`, tenant); err != nil {
+		// Who stands in the address book of the organization follows the rules.
+		if _, err := tx.Exec(ctx, `UPDATE accounts SET seen = now() - interval '10 years' WHERE tenant = $1 AND kind = $2`, tenant, Directory); err != nil {
 			return err
 		}
 
-		_, err = tx.Exec(ctx, `SELECT pg_notify($1, $2)`, Channel, fmt.Sprint(0))
+		var ends []string
+
+		names := []string{domain}
+		if u, err := idna.ToUnicode(domain); err == nil && u != domain {
+			names = append(names, u)
+		}
+
+		for _, d := range names {
+			d = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(d)
+			ends = append(ends, "%@"+d, "%@"+d+".")
+		}
+
+		from, err := all(ctx, tx, pgx.RowTo[int64], giving, tenant, domain, ends)
+		if err != nil || len(from) == 0 {
+			return err
+		}
+
+		if err := stirClocks(ctx, tx, tenant, from); err != nil {
+			return err
+		}
+
+		_, err = tx.Exec(ctx, seeing+`SELECT pg_notify($3, id::text) FROM seeing`, tenant, from, Channel)
 
 		return err
-	})
-	if err != nil || len(giving) == 0 {
-		return wrap(err)
-	}
-
-	return s.StirClocks(ctx, tenant, giving)
+	}))
 }

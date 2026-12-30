@@ -166,7 +166,9 @@ func (s *Server) file(ctx context.Context, u *groupware.User, id string) (f *sto
 // visit is the user in the account that a path names. Without one it answers
 // the request.
 func (s *Server) visit(w http.ResponseWriter, r *http.Request, u *groupware.User, account string) (*groupware.User, bool) {
-	t := &turn{srv: s, login: u}
+	// A request for a file names no extensions. Only a program that named the one
+	// for private events knows the ID of a file in one.
+	t := &turn{srv: s, login: u, using: []string{capPrivate}}
 
 	there, _, err := t.visit(r.Context(), account)
 

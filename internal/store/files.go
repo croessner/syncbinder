@@ -68,10 +68,11 @@ func (v *View) File(ctx context.Context, id string) (*File, error) {
 }
 
 // FileKinds returns the kinds of the objects that refer to a file. Others learn
-// nothing of the files of private events.
-func (v *View) FileKinds(ctx context.Context, id string) ([]Kind, error) {
+// nothing of the files of private events, except in the collections open.
+func (v *View) FileKinds(ctx context.Context, id string, open ...string) ([]Kind, error) {
 	return all(ctx, v.q, pgx.RowTo[Kind], `SELECT DISTINCT o.kind FROM file_uses u JOIN objects o ON o.tenant = u.tenant AND o.account = u.account AND o.id = u.object
-		WHERE u.tenant = $1 AND u.account = $2 AND u.file = $3`+seen+` AND ($4::text[] IS NULL OR NOT o.private)`, v.Tenant, v.ID, id, v.only)
+		WHERE u.tenant = $1 AND u.account = $2 AND u.file = $3`+seen+` AND ($4::text[] IS NULL OR NOT o.private OR EXISTS
+		(SELECT 1 FROM memberships s WHERE s.tenant = o.tenant AND s.account = o.account AND s.object = o.id AND s.collection = ANY($5)))`, v.Tenant, v.ID, id, v.only, append([]string{}, open...))
 }
 
 // Missing returns those of the files that do not exist.

@@ -148,8 +148,9 @@ func (s *Service) Shown(ctx context.Context, t *Tenant, path string) (*store.Lin
 // people in.
 var (
 	linkedTimes = []string{
-		"@type", "version", "updated", "sequence", "start", "timeZone", "endTimeZone", "duration", "showWithoutTime", "status",
+		"@type", "version", "start", "timeZone", "endTimeZone", "duration", "showWithoutTime", "status",
 		"recurrenceId", "recurrenceIdTimeZone", "recurrenceRule", overrides, "excluded",
 	}
-	linkedDetails = append(slices.Clone(linkedTimes), "title", "description", "descriptionContentType", "locations", "mainLocationId", "freeBusyStatus", "created")
+	linkedDetails = append(slices.Clone(linkedTimes), "updated", "sequence", "status", "title", "description", "descriptionContentType", "locations", "mainLocationId", "freeBusyStatus", "created")
+	placeDetails  = []string{"@type", "name", "locationTypes", "coordinates"}
 )

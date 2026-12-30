@@ -292,8 +292,14 @@ func (s *Server) ownAccount(u *groupware.User, reach *groupware.Reach) sessionAc
 		sharing["domains"] = reach.Domains
 	}
 
-	if may(u, capDelegates) && reach.Delegates {
-		all[capDelegates] = map[string]any{"maxDelegates": groupware.MaxShares}
+	// Who has a delegate can end that even if the rules allow no new ones.
+	if may(u, capDelegates) {
+		most := 0
+		if reach.Delegates {
+			most = groupware.MaxShares
+		}
+
+		all[capDelegates] = map[string]any{"maxDelegates": most}
 	}
 
 	if may(u, capLinks) {
@@ -413,6 +419,13 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, u *groupware.User) 
 	ctx, cancel := context.WithTimeout(r.Context(), groupware.RequestTime)
 	defer cancel()
 
+	reach, err := s.service.Reach(ctx, u)
+	if err != nil {
+		s.failed(w, u, err)
+
+		return
+	}
+
 	t.run(ctx, req.MethodCalls)
 
 	hosts, err := s.hosts(ctx, u)
@@ -420,13 +433,6 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, u *groupware.User) 
 		s.log.Warn("shared accounts not read", "account", u.Name, "error", err)
 
 		hosts = t.hosts // the answer has to say what was done
-	}
-
-	reach, err := s.service.Reach(ctx, u)
-	if err != nil {
-		s.log.Warn("rules for people not read", "account", u.Name, "error", err)
-
-		reach = &groupware.Reach{Domains: []string{}}
 	}
 
 	out := response{MethodResponses: t.done, SessionState: s.describe(u, hosts, reach).State}

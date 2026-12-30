@@ -139,7 +139,7 @@ func may(u *groupware.User, capability string) bool {
 	case capInvitations:
 		return u.Calendars && u.Tenant.Enter
 	case capDelegates: // they act in both
-		return u.Calendars && u.Contacts && u.Tenant.People.Delegates
+		return u.Calendars && u.Contacts
 	case capPrivate:
 		return u.Calendars
 	case capLinks:

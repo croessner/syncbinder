@@ -150,7 +150,27 @@ func (s *Service) PutDirectory(ctx context.Context, t *Tenant, name string, peop
 		}
 	}
 
-	return n, s.Write(ctx, u, func(w *Writer) error { return w.dropCards(ctx, cards, &n) })
+	var gone []string
+
+	if err := s.Read(ctx, u, func(r *Reader) error {
+		return r.Each(ctx, store.Contact, store.Range{}, func(i *store.Item) error {
+			if cards[i.UID] == nil {
+				gone = append(gone, i.UID)
+			}
+
+			return nil
+		})
+	}); err != nil {
+		return n, err
+	}
+
+	for uids := range slices.Chunk(gone, directoryStep) {
+		if err := s.Write(ctx, u, func(w *Writer) error { return w.dropCards(ctx, uids, &n) }); err != nil {
+			return n, err
+		}
+	}
+
+	return n, nil
 }
 
 // directoryBook finds or creates the only address book of the account.
@@ -210,19 +230,15 @@ func (w *Writer) putCards(ctx context.Context, uids []string, cards map[string]O
 	return w.applyCards(ctx, drafts, &n.Written, &n.Refused)
 }
 
-func (w *Writer) dropCards(ctx context.Context, cards map[string]Object, n *Changed) error {
-	var drafts []*Draft
-
-	if err := w.whole.Each(ctx, store.Contact, store.Range{}, func(some []*store.Item) error {
-		for _, i := range some {
-			if cards[i.UID] == nil {
-				drafts = append(drafts, &Draft{Old: i})
-			}
-		}
-
-		return nil
-	}); err != nil {
+func (w *Writer) dropCards(ctx context.Context, uids []string, n *Changed) error {
+	have, err := w.whole.ItemsWith(ctx, store.Contact, uids...)
+	if err != nil {
 		return err
+	}
+
+	drafts := make([]*Draft, len(have))
+	for i, o := range have {
+		drafts[i] = &Draft{Old: o}
 	}
 
 	return w.applyCards(ctx, drafts, &n.Removed, &n.Refused)
