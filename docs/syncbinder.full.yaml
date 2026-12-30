@@ -121,6 +121,16 @@ tenants:
             cert_file: /etc/syncbinder/tls/server.pem
             key_file: /etc/syncbinder/tls/server.key
 
+    # How far people can find each other, share and appoint delegates at most:
+    # none, domain (within the domain in the names of their accounts) or tenant.
+    # That alone allows nothing. Within it the administration sets rules for
+    # domains, which are in the database and count at once:
+    #   syncbinderctl people set example '*' --sharing --delegates --others '*'
+    # A provider whose customers do not know each other leaves this out.
+    people:
+      sharing: tenant # without it, none
+      delegates: true # without it, false
+
     login:
       nauthilus:
         endpoint: nauthilus.example.com:9444

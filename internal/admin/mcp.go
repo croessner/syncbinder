@@ -51,6 +51,8 @@ func (a *Admin) tools() []tool {
 			func(ctx context.Context, in arguments) (any, error) { return a.Account(ctx, in.Tenant, in.Subject) }},
 		{"rooms_list", "Rooms", "The rooms and the equipment that events of a tenant can book.", []string{"tenant"}, nil,
 			func(ctx context.Context, in arguments) (any, error) { return a.ListRooms(ctx, in.Tenant) }},
+		{"people_rules", "Who can find whom", "By domain, whether the people of a tenant can find each other, share and appoint delegates, and what the configuration permits at most.", []string{"tenant"}, nil,
+			func(ctx context.Context, in arguments) (any, error) { return a.PeopleRules(ctx, in.Tenant) }},
 		{"account_shares", "Shares of one account", "Who may do what in the calendars and address books of an account, and who acts for its owner in everything.", []string{"tenant", "subject"}, nil,
 			func(ctx context.Context, in arguments) (any, error) { return a.Sharing(ctx, in.Tenant, in.Subject) }},
 		{"account_links", "Calendars shown to people without an account", "The links to the calendars of an account: to which calendar, with how much detail, until when, and when somebody read there last. Their addresses are secrets and are not told.", []string{"tenant", "subject"}, nil,

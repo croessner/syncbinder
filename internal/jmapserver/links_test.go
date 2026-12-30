@@ -32,7 +32,7 @@ func (f *fixture) with(more string) *fixture {
 }
 
 const synthetic = `{"create":{
-	"e":{"calendarIds":{"$c":true},"title":"Plan","description":"Text","start":"2026-02-01T10:00:00","timeZone":"Europe/Berlin","duration":"PT1H","locations":{"1":{"@type":"Location","name":"Room 1"}},"links":{"1":{"@type":"Link","href":"https://files.example.org/x"}},"virtualLocations":{"1":{"@type":"VirtualLocation","uri":"https://meet.example.org/key"}},"alerts":{"1":{"@type":"Alert","trigger":{"@type":"OffsetTrigger","offset":"-PT5M"}}}},
+	"e":{"calendarIds":{"$c":true},"title":"Plan","description":"Text","start":"2026-02-01T10:00:00","timeZone":"Europe/Berlin","duration":"PT1H","mainLocationId":"2","locations":{"1":{"@type":"Location","name":"Annex"},"2":{"@type":"Location","name":"Room 1"}},"links":{"1":{"@type":"Link","href":"https://files.example.org/x"}},"virtualLocations":{"1":{"@type":"VirtualLocation","uri":"https://meet.example.org/key"}},"alerts":{"1":{"@type":"Alert","trigger":{"@type":"OffsetTrigger","offset":"-PT5M"}}}},
 	"p":{"calendarIds":{"$c":true},"title":"Doctor","privacy":"private","start":"2026-02-01T12:00:00","timeZone":"Europe/Berlin","duration":"PT1H"},
 	"s":{"calendarIds":{"$c":true},"title":"Gift","privacy":"secret","start":"2026-02-01T14:00:00","timeZone":"Europe/Berlin","duration":"PT1H"},
 	"f":{"calendarIds":{"$c":true},"title":"Vacant","freeBusyStatus":"free","start":"2026-02-01T16:00:00","timeZone":"Europe/Berlin","duration":"PT1H"},
@@ -198,6 +198,7 @@ func TestCalendarLinks(t *testing.T) {
 	f.call("Calendar/get", `{"ids":null}`).keep("c = list/0/id")
 	f.call("CalendarEvent/set", synthetic).want("notCreated = {}").keep("e = created/e/id")
 	f.call("AddressBook/get", `{"ids":null}`).keep("b = list/0/id")
+	f.call("Calendar/set", `{"create":{"n":{"name":"Empty"}}}`).keep("b2 = created/n/id")
 
 	own.call("CalendarLink/set", `{"create":{"a":{"calendarId":"$c","name":"Family"},"d":{"calendarId":"$c","showDetails":true,"expires":"2026-03-01T00:00:00Z"},
 		"1":{"calendarId":"nothing"},"2":{"calendarId":"$b"},"3":{"calendarId":"$c","url":"x"},"4":{"calendarId":"$c","name":1},"5":{"calendarId":"$c","expires":"tomorrow"},"6":{"calendarId":"$c","other":true},"7":{}}}`).
@@ -205,6 +206,13 @@ func TestCalendarLinks(t *testing.T) {
 			`notCreated/4/properties = ["name"]`, `notCreated/5/properties = ["expires"]`, `notCreated/6/properties = ["other"]`, `notCreated/7/properties = ["calendarId"]`).
 		keep("a = created/a/id", "d = created/d/id", "ua = created/a/url", "ud = created/d/url", "s = newState")
 	own.call("CalendarLink/get", `{"ids":["$a"]}`).want(`list/0/name = "Family"`, `list/0/url = "$ua"`, "list/0/lastUsed = null", `state = "$s"`)
+
+	// A time stays as exact as it is, and nothing both changes and ends.
+	own.call("CalendarLink/set", `{"create":{"x":{"calendarId":"$b2","expires":"2099-01-01T12:00:00.75Z"}}}`).keep("x = created/x/id", "ux = created/x/url")
+	f.shows(f.feed(f.vars["ux"]), []string{"BEGIN:VTIMEZONE", "TZID:Europe/Berlin", "X-WR-CALNAME:Max"}, []string{"VEVENT"})
+	own.call("CalendarLink/set", `{"update":{"$x":{"name":"New"}}}`).want("notUpdated = {}")
+	own.call("CalendarLink/get", `{"ids":["$x"]}`).want(`list/0/expires = "2099-01-01T12:00:00.75Z"`, `list/0/name = "New"`)
+	own.call("CalendarLink/set", `{"update":{"$x":{"name":"Newer"}},"destroy":["$x"]}`).want("updated = {}", `notUpdated/$x/type = "willDestroy"`, `destroyed = ["$x"]`)
 
 	busy, details := f.feed(f.vars["ua"]), f.feed(f.vars["ud"])
 

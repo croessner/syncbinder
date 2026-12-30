@@ -126,8 +126,16 @@ func (w *Writer) known(ctx context.Context, property string, principals []string
 
 	principals = slices.DeleteFunc(principals, func(id string) bool { return have[id] != 0 })
 
+	if len(principals) == 0 {
+		return nil
+	}
+
 	found, err := w.whole.Principals(ctx, principals)
 	if err != nil {
+		return err
+	}
+
+	if found, err = w.allowed(ctx, property == delegates, found); err != nil {
 		return err
 	}
 
@@ -138,6 +146,36 @@ func (w *Writer) known(ctx context.Context, property string, principals []string
 	}
 
 	return nil
+}
+
+// allowed are those of the principals who can get something of the account by the
+// rules for people. The administration hears why others cannot.
+func (w *Writer) allowed(ctx context.Context, acting bool, all []store.Principal) ([]store.Principal, error) {
+	if w.whole.Kind != store.Human {
+		return all, nil
+	}
+
+	p, err := w.reach(ctx, namesIn(all, w.Name, w.User.Name)...)
+	if err != nil {
+		return nil, err
+	}
+
+	if off := !p.shares(w.Name) || acting && !p.mayAppoint(w.Name); off {
+		return nil, &Refusal{Kind: ErrForbidden, Text: "the rules for people do not allow it"}
+	}
+
+	left := slices.DeleteFunc(slices.Clone(all), func(o store.Principal) bool {
+		if !strings.HasPrefix(o.ID, store.PersonPrefix) {
+			return !w.General && !p.sees(w.User, o)
+		}
+
+		return !p.finds(w.Name, o.Name) || !p.finds(w.User.Name, o.Name) || acting && !p.appoints(w.Name, o.Name)
+	})
+	if w.General && len(left) < len(all) {
+		return nil, &Refusal{Kind: ErrForbidden, Text: "the rules for people do not allow it"}
+	}
+
+	return left, nil
 }
 
 func (w *Writer) wholeCollection(ctx context.Context, c *store.Collection) (*store.Collection, error) {

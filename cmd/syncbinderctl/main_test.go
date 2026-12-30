@@ -38,8 +38,11 @@ func newFixture(t *testing.T) *fixture {
 	a := &admin.Admin{Service: s, Files: davserver.Files{Service: s, ProdID: "-//Test//EN"}, Log: slog.New(slog.NewTextHandler(&f.log, nil))}
 
 	for _, name := range []string{"one", "two"} {
-		a.Tenants = append(a.Tenants, &groupware.Tenant{Name: name, TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: groupware.DefaultLimits, Links: map[string]string{"one": "https://calendars.example.org"}[name]})
+		a.Tenants = append(a.Tenants, &groupware.Tenant{Name: name, TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: groupware.DefaultLimits, Links: map[string]string{"one": "https://calendars.example.org"}[name],
+			People: groupware.People{Sharing: groupware.WholeTenant, Delegates: true}})
 	}
+
+	storetest.LetShare(t, s.Store, "one", "two")
 
 	f.file("read", "synthetic-token-that-reads")
 	f.file("write", "synthetic-token-that-writes")
@@ -216,6 +219,29 @@ func TestContents(t *testing.T) {
 
 	f.run("", "collections", "delete", "one", "anna", cal, "--contents", "--yes")
 	f.run("!not_found", "collections", "export", "one", "anna", cal)
+}
+
+func TestPeople(t *testing.T) {
+	f := newFixture(t)
+	for _, name := range []string{"anna@example.com", "max@example.com", "eva@example.net"} {
+		f.run("", "accounts", "create", "one", name[:4], "--attribute", "uid", "--name", name)
+	}
+
+	cal, _ := f.ids("one", "anna")
+
+	f.match(`\* +yes +yes +\*\n\(at most\) +tenant +yes`, "people", "list", "one")
+	f.run("", "people", "set", "one", "*", "--sharing")
+	f.run("", "people", "set", "one", "example.net")
+	f.match(`\* +yes +no *\nexample.net +no +no`, "people", "list", "one")
+	f.run("", "shares", "set", "one", "anna", cal, "person:max@", "mayReadItems")
+	f.run("!the rules for people", "shares", "set", "one", "anna", cal, "person:eva@", "mayReadItems")
+	f.run("!the rules for people", "delegates", "add", "one", "anna", "person:max@")
+	f.run("", "people", "set", "one", "example.com", "--sharing", "--others", "example.net,example.org")
+	f.match(`example.com +yes +no +example.net,example.org\n`, "people", "list", "one")
+	f.run("!delegates need sharing", "people", "set", "one", "example.com", "--delegates")
+	f.run("!no domain", "people", "set", "one", "a b")
+	f.run("", "people", "delete", "one", "example.com")
+	f.run("!not_found", "people", "delete", "one", "example.com")
 }
 
 func TestShares(t *testing.T) {

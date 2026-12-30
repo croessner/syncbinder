@@ -107,6 +107,9 @@ type Tenant struct {
 	// Links is where people outside find the calendars that somebody shows them,
 	// empty if nobody can.
 	Links string
+	// People is how far they can find each other and share, if the
+	// administration allows it.
+	People People
 }
 
 // Service is the entrance of the package.

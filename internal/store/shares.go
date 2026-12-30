@@ -82,12 +82,22 @@ func (s *Store) PrincipalsNamed(ctx context.Context, tenant, name string) ([]Pri
 	return all(ctx, s.pool, scanPrincipal, `SELECT id, name, display FROM principals WHERE tenant = $1 AND lower(name) = lower($2) ORDER BY id`, tenant, name)
 }
 
+// Near is a principal that somebody has to do with. Chosen are those with whom
+// they share something themselves.
+type Near struct {
+	Principal
+
+	Chosen bool
+}
+
 // Around returns the principals that somebody has to do with: those that they
 // share something with, and those who share something with them.
-func (s *Store) Around(ctx context.Context, tenant string, account int64, grantees []string) ([]Principal, error) {
-	return all(ctx, s.pool, scanPrincipal, `SELECT id, name, display FROM principals p WHERE tenant = $1 AND (
-			EXISTS (SELECT 1 FROM shares s WHERE s.tenant = p.tenant AND s.grantee = p.id AND s.account = $2) OR
-			EXISTS (SELECT 1 FROM delegates d WHERE d.tenant = p.tenant AND d.grantee = p.id AND d.account = $2) OR
+func (s *Store) Around(ctx context.Context, tenant string, account int64, grantees []string) ([]Near, error) {
+	return all(ctx, s.pool, func(row pgx.CollectableRow) (n Near, err error) {
+		return n, row.Scan(&n.ID, &n.Name, &n.Display, &n.Chosen)
+	}, `WITH chosen AS (SELECT grantee FROM shares WHERE tenant = $1 AND account = $2 UNION SELECT grantee FROM delegates WHERE tenant = $1 AND account = $2)
+		SELECT id, name, display, id IN (SELECT grantee FROM chosen) FROM principals p WHERE tenant = $1 AND (
+			id IN (SELECT grantee FROM chosen) OR
 			id IN (SELECT CASE a.kind WHEN 0 THEN '`+PersonPrefix+`' ELSE '`+RoomPrefix+`' END || a.subject FROM accounts a WHERE a.tenant = $1 AND a.id IN (
 				SELECT account FROM shares WHERE tenant = $1 AND grantee = ANY($3) UNION SELECT account FROM delegates WHERE tenant = $1 AND grantee = ANY($3))))
 		ORDER BY lower(name), id LIMIT 1000`, tenant, account, grantees)

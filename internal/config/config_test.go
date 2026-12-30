@@ -99,6 +99,9 @@ func TestRefused(t *testing.T) {
 		{"        - jmap\n\n", "        - imap\n\n", "login.passwords[2]: is none of caldav, carddav, jmap"},
 		{"        resource: https://mail.example.com\n", "", "login.tokens.resource: is needed, or one in resources for caldav"},
 		{"    # limits:\n", "    limits:\n      item_size: 100MiB\n", "limits: item_size is at most 64MiB"},
+		{"      sharing: tenant", "      sharing: all", "people.sharing: is none of none, domain, tenant"},
+		{"      sharing: tenant", "      sharing: domain", "tenants[0].directory: shows people to each other"},
+		{"      sharing: tenant # without it, none\n", "", "people.delegates: needs people.sharing"},
 		{"    # limits:\n", "    limits:\n      items: 0\n", "limits.items: is needed"},
 	} {
 		n := strings.Replace(text, c.old, c.by, 1)

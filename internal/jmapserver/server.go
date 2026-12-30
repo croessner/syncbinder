@@ -237,7 +237,7 @@ type sessionAccount struct {
 	Capabilities map[string]any `json:"accountCapabilities"`
 }
 
-func (s *Server) describe(u *groupware.User, hosts []*groupware.Host) session {
+func (s *Server) describe(u *groupware.User, hosts []*groupware.Host, reach *groupware.Reach) session {
 	l := u.Tenant.Limits
 	base := s.PublicURL
 
@@ -250,7 +250,7 @@ func (s *Server) describe(u *groupware.User, hosts []*groupware.Host) session {
 		out.Capabilities[capVAPID] = map[string]any{"applicationServerKey": s.push.Client.Signer.Public}
 	}
 
-	own := s.ownAccount(u)
+	own := s.ownAccount(u, reach)
 	out.Accounts, out.PrimaryAccounts = map[string]sessionAccount{u.Subject: own}, map[string]string{}
 
 	for name := range own.Capabilities {
@@ -275,7 +275,7 @@ func (s *Server) describe(u *groupware.User, hosts []*groupware.Host) session {
 }
 
 // ownAccount describes the account of a user to them.
-func (s *Server) ownAccount(u *groupware.User) sessionAccount {
+func (s *Server) ownAccount(u *groupware.User, reach *groupware.Reach) sessionAccount {
 	all := capabilitiesFor(u, true)
 	all[capPrincipals] = map[string]any{"currentUserPrincipalId": orNull(groupware.IDOf(store.PersonPrefix + u.Subject))}
 
@@ -287,7 +287,12 @@ func (s *Server) ownAccount(u *groupware.User) sessionAccount {
 		all[capInvitations] = map[string]any{}
 	}
 
-	if may(u, capDelegates) {
+	sharing := map[string]any{"mayShare": reach.Sharing, "domains": nil}
+	if all[capSharing] = sharing; reach.Domains != nil {
+		sharing["domains"] = reach.Domains
+	}
+
+	if may(u, capDelegates) && reach.Delegates {
 		all[capDelegates] = map[string]any{"maxDelegates": groupware.MaxShares}
 	}
 
@@ -360,7 +365,14 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u *groupware.Us
 		return
 	}
 
-	s.answer(w, http.StatusOK, s.describe(u, hosts))
+	reach, err := s.service.Reach(r.Context(), u)
+	if err != nil {
+		s.failed(w, u, err)
+
+		return
+	}
+
+	s.answer(w, http.StatusOK, s.describe(u, hosts, reach))
 }
 
 // api answers a Request object.
@@ -410,7 +422,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, u *groupware.User) 
 		hosts = t.hosts // the answer has to say what was done
 	}
 
-	out := response{MethodResponses: t.done, SessionState: s.describe(u, hosts).State}
+	reach, err := s.service.Reach(ctx, u)
+	if err != nil {
+		s.log.Warn("rules for people not read", "account", u.Name, "error", err)
+
+		reach = &groupware.Reach{Domains: []string{}}
+	}
+
+	out := response{MethodResponses: t.done, SessionState: s.describe(u, hosts, reach).State}
 	if out.MethodResponses == nil {
 		out.MethodResponses = []invocation{}
 	}

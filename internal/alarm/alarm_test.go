@@ -56,10 +56,13 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(st.Close)
 
 	f := &fixture{T: t, db: db, s: groupware.New(st), rung: make(chan string, 100), counts: map[string]int{}}
+	storetest.LetShare(t, st, "t")
+
 	f.clock = &alarm.Clock{
 		Service: f.s, Log: slog.New(slog.NewTextHandler(&f.log, nil)),
 		Tenant: &groupware.Tenant{
 			Name: "t", TimeZone: "UTC", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: groupware.DefaultLimits, Mail: &groupware.Mailing{Language: "en", PerDay: 2},
+			People: groupware.People{Sharing: groupware.WholeTenant, Delegates: true},
 		},
 		Still: func(context.Context, *groupware.User) (bool, error) { return !f.banned.Load(), nil },
 		Count: func(result string) {

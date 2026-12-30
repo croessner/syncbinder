@@ -31,7 +31,14 @@ func (f Files) Feed(ctx context.Context, r *groupware.Reader, l *store.Link, bus
 			return "", err
 		}
 
-		text, err := calendars{f.ProdID}.converter(r, c).Write(events...)
+		conv := calendars{f.ProdID}.converter(r, c)
+
+		text, err := conv.Write(events...)
+		if err == nil && len(events) == 0 {
+			// A calendar object needs a component (RFC 5545, section 3.6).
+			text, err = conv.ZoneText(conv.Prefer[0])
+		}
+
 		if err != nil {
 			return "", err
 		}

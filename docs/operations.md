@@ -11,6 +11,25 @@
 
 A Director in front asks `/healthz` on the listener of a tenant. The answer is 204, or 503 while the database does not answer or has another schema.
 
+## Who can find whom
+
+Nobody finds anybody until you allow it, because the people of a tenant do not have to know each other. It takes two things:
+
+1. `people` in the [configuration](syncbinder.full.yaml) says how far it can go at most: not at all, which is the default, within a domain, or in the whole tenant.
+2. Rules in the database allow it for domains. They count at once, for all instances:
+
+| What you want | Command |
+| --- | --- |
+| A company: everybody can share with everybody and have delegates | `syncbinderctl people set TENANT '*' --sharing --delegates --others '*'` |
+| Everybody within their own domain | `syncbinderctl people set TENANT '*' --sharing --delegates` |
+| Only one domain | `syncbinderctl people set TENANT example.com --sharing --delegates` |
+| Two domains together | the same for each, with `--others` and the other domain |
+| All but one domain | a rule for `*`, and `syncbinderctl people set TENANT example.net` without anything |
+
+The domain is the one in the name of the account. Two people of different domains find each other only if the rules of both allow it. The rules go for finding people, sharing, delegates, free and busy times and the address book of the organization, over JMAP and CalDAV, and for the administration too. Somebody who is found is found by exactly their name; there is never a list. Whoever is out of reach looks the same as somebody who does not exist.
+
+If a rule ends, the shares and delegates that it allowed rest: nobody sees anything through them, and they count again when a rule allows them. Rooms and equipment are for everybody in the tenant, and links for people without an account do not depend on the rules.
+
 ## Links for people without an account
 
 With `links` in the [configuration](syncbinder.full.yaml), people can show a calendar to others who have no account. The listeners for it answer nothing but `/calendar-links/…`, and need no login. A proxy in front

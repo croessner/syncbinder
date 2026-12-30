@@ -57,7 +57,7 @@ func typeOf(p *store.Principal, h *groupware.Host) string {
 	return "individual"
 }
 
-func (t *turn) viewPrincipal(ctx context.Context, p *store.Principal) (groupware.Object, error) {
+func (t *turn) viewPrincipal(ctx context.Context, p *store.Principal, share bool) (groupware.Object, error) {
 	id := groupware.IDOf(p.ID)
 	if id == "" {
 		return nil, nil //nolint:nilnil // it cannot be named
@@ -77,14 +77,19 @@ func (t *turn) viewPrincipal(ctx context.Context, p *store.Principal) (groupware
 	}
 
 	self := p.ID == store.PersonPrefix+t.login.Subject
-	share := !self && !strings.HasPrefix(p.ID, store.RoomPrefix) && p.ID != store.Everybody
 	calendars := groupware.Object{"accountId": nil, "mayGetAvailability": self, "mayShareWith": share, "calendarAddress": address}
 	contacts := groupware.Object{"accountId": nil, "mayShareWith": share}
 
 	switch {
 	case self:
 		calendars["accountId"], contacts["accountId"] = t.login.Subject, t.login.Subject
-		o["accounts"] = groupware.Object{t.login.Subject: t.srv.ownAccount(t.login)}
+
+		reach, err := t.srv.service.Reach(ctx, t.login)
+		if err != nil {
+			return nil, err
+		}
+
+		o["accounts"] = groupware.Object{t.login.Subject: t.srv.ownAccount(t.login, reach)}
 	case h != nil:
 		o["description"] = orNull(h.About)
 
@@ -114,10 +119,15 @@ func (t *turn) viewPrincipal(ctx context.Context, p *store.Principal) (groupware
 }
 
 func (t *turn) viewPrincipals(ctx context.Context, found []store.Principal) ([]groupware.Object, error) {
+	share, err := t.srv.service.Shareable(ctx, t.login, found)
+	if err != nil {
+		return nil, err
+	}
+
 	var all []groupware.Object
 
 	for i := range found {
-		o, err := t.viewPrincipal(ctx, &found[i])
+		o, err := t.viewPrincipal(ctx, &found[i], share[found[i].ID])
 		if err != nil {
 			return nil, err
 		}

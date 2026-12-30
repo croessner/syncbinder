@@ -37,8 +37,10 @@ func newFixture(t *testing.T) *fixture {
 	limits.Collections, limits.FileBytes = 4, 100
 
 	u := &groupware.User{Subject: "s", Attribute: "uid", Name: "max@example.org", Calendars: true, Contacts: true, Tenant: &groupware.Tenant{
-		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: limits,
+		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: limits, People: groupware.People{Sharing: groupware.WholeTenant, Delegates: true},
 	}}
+
+	storetest.LetShare(t, s.Store, "t")
 
 	for range 2 {
 		if err := s.Open(t.Context(), u, nil); err != nil {

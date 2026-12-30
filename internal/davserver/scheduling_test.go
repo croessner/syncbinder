@@ -16,6 +16,7 @@ import (
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/imip/imiptest"
 	"github.com/croessner/syncbinder/internal/store"
+	"github.com/croessner/syncbinder/internal/storetest"
 )
 
 // sent are the recipients and methods of the mails that wait. They count as
@@ -251,6 +252,14 @@ func TestFreeTimeOfOthers(t *testing.T) {
 	}
 
 	f.want(200, "POST", out, ask(people), kind, "FBTYPE=BUSY-TENTATIVE:21000105T120000Z/21000105T130000Z", "!3.8")
+
+	// Without a rule for people nobody hears that she is there.
+	if err := f.s.PutPeopleRule(t.Context(), f.u.Tenant, &store.PeopleRule{}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.want(200, "POST", out, ask(people), kind, "3.7;Invalid calendar user", "!3.8", "!T120000Z", "FBTYPE=BUSY:21000105T100000Z")
+	storetest.LetShare(t, f.s.Store, "t")
 
 	f.want(403, "POST", out, ask(strings.Replace(people, "ORGANIZER:mailto:max", "ORGANIZER:mailto:eva", 1)), kind, "valid-organizer")
 	f.want(400, "POST", out, ask("ORGANIZER:mailto:max@example.org\n"), kind, "valid-scheduling-message")

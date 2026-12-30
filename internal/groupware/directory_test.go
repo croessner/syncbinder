@@ -7,11 +7,13 @@
 package groupware_test
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/croessner/syncbinder/internal/groupware"
+	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
 )
 
@@ -111,6 +113,36 @@ func TestDirectory(t *testing.T) {
 	d := &groupware.Draft{Old: &i, New: &n}
 	guest.apply(store.Contact, d)
 	refused(t, d.Err, groupware.ErrForbidden)
+
+	// The rules say who stands there, and who reads it.
+	eva := max.person("eva")
+
+	for _, r := range []store.PeopleRule{{Domain: "example.org", Sharing: true}, {Sharing: true, Others: []string{"*"}}} {
+		if err := max.s.PutPeopleRule(t.Context(), max.u.Tenant, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	due(time.Hour, true)
+
+	if _, err := max.s.Visit(t.Context(), eva.u, a.Subject); !errors.Is(err, groupware.ErrNotFound) {
+		t.Error("she still reads it:", err)
+	}
+
+	people = append(people, groupware.Contact{Subject: "far", Account: "far@example.net", Name: "Far"})
+	if _, err := max.s.PutDirectory(t.Context(), max.u.Tenant, "People", people); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := max.s.DeletePeopleRule(t.Context(), max.u.Tenant, "example.org"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, i := range guest.items(store.Contact) {
+		if n := jsobj.Text(jsobj.Inner(i.Data, "name"), "full"); n != "Far" && n != "Dr. Eva Zimmer" {
+			t.Error("somebody of the domain stands there:", n)
+		}
+	}
 
 	for range 2 {
 		if err := max.s.RemoveDirectory(t.Context(), max.u.Tenant); err != nil {

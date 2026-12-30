@@ -165,6 +165,9 @@ const (
 	link  = links + "/{id}"
 	rooms = "/v1/tenants/{tenant}/rooms"
 	room  = rooms + "/{address}"
+
+	people = "/v1/tenants/{tenant}/people"
+	rule   = people + "/{domain}"
 )
 
 // operations are the calls of the API by pattern.
@@ -325,6 +328,18 @@ func (a *Admin) sharingOperations() map[string]operation {
 		"DELETE " + acts: func(ctx context.Context, c *call) (any, error) {
 			return nil, a.DeleteDelegate(ctx, c.tenant, c.subject, c.principal())
 		},
+		"GET " + people: func(ctx context.Context, c *call) (any, error) { return a.PeopleRules(ctx, c.tenant) },
+		"PUT " + rule: func(ctx context.Context, c *call) (any, error) {
+			var n NewPeopleRule
+			if err := c.json(&n); err != nil {
+				return nil, err
+			}
+
+			return a.PutPeopleRule(ctx, c.tenant, c.PathValue("domain"), n)
+		},
+		"DELETE " + rule: func(ctx context.Context, c *call) (any, error) {
+			return nil, a.DeletePeopleRule(ctx, c.tenant, c.PathValue("domain"))
+		},
 		"GET " + links: func(ctx context.Context, c *call) (any, error) { return a.Links(ctx, c.tenant, c.subject) },
 		"POST " + links: func(ctx context.Context, c *call) (any, error) {
 			var n NewLink
@@ -448,13 +463,15 @@ func (a *Admin) explain(err error) *problem {
 		return &problem{http.StatusConflict, "not_empty", "the collection is not empty; contents=true deletes what is in it"}
 	case errors.Is(err, groupware.ErrExists):
 		return &problem{http.StatusConflict, "exists", "there is one already"}
-	case errors.As(err, &r):
+	case errors.Is(err, groupware.ErrForbidden):
+		return &problem{http.StatusForbidden, "forbidden", err.Error()}
+	case errors.As(err, &r) && !errors.Is(err, groupware.ErrNotFound):
 		return &problem{http.StatusBadRequest, "invalid", r.Error()}
 	case errors.Is(err, davserver.ErrFile):
 		return &problem{http.StatusBadRequest, "invalid", err.Error()}
 	case errors.Is(err, store.ErrAttribute):
 		return &problem{http.StatusConflict, "attribute", err.Error()}
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, groupware.ErrNotFound):
 		return &problem{http.StatusNotFound, "not_found", "it is gone"}
 	}
 

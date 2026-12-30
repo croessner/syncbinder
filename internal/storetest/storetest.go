@@ -169,3 +169,15 @@ func Exec(t testing.TB, c *pgxpool.Config, sql string) {
 		t.Fatal(err)
 	}
 }
+
+// LetShare allows everybody in some tenants to find everybody else, share with
+// them and appoint them.
+func LetShare(t testing.TB, s *store.Store, tenants ...string) {
+	t.Helper()
+
+	for _, name := range tenants {
+		if err := s.PutPeopleRule(t.Context(), name, &store.PeopleRule{Sharing: true, Delegates: true, Others: []string{store.AllDomains}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

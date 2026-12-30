@@ -6,6 +6,7 @@ package jmapserver
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/croessner/syncbinder/internal/caltime"
@@ -24,7 +25,7 @@ func orTime(t time.Time) any {
 		return nil
 	}
 
-	return utc(t)
+	return t.UTC().Format("2006-01-02T15:04:05.999999Z")
 }
 
 func viewLink(t *groupware.Tenant, l *store.Link) groupware.Object {
@@ -90,6 +91,12 @@ func linkSet(ctx context.Context, t *turn, args object) (any, *methodError) {
 		}
 
 		for _, id := range jsobj.SortedKeys(q.update) {
+			if slices.Contains(q.destroy, id) {
+				out.NotUpdated[id] = &setError{Type: "willDestroy"}
+
+				continue
+			}
+
 			if err := noted(changeLink(ctx, w, known[id], q.update[id], out), out.NotUpdated, id); err != nil {
 				return err
 			}
@@ -185,7 +192,7 @@ func fillLink(l *store.Link, o groupware.Object) error {
 		case "expires":
 			if s, is := v.(string); is {
 				at, err := caltime.ParseUTC(s)
-				l.Expires, ok = at, err == nil
+				l.Expires, ok = at.Truncate(time.Microsecond), err == nil // as the database keeps it
 			}
 		case "calendarId":
 			_, ok = v.(string)

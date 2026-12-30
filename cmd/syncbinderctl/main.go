@@ -66,7 +66,7 @@ func program() *cobra.Command {
 	f.StringVar(&c.keyFile, "key-file", env("SYNCBINDER_KEY_FILE", ""), "its key (SYNCBINDER_KEY_FILE)")
 	f.BoolVar(&c.json, "json", false, "write the answer of the server as JSON")
 
-	root.AddCommand(c.status(), c.tenants(), c.zones(), c.accounts(), c.rooms(), c.collections(), c.fetch(), c.shares(), c.delegates(), c.links(), c.backup(), c.restore())
+	root.AddCommand(c.status(), c.tenants(), c.zones(), c.accounts(), c.rooms(), c.collections(), c.fetch(), c.people(), c.shares(), c.delegates(), c.links(), c.backup(), c.restore())
 
 	return root
 }
@@ -648,6 +648,53 @@ func (c *ctl) delegates() *cobra.Command {
 	})
 
 	return group("delegates", "Who acts for the owner of an account", list, add, remove)
+}
+
+func (c *ctl) people() *cobra.Command {
+	yes := map[bool]string{true: "yes", false: "no"}
+
+	list := command("list TENANT", "List the rules, * for all domains without one", func(cmd *cobra.Command, args []string) error {
+		var p admin.People
+
+		raw, err := c.get(cmd.Context(), path("tenants", args[0], "people"), &p)
+		if err != nil {
+			return err
+		}
+
+		rows := [][]string{{"DOMAIN", "SHARING", "DELEGATES", "OTHERS"}}
+		for _, r := range p.Items {
+			rows = append(rows, []string{r.Domain, yes[r.Sharing], yes[r.Delegates], strings.Join(r.Others, ",")})
+		}
+
+		rows = append(rows, []string{"(at most)", p.Limit.Sharing, yes[p.Limit.Delegates], ""})
+
+		return c.table(cmd.OutOrStdout(), raw, rows...)
+	})
+
+	var n admin.NewPeopleRule
+
+	set := command("set TENANT DOMAIN", "Set what the people of a domain can do, * for all without a rule", func(cmd *cobra.Command, args []string) error {
+		_, err := c.call(cmd.Context(), http.MethodPut, path("tenants", args[0], "people", args[1]), n)
+
+		return err
+	})
+	set.Long = set.Short + `.
+
+Without --sharing they find nobody and share nothing. With it, they find the people
+of their own domain by exactly their name. Those of another domain only if the
+rules of both domains name the other one with --others. Shares that the rules do
+not allow any more rest until they do again.`
+	set.Flags().BoolVar(&n.Sharing, "sharing", false, "find others and share with them")
+	set.Flags().BoolVar(&n.Delegates, "delegates", false, "appoint delegates and be one, needs --sharing")
+	set.Flags().StringSliceVar(&n.Others, "others", nil, "other domains, with commas between them, or * for all")
+
+	drop := command("delete TENANT DOMAIN", "End the rule of a domain, so that the one for * counts", func(cmd *cobra.Command, args []string) error {
+		_, err := c.call(cmd.Context(), http.MethodDelete, path("tenants", args[0], "people", args[1]), nil)
+
+		return err
+	})
+
+	return group("people", "Who can find whom, share and appoint delegates", list, set, drop)
 }
 
 func (c *ctl) links() *cobra.Command {

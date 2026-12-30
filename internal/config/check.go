@@ -224,6 +224,7 @@ func (t *Tenant) check(k *checker, at string) {
 	}
 
 	t.Links.check(k, at+"links.")
+	t.People.check(k, at+"people.")
 	t.Login.check(k, at+"login.")
 
 	if t.MailStore.SessionURL != "" {
@@ -235,6 +236,10 @@ func (t *Tenant) check(k *checker, at string) {
 	t.Push.check(k, at+"push.")
 	t.Mail.check(k, at+"mail.")
 	t.Directory.check(k, at+"directory.")
+
+	if t.Directory.Name != "" && t.People.Sharing != ShareTenant {
+		k.wrong(at+"directory", "shows people to each other, for which people.sharing has to be tenant")
+	}
 
 	l := t.Limits
 	k.needed(at+"limits.", "item_size", l.ItemSize, "file_size", l.FileSize, "items", l.Items, "storage", l.Storage, "collections", l.Collections,
@@ -257,6 +262,14 @@ func (l *Links) check(k *checker, at string) {
 
 	for i, o := range l.Listen {
 		o.check(k, at+"listen["+strconv.Itoa(i)+"].")
+	}
+}
+
+func (p *People) check(k *checker, at string) {
+	k.oneOf(at+"sharing", p.Sharing, ShareNone, ShareDomain, ShareTenant)
+
+	if p.Delegates && p.Sharing == ShareNone {
+		k.wrong(at+"delegates", "needs people.sharing")
 	}
 }
 

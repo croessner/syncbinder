@@ -111,6 +111,43 @@ paths:
       responses:
         "204": {description: Deleted.}
         default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/people:
+    get:
+      operationId: listPeopleRules
+      summary: Who can find whom, share and appoint delegates, by the domain in the names of their accounts.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+      responses:
+        "200": {description: The rules and what the configuration permits at most., content: {application/json: {schema: {$ref: "#/components/schemas/PeopleRules"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/tenants/{tenant}/people/{domain}:
+    put:
+      operationId: putPeopleRule
+      summary: Set what the people of a domain can do.
+      description: |
+        Without a rule nobody finds anybody. Two people of different domains find each other only if the
+        rules of both name the other one. The same goes for sharing, delegates, free and busy times and the
+        address book of the organization. Shares that the rules do not allow any more rest until they do
+        again. A change counts at once, for all instances. What the configuration does not permit is
+        refused with 403.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/domain"}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NewPeopleRule"}}}
+      responses:
+        "200": {description: The rule., content: {application/json: {schema: {$ref: "#/components/schemas/PeopleRule"}}}}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: deletePeopleRule
+      summary: End the rule of a domain, so that the one for all others counts.
+      parameters:
+        - {$ref: "#/components/parameters/tenant"}
+        - {$ref: "#/components/parameters/domain"}
+      responses:
+        "204": {description: Done.}
+        default: {$ref: "#/components/responses/Error"}
   /v1/tenants/{tenant}/accounts:
     get:
       operationId: listAccounts
@@ -362,6 +399,7 @@ components:
     collection: {name: id, in: path, required: true, description: The ID of the collection., schema: {type: string}}
     address: {name: address, in: path, required: true, description: "The mail address by which events name it.", schema: {type: string}}
     principal: {name: principal, in: path, required: true, description: "`person:` and the subject of an account, `group:` and the name of a group at the login server, or `everybody` for all users of the tenant.", schema: {type: string}}
+    domain: {name: domain, in: path, required: true, description: "The domain in the names of the accounts, or `*` for all without a rule.", schema: {type: string, minLength: 1, maxLength: 255}}
     link: {name: id, in: path, required: true, description: The ID of the link., schema: {type: string}}
     replace: {name: replace, in: query, description: "Replace events and contacts that are there already, instead of leaving them as they are.", schema: {type: boolean, default: false}}
   responses:
@@ -436,6 +474,32 @@ components:
             items: {type: integer}
             bytes: {type: integer}
             collections: {type: integer}
+    PeopleRules:
+      type: object
+      required: [limit, items]
+      properties:
+        limit:
+          type: object
+          required: [sharing, delegates]
+          properties:
+            sharing: {type: string, enum: [none, domain, tenant], description: "Whether people can find each other at most never, within their domain, or in the whole tenant."}
+            delegates: {type: boolean, description: Whether delegates can be allowed.}
+        items: {type: array, items: {$ref: "#/components/schemas/PeopleRule"}}
+    PeopleRule:
+      type: object
+      required: [domain, sharing, delegates, others]
+      properties:
+        domain: {type: string}
+        sharing: {type: boolean}
+        delegates: {type: boolean}
+        others: {type: array, items: {type: string}}
+    NewPeopleRule:
+      type: object
+      additionalProperties: false
+      properties:
+        sharing: {type: boolean, default: false, description: "Find others of the domain by exactly their name, and share with them."}
+        delegates: {type: boolean, default: false, description: "Appoint delegates and be one. It needs sharing."}
+        others: {type: array, maxItems: 1000, items: {type: string}, description: "Domains besides their own, or `*` for all."}
     RoomList:
       type: object
       required: [items]
@@ -574,7 +638,7 @@ components:
       required: [collection]
       properties:
         collection: {type: string, description: The ID of a calendar.}
-        name: {type: string}
+        name: {type: string, maxLength: 255, pattern: '^[^\x00-\x1F]*$', description: "At most 255 octets in UTF-8."}
         details: {type: boolean, default: false}
         expires: {type: string, format: date-time}
     Share:

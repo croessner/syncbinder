@@ -52,6 +52,7 @@ tenants:
       - address: localhost:0
         proxy_protocol: v1
         trusted_proxies: [127.0.0.0/8, "::1"]
+    people: {sharing: tenant, delegates: true}
     links: {public_url: "https://calendars.example.com", listen: [{address: "127.0.0.1:0"}]}
     login:
       nauthilus: {endpoint: "NAUTHILUS", tls: {ca_file: DIR/nauthilus.pem}, user: service, password_file: DIR/service}
@@ -89,6 +90,7 @@ func newPeers(t *testing.T) *peers {
 	}
 
 	p := &peers{T: t, store: storetest.Open(t)}
+	storetest.LetShare(t, p.store, "example")
 	p.login = nauthilustest.Start(t, "service", "synthetic-service", map[string]nauthilustest.Identity{
 		"anna@example.com": {Password: "synthetic", Account: "anna@example.com", UniqueID: "anna", DisplayName: "Anna"},
 	})

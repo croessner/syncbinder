@@ -422,6 +422,17 @@ CREATE TABLE links (
 	PRIMARY KEY (tenant, id),
 	FOREIGN KEY (tenant, account, collection) REFERENCES collections ON DELETE CASCADE);
 CREATE INDEX links_collection ON links (tenant, account, collection);
+
+-- Who can find whom and share with them, by the domain in the names of their
+-- accounts. The domain without a name stands for all without a rule, and * among
+-- others for all domains. Without a rule nobody finds anybody.
+CREATE TABLE people_rules (
+	tenant    text NOT NULL,
+	domain    text NOT NULL,
+	sharing   boolean NOT NULL,
+	delegates boolean NOT NULL,
+	others    text[] NOT NULL,
+	PRIMARY KEY (tenant, domain));
 `}}
 
 // fillSearch writes what a search looks at for all objects that are there.

@@ -139,7 +139,7 @@ func may(u *groupware.User, capability string) bool {
 	case capInvitations:
 		return u.Calendars && u.Tenant.Enter
 	case capDelegates: // they act in both
-		return u.Calendars && u.Contacts
+		return u.Calendars && u.Contacts && u.Tenant.People.Delegates
 	case capPrivate:
 		return u.Calendars
 	case capLinks:
@@ -265,7 +265,7 @@ func (t *turn) visit(ctx context.Context, account string) (*groupware.User, *gro
 }
 
 // personal are the capabilities that a person has in their own account only.
-var personal = []string{capPrincipals, capAvailability, capInvitations, capDelegates, capLinks}
+var personal = []string{capPrincipals, capAvailability, capInvitations, capDelegates, capLinks, capSharing}
 
 // enter makes an account that of the current call.
 func (t *turn) enter(ctx context.Context, account, capability string) *methodError {

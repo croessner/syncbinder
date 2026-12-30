@@ -151,5 +151,5 @@ var (
 		"@type", "version", "updated", "sequence", "start", "timeZone", "endTimeZone", "duration", "showWithoutTime", "status",
 		"recurrenceId", "recurrenceIdTimeZone", "recurrenceRule", overrides, "excluded",
 	}
-	linkedDetails = append(slices.Clone(linkedTimes), "title", "description", "descriptionContentType", "locations", "freeBusyStatus", "created")
+	linkedDetails = append(slices.Clone(linkedTimes), "title", "description", "descriptionContentType", "locations", "mainLocationId", "freeBusyStatus", "created")
 )

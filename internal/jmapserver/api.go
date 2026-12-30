@@ -40,6 +40,9 @@ const (
 	// entered.
 	capInvitations = "https://syncbinder.de/jmap/invitation-settings"
 
+	// capSharing is an extension: whether a person can share, and with the people
+	// of which domains.
+	capSharing = "https://syncbinder.de/jmap/sharing"
 	// capDelegates is an extension: who acts for a person.
 	capDelegates = "https://syncbinder.de/jmap/delegates"
 
@@ -52,7 +55,7 @@ const (
 	capLinks = "https://syncbinder.de/jmap/calendar-links"
 )
 
-var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability, capVAPID, capJoined, capInvitations, capDelegates, capPrivate, capLinks}
+var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability, capVAPID, capJoined, capInvitations, capDelegates, capPrivate, capLinks, capSharing}
 
 // The limits of the core capability (RFC 8620 §2).
 const (

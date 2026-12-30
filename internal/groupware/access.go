@@ -259,6 +259,17 @@ func (r *Reader) admit(ctx context.Context) error {
 		return err
 	}
 
+	p, err := r.reach(ctx, r.User.Name, r.Name)
+	if err != nil {
+		return err
+	}
+
+	if shares, may := p.between(r.User.Name, r.whole.Account); !shares {
+		given, acts = nil, nil
+	} else if !may {
+		acts = nil
+	}
+
 	r.rights, r.delegate = map[string]Rights{}, acts != nil
 	r.began = map[string]int64{}
 
@@ -425,29 +436,50 @@ func (s *Service) Hosts(ctx context.Context, u *User) ([]*Host, error) {
 		return nil, err
 	}
 
+	if len(grants) == 0 {
+		return nil, nil
+	}
+
+	accounts, err := s.Store.ByIDs(ctx, u.Tenant.Name, givers(grants))
+	if err != nil {
+		return nil, err
+	}
+
+	names := []string{u.Name}
+
+	for _, a := range accounts {
+		if a.Kind == store.Human {
+			names = append(names, a.Name)
+		}
+	}
+
+	p, err := s.reach(ctx, u.Tenant, names...)
+	if err != nil {
+		return nil, err
+	}
+
 	var all []*Host
 
 	for _, g := range grants {
+		a := accounts[g.Account]
+		if a == nil {
+			continue
+		}
+
+		if shares, may := p.between(u.Name, a); !may && g.Rights == 0 || !shares {
+			continue
+		} else if !may {
+			g.Delegate = false
+		}
+
 		if len(all) == 0 || all[len(all)-1].ID != g.Account {
-			all = append(all, &Host{Account: &store.Account{ID: g.Account}})
+			all = append(all, &Host{Account: a})
 		}
 
 		all[len(all)-1].add(u, g)
 	}
 
-	accounts, err := s.Store.ByIDs(ctx, u.Tenant.Name, idsOf(all))
-	if err != nil {
-		return nil, err
-	}
-
-	return slices.DeleteFunc(all, func(h *Host) bool {
-		a := accounts[h.ID]
-		if a != nil {
-			h.Account = a
-		}
-
-		return a == nil
-	}), nil
+	return all, nil
 }
 
 func (h *Host) add(u *User, g *store.Grant) {
@@ -469,13 +501,13 @@ func (h *Host) add(u *User, g *store.Grant) {
 	h.Contacts = h.Contacts || g.Kind == store.AddressBook
 }
 
-func idsOf(all []*Host) []int64 {
+func givers(all []*store.Grant) []int64 {
 	ids := make([]int64, len(all))
-	for i, h := range all {
-		ids[i] = h.ID
+	for i, g := range all {
+		ids[i] = g.Account
 	}
 
-	return ids
+	return slices.Compact(ids) // they come by account
 }
 
 // Visit returns the user in the account of a person. It fails if nothing there

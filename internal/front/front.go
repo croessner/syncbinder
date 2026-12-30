@@ -106,13 +106,16 @@ type Front struct {
 	end            context.CancelFunc
 }
 
+var scopes = map[string]groupware.Scope{config.ShareDomain: groupware.SameDomain, config.ShareTenant: groupware.WholeTenant}
+
 // Tenant is what the rules need to know of a tenant.
 func Tenant(c *config.Tenant) *groupware.Tenant {
 	l := groupware.DefaultLimits
 	l.ItemBytes, l.FileBytes, l.Items, l.Bytes = int(c.Limits.ItemSize), int(c.Limits.FileSize), int64(c.Limits.Items), int64(c.Limits.Storage)
 	l.Collections, l.Participants, l.Occurrences, l.SearchedDuration = c.Limits.Collections, c.Limits.Participants, c.Limits.Occurrences, c.Limits.SearchPeriod.Std()
 
-	t := &groupware.Tenant{Name: c.Name, TimeZone: c.TimeZone, CalendarName: c.CalendarName, TaskListName: c.TaskListName, AddressBookName: c.AddressBookName, Limits: l, Enter: c.Mail.Invitations == config.Enter, Links: strings.TrimSuffix(c.Links.PublicURL, "/")}
+	t := &groupware.Tenant{Name: c.Name, TimeZone: c.TimeZone, CalendarName: c.CalendarName, TaskListName: c.TaskListName, AddressBookName: c.AddressBookName, Limits: l, Enter: c.Mail.Invitations == config.Enter, Links: strings.TrimSuffix(c.Links.PublicURL, "/"),
+		People: groupware.People{Sharing: scopes[c.People.Sharing], Delegates: c.People.Delegates}}
 	if c.Mail.SwitchPost.Endpoint != "" {
 		t.Mail = &groupware.Mailing{Language: c.Mail.Language, ProdID: ProdID(), PerDay: int64(c.Mail.PerDay)}
 	}

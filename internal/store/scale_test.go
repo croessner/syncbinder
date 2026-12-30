@@ -26,7 +26,7 @@ const firstSchema = `
 	ALTER TABLE objects DROP search;
 	ALTER TABLE accounts DROP items, DROP item_bytes, DROP enter;
 	ALTER TABLE delegates DROP private;
-	DROP TABLE links;
+	DROP TABLE people_rules, links;
 	UPDATE schema_version SET version = 1`
 
 // kept is what the database keeps in addition for the sake of speed, and what it

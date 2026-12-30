@@ -134,6 +134,7 @@ type Tenant struct {
 	PublicURL       string    `yaml:"public_url"`
 	Listen          []Listen  `yaml:"listen"`
 	Links           Links     `yaml:"links"`
+	People          People    `yaml:"people"`
 	Login           Login     `yaml:"login"`
 	MailStore       MailStore `yaml:"mail_store"`
 	Push            Push      `yaml:"push"`
@@ -141,6 +142,20 @@ type Tenant struct {
 	Directory       Directory `yaml:"directory"`
 	Limits          Limits    `yaml:"limits"`
 }
+
+// People is how far the people of a tenant can find each other, share and appoint
+// delegates at most. Within that the administration allows it for domains.
+type People struct {
+	Sharing   string `yaml:"sharing"`
+	Delegates bool   `yaml:"delegates"`
+}
+
+// The values of People.Sharing.
+const (
+	ShareNone   = "none"
+	ShareDomain = "domain"
+	ShareTenant = "tenant"
+)
 
 // Links are addresses under which people without an account read a calendar that
 // its owner shows them. Without a public URL there are none.
@@ -321,6 +336,7 @@ func (t *Tenant) defaults() {
 		CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts",
 		Login:     Login{Timeout: Duration(10 * time.Second), Tokens: Tokens{AccountClaim: "username", Cache: Duration(30 * time.Second)}},
 		MailStore: MailStore{Timeout: Duration(20 * time.Second)},
+		People:    People{Sharing: ShareNone},
 		Mail:      Mail{Language: "en", PerDay: 1000, Invitations: Enter, SwitchPost: SwitchPost{Timeout: Duration(30 * time.Second)}},
 		Directory: Directory{Refresh: Duration(6 * time.Hour)},
 		Limits: Limits{

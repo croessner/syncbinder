@@ -74,9 +74,25 @@ func (s *Service) Around(ctx context.Context, u *User) ([]store.Principal, error
 	// Nobody can share with everybody, so it would only be in the way.
 	own = slices.DeleteFunc(own, func(p store.Principal) bool { return p.ID == store.Everybody })
 
-	others, err := s.Store.Around(ctx, u.Tenant.Name, u.own(), u.Grantees())
+	near, err := s.Store.Around(ctx, u.Tenant.Name, u.own(), u.Grantees())
+	if err != nil {
+		return nil, err
+	}
 
-	for _, p := range others {
+	// Whom somebody chose they can take away again, whatever the rules say now.
+	var others, giving []store.Principal
+
+	for _, p := range near {
+		if p.Chosen {
+			others = append(others, p.Principal)
+		} else {
+			giving = append(giving, p.Principal)
+		}
+	}
+
+	giving, err = s.seen(ctx, u, giving)
+
+	for _, p := range append(others, giving...) {
 		if !slices.ContainsFunc(own, func(o store.Principal) bool { return o.ID == p.ID }) {
 			own = append(own, p)
 		}
@@ -115,6 +131,12 @@ func (s *Service) Principals(ctx context.Context, u *User, ids []string) ([]stor
 	}
 
 	others, err := s.Store.Principals(ctx, u.Tenant.Name, rest)
+	if err != nil {
+		return nil, err
+	}
+
+	// Whom the rules do not let them find is not there, for all that they hear.
+	others, err = s.seen(ctx, u, others)
 	s.miss(u, len(rest)-len(others))
 
 	return append(found, others...), err
@@ -139,6 +161,10 @@ func (s *Service) Named(ctx context.Context, u *User, name string) ([]store.Prin
 		return nil, err
 	}
 
+	if found, err = s.seen(ctx, u, found); err != nil {
+		return nil, err
+	}
+
 	if slices.ContainsFunc(found, func(p store.Principal) bool { return strings.HasPrefix(p.ID, store.RoomPrefix) }) {
 		return found, nil
 	}
@@ -147,17 +173,12 @@ func (s *Service) Named(ctx context.Context, u *User, name string) ([]store.Prin
 	if u.Tenant.Directory != nil {
 		found = slices.DeleteFunc(found, func(p store.Principal) bool { return strings.HasPrefix(p.ID, store.PersonPrefix) })
 
-		person, err := u.Tenant.Directory(ctx, u, name)
+		one, err := s.lookUp(ctx, u, name)
 		if err != nil {
 			return nil, err
 		}
 
-		if person != nil {
-			p := store.Principal{ID: store.PersonPrefix + person.Subject, Name: person.Name, Display: person.Display}
-			found = append(found, p)
-
-			return found, s.Store.PutPrincipals(ctx, u.Tenant.Name, p)
-		}
+		found = append(found, one...)
 	}
 
 	if len(found) == 0 {
@@ -166,6 +187,27 @@ func (s *Service) Named(ctx context.Context, u *User, name string) ([]store.Prin
 
 	return found, nil
 }
+
+// lookUp asks the directory for a person whom the user may find.
+func (s *Service) lookUp(ctx context.Context, u *User, name string) ([]store.Principal, error) {
+	if p, err := s.reach(ctx, u.Tenant, u.Name); err != nil || !p.shares(u.Name) && !u.isNamed(name) {
+		return nil, err
+	}
+
+	person, err := u.Tenant.Directory(ctx, u, name)
+	if err != nil || person == nil {
+		return nil, err
+	}
+
+	one, err := s.seen(ctx, u, []store.Principal{{ID: store.PersonPrefix + person.Subject, Name: person.Name, Display: person.Display}})
+	if err != nil || len(one) == 0 {
+		return nil, err
+	}
+
+	return one, s.Store.PutPrincipals(ctx, u.Tenant.Name, one...)
+}
+
+func (u *User) isNamed(name string) bool { return strings.EqualFold(u.Name, name) }
 
 // own is the account that belongs to the user.
 func (u *User) own() int64 {

@@ -26,8 +26,10 @@ func (f *fixture) other() *httptest.Server {
 
 	s := groupware.New(storetest.Open(f.T))
 	u := &groupware.User{Subject: "o", Attribute: "uid", Name: "o@example.net", Calendars: true, Contacts: true, Tenant: &groupware.Tenant{
-		Name: "o", TimeZone: "UTC", CalendarName: "Main", TaskListName: "Tasks", AddressBookName: "People", Limits: groupware.DefaultLimits,
+		Name: "o", TimeZone: "UTC", CalendarName: "Main", TaskListName: "Tasks", AddressBookName: "People", Limits: groupware.DefaultLimits, People: groupware.People{Sharing: groupware.WholeTenant, Delegates: true},
 	}}
+
+	storetest.LetShare(f, s.Store, "o")
 
 	if err := s.Open(f.Context(), u, nil); err != nil {
 		f.Fatal(err)

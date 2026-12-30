@@ -321,6 +321,7 @@ func fill(t *testing.T) *store.Store {
 	f.flush(ctx)
 
 	for _, sql := range []string{
+		`INSERT INTO people_rules VALUES ('` + loadTenant + `', '', true, true, '{*}')`,
 		// Every fifth person shares the calendar with their group, some with a department, and each with a colleague.
 		`INSERT INTO shares SELECT tenant, account, id, 'g:group-' || account % 500, 15, account << 32 FROM collections WHERE kind = 1 AND account % 5 = 0`,
 		`INSERT INTO shares SELECT tenant, account, id, 'g:department-' || account % 20, 3, account << 32 FROM collections WHERE kind = 1 AND account % 200 = 0`,
@@ -424,6 +425,7 @@ tenants:
   - name: example
     time_zone: Europe/Berlin
     public_url: https://mail.example.com
+    people: {sharing: tenant, delegates: true}
     listen:
       - address: 127.0.0.1:0
         tls: {cert_file: DIR/chain.pem, key_file: DIR/key.pem}

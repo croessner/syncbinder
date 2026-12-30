@@ -123,9 +123,23 @@ func (s *Service) PutDirectory(ctx context.Context, t *Tenant, name string, peop
 		return n, err
 	}
 
+	names := make([]string, len(people))
+	for i := range people {
+		names[i] = people[i].Account
+	}
+
+	p, err := s.reach(ctx, t, names...)
+	if err != nil {
+		return n, err
+	}
+
 	cards := map[string]Object{}
 
 	for i := range people {
+		if !p.whole(people[i].Account) {
+			continue // the rules do not show them to everybody
+		}
+
 		c := people[i].card(t.Name)
 		cards[jsobj.Text(c, "uid")] = c
 	}
