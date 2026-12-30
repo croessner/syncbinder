@@ -208,6 +208,7 @@ func (c *ctl) showAccount(w io.Writer, raw []byte) error {
 
 	rows := [][]string{
 		{"Subject", a.Subject + " (" + from + ")"}, {"Name", strings.TrimSpace(a.Name + "  " + a.DisplayName)}, {"Time zone", a.TimeZone},
+		{"Invitations", a.Invitations},
 		{"Last seen", a.Seen.Format("2006-01-02 15:04:05 MST")},
 		{"Holds", fmt.Sprintf("%d events and contacts (%d bytes), %d files (%d bytes)", a.Usage.Items, a.Usage.ItemBytes, a.Usage.Files, a.Usage.FileBytes)},
 	}
@@ -278,7 +279,8 @@ func (c *ctl) accounts() *cobra.Command {
 
 	set := command("set TENANT SUBJECT", "Change an account", put)
 	set.Flags().String("time-zone", "", "time zone of the person, empty for none")
-	_ = set.MarkFlagRequired("time-zone")
+	set.Flags().StringVar(&n.Invitations, "invitations", "", "what happens to invitations that arrive by mail: enter or ignore")
+	set.MarkFlagsOneRequired("time-zone", "invitations")
 
 	drop := command("delete TENANT SUBJECT", "Delete an account with everything in it", func(cmd *cobra.Command, args []string) error {
 		if err := sure(cmd); err != nil {
@@ -366,6 +368,10 @@ func body(n admin.NewAccount) map[string]any {
 
 	if n.TimeZone != nil {
 		out["time_zone"] = *n.TimeZone
+	}
+
+	if n.Invitations != "" {
+		out["invitations"] = n.Invitations
 	}
 
 	return out
@@ -709,6 +715,9 @@ func (c *ctl) restoreOne(cmd *cobra.Command, tenant, file, query string) error {
 	switch was.Kind {
 	case "", "person":
 		n["attribute"] = was.Attribute
+		if was.Invitations != "" {
+			n["invitations"] = was.Invitations
+		}
 	default:
 		at = path("tenants", tenant, "rooms", was.Name)
 		n = map[string]any{"subject": was.Subject, "kind": was.Kind, "name": was.DisplayName, "description": was.Description, "time_zone": was.TimeZone}

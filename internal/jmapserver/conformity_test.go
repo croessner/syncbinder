@@ -168,6 +168,35 @@ func TestSettings(t *testing.T) {
 	f.call("CalendarEvent/get", `{"ids":["$e"]}`).want("list/0/isOrigin = false", `list/0/updated = "2026-01-01T00:00:00Z"`)
 }
 
+// Whether invitations are entered is one object in the account of the person.
+func TestInvitationSettings(t *testing.T) {
+	f := newFixture(t)
+	eva := f.as("eva")
+	share(f, "eva")
+
+	f.more = `,"https://syncbinder.de/jmap/invitation-settings"`
+	eva.more = f.more
+
+	f.call("InvitationSettings/get", `{"ids":null}`).want(`type = "accountNotSupportedByMethod"`)
+
+	f.u.Tenant.Enter = true
+	eva.u.Tenant.Enter = true
+
+	f.call("InvitationSettings/get", `{"ids":null}`).want(`list = [{"addToCalendar":true,"id":"singleton"}]`).keep("s = state")
+	f.call("InvitationSettings/set", `{"ifInState":"$s","create":{"a":{}},"destroy":["singleton","other"],"update":{"singleton":{"addToCalendar":false},"other":{}}}`).
+		want(`updated = {"singleton":null}`, `notCreated/a/type = "singleton"`, `notDestroyed/singleton/type = "singleton"`, `notDestroyed/other/type = "notFound"`, `notUpdated/other/type = "notFound"`, `oldState = "$s"`)
+	f.call("InvitationSettings/get", `{"ids":["singleton","x"],"properties":["addToCalendar"]}`).want(`list = [{"addToCalendar":false,"id":"singleton"}]`, `notFound = ["x"]`)
+	f.call("InvitationSettings/set", `{"ifInState":"$s","update":{"singleton":{"addToCalendar":true}}}`).want(`type = "stateMismatch"`)
+
+	for _, bad := range []string{`{"addToCalendar":"no"}`, `{"other":true}`, `{"id":"x","addToCalendar":true}`} {
+		f.call("InvitationSettings/set", `{"update":{"singleton":`+bad+`}}`).want(`notUpdated/singleton/type = "invalidProperties"`)
+	}
+
+	f.call("InvitationSettings/get", `{"ids":null}`).want("list/0/addToCalendar = false")
+	eva.call("InvitationSettings/get", `{"accountId":"max-1","ids":null}`).want(`type = "accountNotSupportedByMethod"`)
+	eva.call("InvitationSettings/get", `{"accountId":"eva","ids":null}`).want("list/0/addToCalendar = true")
+}
+
 // Files that nothing refers to make room for new ones, and are for those only
 // who uploaded them.
 func TestWaitingFiles(t *testing.T) {

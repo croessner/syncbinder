@@ -283,6 +283,10 @@ func (s *Server) ownAccount(u *groupware.User) sessionAccount {
 		all[capAvailability] = map[string]any{"maxAvailabilityDuration": longest(u)}
 	}
 
+	if may(u, capInvitations) {
+		all[capInvitations] = map[string]any{}
+	}
+
 	owned(all, u, store.PersonPrefix+u.Subject)
 
 	return sessionAccount{Name: u.Name, IsPersonal: true, Capabilities: all}

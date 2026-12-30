@@ -64,6 +64,7 @@ var (
 // The types without a kind of their own in the store.
 const (
 	identityName  = "ParticipantIdentity"
+	settingsName  = "InvitationSettings"
 	principalName = "Principal"
 )
 
@@ -79,6 +80,8 @@ func allMethods() map[string]served {
 		identityName + "/get":              {capCalendars, identityGet},
 		identityName + "/changes":          {capCalendars, identityChanges},
 		identityName + "/set":              {capCalendars, identitySet},
+		settingsName + "/get":              {capInvitations, settingsGet},
+		settingsName + "/set":              {capInvitations, settingsSet},
 		principalName + "/get":             {capPrincipals, principalGet},
 		principalName + "/changes":         {capPrincipals, principalChanges},
 		principalName + "/set":             {capPrincipals, principalSet},
@@ -127,6 +130,8 @@ func may(u *groupware.User, capability string) bool {
 		return u.Calendars
 	case capContacts:
 		return u.Contacts
+	case capInvitations:
+		return u.Calendars && u.Tenant.Enter
 	}
 
 	return true
@@ -256,7 +261,7 @@ func (t *turn) enter(ctx context.Context, account, capability string) *methodErr
 		return t.explain(err)
 	case u == nil:
 		return &methodError{Type: errAccountNotFound}
-	case !may(u, capability) || h != nil && (capability == capPrincipals || capability == capAvailability):
+	case !may(u, capability) || h != nil && (capability == capPrincipals || capability == capAvailability || capability == capInvitations):
 		return &methodError{Type: errNotSupported}
 	}
 

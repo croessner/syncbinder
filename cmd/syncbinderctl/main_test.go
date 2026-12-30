@@ -134,6 +134,9 @@ func TestAccounts(t *testing.T) {
 	f.run("a/b (uid)", "accounts", "create", "one", "a/b", "--attribute", "uid", "--name", "anna@example.com")
 	f.run("Asia/Tokyo", "accounts", "set", "one", "a/b", "--time-zone", "Asia/Tokyo")
 	f.run("!time zone is not known", "accounts", "set", "one", "a/b", "--time-zone", "Mars/Base")
+	f.run("ignore", "accounts", "set", "one", "a/b", "--invitations", "ignore")
+	f.run("ignore", "accounts", "show", "one", "a/b")
+	f.run("!enter or ignore", "accounts", "set", "one", "a/b", "--invitations", "no")
 	f.run("a/b", "accounts", "list", "one")
 
 	if got := f.run("SUBJECT", "accounts", "list", "two"); strings.Contains(got, "a/b") {
@@ -280,7 +283,7 @@ func TestRooms(t *testing.T) {
 	f.run("2 accounts written", "backup", "one", f.at("backup"))
 	f.run("2 accounts read", "restore", "two", f.at("backup"))
 	f.run(subject, "rooms", "list", "two")
-	f.run("Holds      2 events", "accounts", "show", "two", subject)
+	f.run("Holds        2 events", "accounts", "show", "two", subject)
 
 	f.run("!--yes", "rooms", "delete", "one", "berlin@example.com")
 	f.run("", "rooms", "delete", "one", "berlin@example.com", "--yes")

@@ -24,7 +24,7 @@ const firstSchema = `
 	DROP INDEX memberships_collection, objects_time, accounts_people;
 	CREATE INDEX memberships_collection ON memberships (tenant, account, collection);
 	ALTER TABLE objects DROP search;
-	ALTER TABLE accounts DROP items, DROP item_bytes;
+	ALTER TABLE accounts DROP items, DROP item_bytes, DROP enter;
 	UPDATE schema_version SET version = 1`
 
 // kept is what the database keeps in addition for the sake of speed, and what it

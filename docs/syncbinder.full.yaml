@@ -225,7 +225,8 @@ tenants:
       # What happens to an invitation that arrives by mail: enter puts it into
       # the default calendar, without an answer yet; ignore leaves it to the
       # person. Changes and cancellations of events that are there, and
-      # answers, are entered either way.
+      # answers, are entered either way. With enter, each person can still
+      # decide otherwise for themselves.
       # invitations: enter
 
     # An address book with all people of the organization, which everybody can

@@ -15,7 +15,7 @@ import (
 )
 
 // SchemaVersion is the version of the schema that this program needs.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // ErrSchema is a database whose schema another version of the program made.
 var ErrSchema = errors.New("the database has another schema")
@@ -398,6 +398,9 @@ UPDATE accounts a SET items = o.n, item_bytes = o.size + coalesce((SELECT sum(s.
 	FROM (SELECT tenant, account, count(*) AS n, sum(size) AS size FROM objects GROUP BY tenant, account) o WHERE o.tenant = a.tenant AND o.account = a.id;
 
 ANALYZE accounts, memberships, objects;
+`}, {sql: `
+-- Whether invitations that arrive by mail are entered, as the person wants it.
+ALTER TABLE accounts ADD enter boolean NOT NULL DEFAULT true;
 `}}
 
 // fillSearch writes what a search looks at for all objects that are there.

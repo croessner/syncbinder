@@ -145,16 +145,28 @@ type Account struct {
 	DisplayName string    `json:"display_name,omitzero"`
 	Description string    `json:"description,omitzero"`
 	TimeZone    string    `json:"time_zone,omitzero"`
+	Invitations string    `json:"invitations,omitzero"` // of a person
 	Created     time.Time `json:"created"`
 	Seen        time.Time `json:"seen"`
 }
 
 const person = "person"
 
+// What happens to invitations of a person that arrive by mail.
+const (
+	enter  = "enter"
+	ignore = "ignore"
+)
+
 var accountKinds = map[store.AccountKind]string{store.Human: person, store.Room: "room", store.Equipment: "equipment", store.Directory: "directory"}
 
 func showAccount(a *store.Account) Account {
-	return Account{a.Subject, a.Attribute, a.Name, accountKinds[a.Kind], a.Display, a.About, a.TimeZone, a.Created.UTC().Truncate(time.Second), a.Seen.UTC().Truncate(time.Second)}
+	invitations := ""
+	if a.Kind == store.Human {
+		invitations = map[bool]string{true: enter, false: ignore}[a.Enter]
+	}
+
+	return Account{a.Subject, a.Attribute, a.Name, accountKinds[a.Kind], a.Display, a.About, a.TimeZone, invitations, a.Created.UTC().Truncate(time.Second), a.Seen.UTC().Truncate(time.Second)}
 }
 
 const mostAccounts = 1000
@@ -295,18 +307,51 @@ func (a *Admin) Account(ctx context.Context, tenant, subject string) (*AccountDe
 
 // NewAccount is what an account is created or changed with.
 type NewAccount struct {
-	Attribute string  `json:"attribute"`
-	Name      string  `json:"name"`
-	TimeZone  *string `json:"time_zone"`
+	Attribute   string  `json:"attribute"`
+	Name        string  `json:"name"`
+	TimeZone    *string `json:"time_zone"`
+	Invitations string  `json:"invitations"`
 }
 
-// PutAccount creates an account before its first login, or changes its zone.
+// PutAccount creates an account before its first login, or changes its
+// zone and what happens to its invitations.
 func (a *Admin) PutAccount(ctx context.Context, tenant, subject string, n NewAccount) (*AccountDetails, error) {
 	t, err := a.tenant(tenant)
 	if err != nil {
 		return nil, err
 	}
 
+	if n.Invitations != "" && n.Invitations != enter && n.Invitations != ignore {
+		return nil, wrong("invitations is enter or ignore")
+	}
+
+	found, err := a.personFor(ctx, tenant, subject, n)
+	if err != nil {
+		return nil, err
+	}
+
+	u := &groupware.User{Tenant: t, Subject: subject, Attribute: found.Attribute, Name: found.Name, Calendars: true, Contacts: true}
+	if err := a.Service.Open(ctx, u, func(string) error { return nil }); err != nil {
+		return nil, err
+	}
+
+	if n.TimeZone != nil {
+		if err := a.setZone(ctx, u, *n.TimeZone); err != nil {
+			return nil, err
+		}
+	}
+
+	if n.Invitations != "" {
+		if err := a.Service.EnterInvitations(ctx, u, n.Invitations == enter); err != nil {
+			return nil, err
+		}
+	}
+
+	return a.Account(ctx, tenant, subject)
+}
+
+// personFor returns the account that is there, or what a new one begins with.
+func (a *Admin) personFor(ctx context.Context, tenant, subject string, n NewAccount) (*store.Account, error) {
 	_, found, err := a.user(ctx, tenant, subject)
 
 	var p *problem
@@ -328,18 +373,7 @@ func (a *Admin) PutAccount(ctx context.Context, tenant, subject string, n NewAcc
 		return nil, wrong("attribute and name of an account change by a login only")
 	}
 
-	u := &groupware.User{Tenant: t, Subject: subject, Attribute: found.Attribute, Name: found.Name, Calendars: true, Contacts: true}
-	if err := a.Service.Open(ctx, u, func(string) error { return nil }); err != nil {
-		return nil, err
-	}
-
-	if n.TimeZone != nil {
-		if err := a.setZone(ctx, u, *n.TimeZone); err != nil {
-			return nil, err
-		}
-	}
-
-	return a.Account(ctx, tenant, subject)
+	return found, nil
 }
 
 func (a *Admin) setZone(ctx context.Context, u *groupware.User, name string) error {

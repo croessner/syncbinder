@@ -135,13 +135,23 @@ func (w *Writer) receive(ctx context.Context, calendar, from string) (*Outcome, 
 		return why, err
 	}
 
-	if len(m.items) == 0 && !w.User.Tenant.Enter {
+	if len(m.items) == 0 && (!w.User.Tenant.Enter || !w.Enter) {
 		return ignored("not_entered"), nil
 	}
 
 	w.from = &sender{nameOf(m.event, "mailto:"+from), from}
 
 	return w.enter(ctx, m.edits, m.items, m.home)
+}
+
+// EnterInvitations says whether invitations that arrive by mail are entered for
+// a person.
+func (s *Service) EnterInvitations(ctx context.Context, u *User, enter bool) error {
+	return s.Write(ctx, u, func(w *Writer) error {
+		w.Enter = enter
+
+		return nil
+	})
 }
 
 // understood is what a message means for a calendar.

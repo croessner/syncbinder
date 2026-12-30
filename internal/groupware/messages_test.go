@@ -251,6 +251,14 @@ func statusOf(i *store.Item, address string) string {
 	return "nobody"
 }
 
+func (f *fixture) enter(yes bool) {
+	f.Helper()
+
+	if err := f.s.EnterInvitations(f.Context(), f.u, yes); err != nil {
+		f.Fatal(err)
+	}
+}
+
 func TestReceive(t *testing.T) {
 	max := newFixture(t)
 	max.u.Name = "max@example.org"
@@ -295,7 +303,16 @@ func TestReceive(t *testing.T) {
 	eva.receive(invitation, "ignored not_entered")
 
 	eva.u.Tenant.Enter = true
+	eva.enter(false)
+	eva.receive(invitation, "ignored not_entered")
+
+	eva.enter(true)
 	eva.receive(invitation, "entered")
+
+	// What is there changes also without the wish.
+	eva.enter(false)
+	eva.receive(invitation, "updated")
+	eva.enter(true)
 
 	i := eva.one("a")
 	if i == nil || i.Data["title"] != "Plan" || i.Data["useDefaultAlerts"] != true || statusOf(i, "eva@example.org") != "needs-action" && statusOf(i, "eva@example.org") != "" {

@@ -170,6 +170,9 @@ type Account struct {
 	Zones         string // the version of the time zone rules
 	TimeZone      string // the person's own, if known
 	Created, Seen time.Time
+	// Enter puts invitations that arrive by mail into the calendar, if the tenant
+	// does so.
+	Enter bool
 	// Stored is the number of all events, tasks and contacts, StoredBytes their size
 	// with what others set for themselves.
 	Stored, StoredBytes int64
@@ -182,7 +185,7 @@ func (a *Account) State(k Kind) int64 { return max(a.States[k-1], a.Floor) }
 // Empty reports whether nothing was ever stored in the account.
 func (a *Account) Empty() bool { return a.Seq == a.ID<<32 }
 
-const accountColumns = `tenant, id, subject, name, display, kind, about, groups, attribute, seq, floor, states, zones, time_zone, created, seen, items, item_bytes`
+const accountColumns = `tenant, id, subject, name, display, kind, about, groups, attribute, seq, floor, states, zones, time_zone, created, seen, items, item_bytes, enter`
 
 // Shown is the name of the person for people.
 func (a *Account) Shown() string { return cmp.Or(a.Display, a.Name) }
@@ -190,7 +193,7 @@ func (a *Account) Shown() string { return cmp.Or(a.Display, a.Name) }
 func scanAccount(row pgx.CollectableRow) (*Account, error) {
 	a := &Account{}
 
-	return a, row.Scan(&a.Tenant, &a.ID, &a.Subject, &a.Name, &a.Display, &a.Kind, &a.About, &a.Groups, &a.Attribute, &a.Seq, &a.Floor, &a.States, &a.Zones, &a.TimeZone, &a.Created, &a.Seen, &a.Stored, &a.StoredBytes)
+	return a, row.Scan(&a.Tenant, &a.ID, &a.Subject, &a.Name, &a.Display, &a.Kind, &a.About, &a.Groups, &a.Attribute, &a.Seq, &a.Floor, &a.States, &a.Zones, &a.TimeZone, &a.Created, &a.Seen, &a.Stored, &a.StoredBytes, &a.Enter)
 }
 
 func one[T any](ctx context.Context, q querier, scan pgx.RowToFunc[T], sql string, args ...any) (T, error) {
@@ -504,8 +507,8 @@ func (s *Store) ChangeAll(ctx context.Context, tenant string, ids []int64, f fun
 func (c *Change) finish(ctx context.Context, tx pgx.Tx) error {
 	a := c.Account
 
-	if _, err := tx.Exec(ctx, `UPDATE accounts SET seq = $3, states = $4, zones = $5, time_zone = $6, items = $7, item_bytes = $8 WHERE tenant = $1 AND id = $2`,
-		a.Tenant, a.ID, a.Seq, a.States, a.Zones, a.TimeZone, a.Stored, a.StoredBytes); err != nil || a.Seq == c.before {
+	if _, err := tx.Exec(ctx, `UPDATE accounts SET seq = $3, states = $4, zones = $5, time_zone = $6, items = $7, item_bytes = $8, enter = $9 WHERE tenant = $1 AND id = $2`,
+		a.Tenant, a.ID, a.Seq, a.States, a.Zones, a.TimeZone, a.Stored, a.StoredBytes, a.Enter); err != nil || a.Seq == c.before {
 		return err
 	}
 

@@ -429,6 +429,7 @@ components:
         display_name: {type: string}
         description: {type: string}
         time_zone: {type: string}
+        invitations: {type: string, enum: [enter, ignore], description: "What happens to invitations of a person that arrive by mail, if the tenant does not ignore all."}
         created: {type: string, format: date-time}
         seen: {type: string, format: date-time}
     AccountDetails:
@@ -442,6 +443,7 @@ components:
         display_name: {type: string}
         description: {type: string}
         time_zone: {type: string}
+        invitations: {type: string, enum: [enter, ignore], description: "What happens to invitations of a person that arrive by mail, if the tenant does not ignore all."}
         created: {type: string, format: date-time}
         seen: {type: string, format: date-time}
         usage:
@@ -460,6 +462,7 @@ components:
         attribute: {type: string, description: Needed for a new account. It must be the attribute that the login server names.}
         name: {type: string, description: Needed for a new account.}
         time_zone: {type: string, description: Empty takes it away.}
+        invitations: {type: string, enum: [enter, ignore], description: What happens to invitations that arrive by mail.}
     Collection:
       type: object
       required: [id, kind, path, default, resources, settings]

@@ -35,9 +35,13 @@ const (
 	// capJoined is an extension for who joins several servers to one: with it a
 	// new push subscription may bring its ID, so that it has the same everywhere.
 	capJoined = "https://nauthilus.org/ns/jmap/joined-subscriptions"
+
+	// capInvitations is an extension: whether invitations that arrive by mail are
+	// entered.
+	capInvitations = "https://syncbinder.de/jmap/invitation-settings"
 )
 
-var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability, capVAPID, capJoined}
+var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability, capVAPID, capJoined, capInvitations}
 
 // The limits of the core capability (RFC 8620 §2).
 const (
