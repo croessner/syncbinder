@@ -22,15 +22,23 @@ func (t *turn) view(i *store.Item) groupware.Object {
 	o := jsobj.Clone(i.Data)
 	o["id"], o[placesOf(i.Kind)] = i.ID, jsobj.Set(i.In)
 
-	if i.Kind == store.Event {
+	if i.Kind.Scheduled() {
 		t.complete(o)
 	}
 
 	return o
 }
 
-// complete sets the properties that every event has in JMAP.
+// complete sets the properties that every event or task has in JMAP.
 func (t *turn) complete(o groupware.Object) {
+	if jscal.IsTask(o) {
+		if o["useDefaultAlerts"] == nil {
+			o["useDefaultAlerts"] = false
+		}
+
+		return
+	}
+
 	o["isOrigin"] = t.isOrigin(o)
 
 	for _, name := range []string{"isDraft", "useDefaultAlerts"} {
@@ -123,9 +131,16 @@ func splitID(id string) (base, recurrence string) {
 	return base, caltime.Of(at, time.UTC).String()
 }
 
-// eventRequest is what a client wants to know about events.
+// baseOf is the property that names the series of an occurrence.
+func baseOf(k store.Kind) string {
+	return map[store.Kind]string{store.Event: "baseEventId", store.Task: "baseTaskId"}[k]
+}
+
+// eventRequest is what a client wants to know about events or tasks.
 type eventRequest struct {
 	*getRequest
+
+	kind store.Kind
 
 	before, after *string
 	reduce        bool
@@ -135,17 +150,31 @@ type eventRequest struct {
 
 func (q *eventRequest) wants(name string) bool { return slices.Contains(q.properties, name) }
 
-func eventGet(ctx context.Context, t *turn, args object) (any, *methodError) {
-	q := &eventRequest{zone: caltime.UTC}
+// inUTC reports whether the client wants times that only events have.
+func (q *eventRequest) inUTC() bool {
+	return q.kind == store.Event && (q.wants("utcStart") || q.wants("utcEnd"))
+}
 
-	var merr *methodError
-	if q.getRequest, merr = t.readGet(args, nil, map[string]any{
-		"recurrenceOverridesBefore": &q.before, "recurrenceOverridesAfter": &q.after, "reduceParticipants": &q.reduce, "timeZone": &q.zone,
-	}); merr != nil {
-		return nil, merr
+func scheduledGet(d *dataType) method {
+	return func(ctx context.Context, t *turn, args object) (any, *methodError) {
+		q := &eventRequest{kind: d.kind, zone: caltime.UTC}
+
+		more := map[string]any{"recurrenceOverridesBefore": &q.before, "recurrenceOverridesAfter": &q.after, "timeZone": &q.zone}
+		if d.kind == store.Event {
+			more["reduceParticipants"] = &q.reduce
+		}
+
+		var merr *methodError
+		if q.getRequest, merr = t.readGet(args, nil, more); merr != nil {
+			return nil, merr
+		}
+
+		return t.scheduled(ctx, q)
 	}
+}
 
-	if (q.wants("utcStart") || q.wants("utcEnd")) && q.wants("recurrenceOverrides") {
+func (t *turn) scheduled(ctx context.Context, q *eventRequest) (any, *methodError) {
+	if q.inUTC() && q.wants("recurrenceOverrides") {
 		return nil, invalidArguments("recurrenceOverrides cannot be read together with utcStart or utcEnd")
 	}
 
@@ -159,7 +188,7 @@ func eventGet(ctx context.Context, t *turn, args object) (any, *methodError) {
 
 	var out *getResponse
 
-	merr = t.read(ctx, func(r *groupware.Reader) (err error) {
+	merr := t.read(ctx, func(r *groupware.Reader) (err error) {
 		out, err = t.events(ctx, r, q)
 
 		return err
@@ -174,10 +203,10 @@ func (t *turn) events(ctx context.Context, r *groupware.Reader, q *eventRequest)
 		return nil, invalidArguments("the time zone is not known")
 	}
 
-	out := t.newGet(stateIn(r, store.Event))
+	out := t.newGet(stateIn(r, q.kind))
 
 	if q.ids == nil {
-		items, err := t.items(ctx, r, store.Event, nil)
+		items, err := t.items(ctx, r, q.kind, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -196,7 +225,7 @@ func (t *turn) events(ctx context.Context, r *groupware.Reader, q *eventRequest)
 		}
 	}
 
-	items, err := r.Items(ctx, store.Event, bases)
+	items, err := r.Items(ctx, q.kind, bases)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +283,7 @@ func (t *turn) occurrence(r *groupware.Reader, i *store.Item, recurrence string)
 
 func (t *turn) instanceView(o groupware.Object, i *store.Item, recurrence string) groupware.Object {
 	o = jsobj.Clone(o)
-	o["id"], o["baseEventId"], o["calendarIds"] = instanceID(i.ID, recurrence), i.ID, jsobj.Set(i.In)
+	o["id"], o[baseOf(i.Kind)], o[placesOf(i.Kind)] = instanceID(i.ID, recurrence), i.ID, jsobj.Set(i.In)
 	o["recurrenceRule"], o["recurrenceOverrides"] = nil, nil
 
 	t.complete(o)
@@ -264,7 +293,7 @@ func (t *turn) instanceView(o groupware.Object, i *store.Item, recurrence string
 
 // show reduces an event to what the client asked for.
 func (q *eventRequest) show(r *groupware.Reader, o groupware.Object) (groupware.Object, error) {
-	if q.wants("utcStart") || q.wants("utcEnd") {
+	if q.inUTC() {
 		start, end, err := times(r, o, q.floating)
 		if err != nil {
 			return nil, err
@@ -273,8 +302,8 @@ func (q *eventRequest) show(r *groupware.Reader, o groupware.Object) (groupware.
 		o["utcStart"], o["utcEnd"] = utc(start), utc(end)
 	}
 
-	if q.wants("baseEventId") && o["baseEventId"] == nil {
-		o["baseEventId"] = nil
+	if base := baseOf(q.kind); q.wants(base) && o[base] == nil {
+		o[base] = nil
 	}
 
 	if err := q.limit(r, o); err != nil {

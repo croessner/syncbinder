@@ -62,21 +62,28 @@ func (s *Service) Alerts(ctx context.Context, u *User, from, until, horizon time
 	in := []*User{u}
 
 	for _, h := range hosts {
-		if h.Subscribed && h.Calendars {
+		if h.Subscribed && (h.Calendars || h.TaskLists) {
 			in = append(in, u.In(h.Account))
 		}
 	}
 
 	for _, there := range in {
 		err := s.Read(ctx, there, func(r *Reader) error {
-			return r.alerts(ctx, from, horizon, func(a *Alert) {
+			each := func(a *Alert) {
 				switch {
 				case a.At.Before(until):
 					due = append(due, a)
 				case a.At.Before(next):
 					next = a.At
 				}
-			})
+			}
+
+			err := r.alerts(ctx, store.Calendar, from, horizon, each)
+			if err == nil && u.Tenant.Tasks {
+				err = r.alerts(ctx, store.TaskList, from, horizon, each)
+			}
+
+			return err
 		})
 
 		// The share may have ended in the meantime.
@@ -90,17 +97,17 @@ func (s *Service) Alerts(ctx context.Context, u *User, from, until, horizon time
 	return due, next, nil
 }
 
-func (r *Reader) alerts(ctx context.Context, from, to time.Time, each func(*Alert)) error {
-	all, err := r.Collections(ctx, store.Calendar)
+func (r *Reader) alerts(ctx context.Context, k store.Kind, from, to time.Time, each func(*Alert)) error {
+	all, err := r.Collections(ctx, k)
 	if err != nil {
 		return err
 	}
 
-	calendars, ids := map[string]*store.Collection{}, []string{}
+	lists, ids := map[string]*store.Collection{}, []string{}
 
 	for _, c := range all {
 		if r.Rights(c)&MayReadItems != 0 && c.Data["isSubscribed"] != false {
-			calendars[c.ID] = c
+			lists[c.ID] = c
 			ids = append(ids, c.ID)
 		}
 	}
@@ -109,11 +116,11 @@ func (r *Reader) alerts(ctx context.Context, from, to time.Time, each func(*Aler
 		return nil
 	}
 
-	return r.Each(ctx, store.Event, store.Range{From: from.Add(-alertsAfter), To: to.Add(alertsBefore), Collections: ids}, func(i *store.Item) error {
+	return r.Each(ctx, k.Of(), store.Range{From: from.Add(-alertsAfter), To: to.Add(alertsBefore), Collections: ids}, func(i *store.Item) error {
 		in := make([]*store.Collection, 0, len(i.In))
 
 		for _, id := range i.In {
-			if c := calendars[id]; c != nil {
+			if c := lists[id]; c != nil {
 				in = append(in, c)
 			}
 		}
@@ -126,7 +133,7 @@ func (r *Reader) alertsOf(i *store.Item, in []*store.Collection, from, to time.T
 	defaults := map[bool]Object{}
 
 	of := func(e Object) Object {
-		if e["status"] == "cancelled" || r.declined(e) {
+		if e["status"] == "cancelled" || jscal.Finished(e) || r.declined(e) {
 			return nil
 		}
 
@@ -196,7 +203,7 @@ func (r *Reader) declined(e Object) bool {
 // is: that of an occurrence only if the occurrence has alerts of its own.
 func (s *Service) Acknowledge(ctx context.Context, a *Alert) error {
 	return s.Write(ctx, a.User, func(w *Writer) error {
-		items, err := w.Items(ctx, store.Event, []string{a.Item.ID})
+		items, err := w.Items(ctx, a.Item.Kind, []string{a.Item.ID})
 		if err != nil || len(items) == 0 {
 			return err
 		}
@@ -212,7 +219,7 @@ func (s *Service) Acknowledge(ctx context.Context, a *Alert) error {
 		w.quiet = true
 		d := &Draft{Old: items[0], New: &n}
 
-		if err := w.Apply(ctx, store.Event, []*Draft{d}); err != nil {
+		if err := w.Apply(ctx, a.Item.Kind, []*Draft{d}); err != nil {
 			return err
 		}
 

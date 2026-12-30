@@ -7,6 +7,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +17,19 @@ import (
 // CalendarAlert is the name of alerts among the types that a program hears of
 // (draft-ietf-jmap-calendars, section 6.4).
 const CalendarAlert = "CalendarAlert"
+
+// TaskAlert is CalendarAlert for the alerts of tasks.
+const TaskAlert = "TaskAlert"
+
+// AlertType tells which of both an object is. In a text its quotes would be
+// escaped.
+func AlertType(body string) string {
+	if strings.Contains(body, `"@type":"`+TaskAlert+`"`) {
+		return TaskAlert
+	}
+
+	return CalendarAlert
+}
 
 const (
 	// clockRest lets changes gather before somebody calculates again.
@@ -95,7 +110,7 @@ func (s *Store) TakeClocks(ctx context.Context, tenant string, lease time.Durati
 
 // Ring is what becomes of the alerts that are due.
 type Ring struct {
-	Shown []string // CalendarAlert objects for the programs of the person
+	Shown []string // CalendarAlert and TaskAlert objects for the programs of the person
 	Mails []*Mail
 	// Next is when somebody has to look again.
 	Next time.Time
@@ -122,13 +137,16 @@ func (s *Store) PutClock(ctx context.Context, tenant string, k *Clock, r Ring) e
 			}
 		}
 
-		if len(r.Shown) == 0 {
-			return nil
-		}
+		for _, name := range []string{CalendarAlert, TaskAlert} {
+			some := slices.DeleteFunc(slices.Clone(r.Shown), func(a string) bool { return AlertType(a) != name })
+			if len(some) == 0 {
+				continue
+			}
 
-		if _, err := tx.Exec(ctx, `UPDATE subscriptions SET alerts = alerts || $3::text[], alerts_at = alerts_at || array_fill(now(), ARRAY[cardinality($3::text[])]), due = now() WHERE tenant = $1 AND account = $2 AND verified AND calendars
-			AND expires > now() AND (types IS NULL OR $4 = ANY(types)) AND cardinality(alerts) < $5`, tenant, k.Account, r.Shown, CalendarAlert, maxAlertsKept); err != nil {
-			return err
+			if _, err := tx.Exec(ctx, `UPDATE subscriptions SET alerts = alerts || $3::text[], alerts_at = alerts_at || array_fill(now(), ARRAY[cardinality($3::text[])]), due = now() WHERE tenant = $1 AND account = $2 AND verified AND calendars
+			AND expires > now() AND (types IS NULL OR $4 = ANY(types)) AND cardinality(alerts) < $5`, tenant, k.Account, some, name, maxAlertsKept); err != nil {
+				return err
+			}
 		}
 
 		for _, a := range r.Shown {

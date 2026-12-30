@@ -59,6 +59,8 @@ var (
 	eventType       = &dataType{"CalendarEvent", capCalendars, store.Event}
 	addressBookType = &dataType{"AddressBook", capContacts, store.AddressBook}
 	cardType        = &dataType{"ContactCard", capContacts, store.Contact}
+	taskListType    = &dataType{"TaskList", capTasks, store.TaskList}
+	taskType        = &dataType{"Task", capTasks, store.Task}
 )
 
 // The types without a kind of their own in the store.
@@ -94,25 +96,20 @@ func allMethods() map[string]served {
 		principalName + "/query":           {capPrincipals, principalQuery},
 		principalName + "/queryChanges":    {capPrincipals, principalQueryChanges},
 		principalName + "/getAvailability": {capAvailability, availabilityGet},
-		eventType.name + "/query":          {capCalendars, queryOf(eventType)},
-		eventType.name + "/queryChanges":   {capCalendars, queryChangesOf(eventType)},
-		cardType.name + "/query":           {capContacts, queryOf(cardType)},
-		cardType.name + "/queryChanges":    {capContacts, queryChangesOf(cardType)},
-		eventType.name + "/get":            {capCalendars, eventGet},
+		eventType.name + "/get":            {capCalendars, scheduledGet(eventType)},
+		taskType.name + "/get":             {capTasks, scheduledGet(taskType)},
 		cardType.name + "/get":             {capContacts, cardGet},
 		"Blob/copy":                        {capCore, blobCopy},
-		eventType.name + "/copy":           {capCalendars, itemCopy(eventType)},
-		cardType.name + "/copy":            {capContacts, itemCopy(cardType)},
 	}
 
-	for _, d := range []*dataType{calendarType, addressBookType} {
+	for _, d := range []*dataType{calendarType, addressBookType, taskListType} {
 		all[d.name+"/get"] = served{d.capability, collectionGet(d)}
 		all[d.name+"/set"] = served{d.capability, collectionSet(d)}
 		all[d.name+"/export"] = served{capFiles, exportOf(d)}
 		all[d.name+"/import"] = served{capFiles, importOf(d)}
 	}
 
-	for _, d := range []*noticeType{eventNoticeType, shareNoticeType} {
+	for _, d := range []*noticeType{eventNoticeType, taskNoticeType, shareNoticeType} {
 		all[d.name+"/get"] = served{d.capability, d.get}
 		all[d.name+"/changes"] = served{d.capability, d.changes}
 		all[d.name+"/set"] = served{d.capability, d.set}
@@ -120,11 +117,14 @@ func allMethods() map[string]served {
 		all[d.name+"/queryChanges"] = served{d.capability, d.queryChanges}
 	}
 
-	for _, d := range []*dataType{eventType, cardType} {
+	for _, d := range []*dataType{eventType, cardType, taskType} {
 		all[d.name+"/set"] = served{d.capability, itemSet(d)}
+		all[d.name+"/copy"] = served{d.capability, itemCopy(d)}
+		all[d.name+"/query"] = served{d.capability, queryOf(d)}
+		all[d.name+"/queryChanges"] = served{d.capability, queryChangesOf(d)}
 	}
 
-	for _, d := range []*dataType{calendarType, addressBookType, eventType, cardType} {
+	for _, d := range []*dataType{calendarType, addressBookType, taskListType, eventType, cardType, taskType} {
 		all[d.name+"/changes"] = served{d.capability, changesOf(d)}
 	}
 
@@ -138,6 +138,8 @@ func may(u *groupware.User, capability string) bool {
 		return u.Calendars
 	case capContacts:
 		return u.Contacts
+	case capTasks:
+		return u.Tasks && u.Tenant.Tasks
 	case capInvitations:
 		return u.Calendars && u.Tenant.Enter
 	case capDelegates: // they act in both
@@ -145,7 +147,7 @@ func may(u *groupware.User, capability string) bool {
 	case capPrivate:
 		return u.Calendars
 	case capFiles:
-		return u.Calendars || u.Contacts
+		return u.Calendars || u.Contacts || may(u, capTasks)
 	case capLinks:
 		return u.Calendars && u.Tenant.Links != ""
 	}
@@ -257,9 +259,9 @@ func (t *turn) visit(ctx context.Context, account string) (*groupware.User, *gro
 	}
 
 	for _, h := range t.hosts {
-		if h.Subject == account && (h.Calendars || h.Contacts) {
+		if h.Subject == account && (h.Calendars || h.Contacts || h.TaskLists && t.login.Tenant.Tasks) {
 			u := t.login.In(h.Account)
-			u.Calendars, u.Contacts, u.Standard = h.Calendars, h.Contacts, !slices.Contains(t.using, capPrivate)
+			u.Calendars, u.Tasks, u.Contacts, u.Standard = h.Calendars, h.TaskLists, h.Contacts, !slices.Contains(t.using, capPrivate)
 
 			return u, h, nil
 		}

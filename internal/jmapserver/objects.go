@@ -374,8 +374,10 @@ func (t *turn) named(patch groupware.Object) groupware.Object {
 	return out
 }
 
-func isPlaces(name string) bool { return name == "calendarIds" || name == "addressBookIds" }
+func isPlaces(name string) bool {
+	return name == "calendarIds" || name == "taskListIds" || name == "addressBookIds"
+}
 
 func placesOf(k store.Kind) string {
-	return map[store.Kind]string{store.Event: "calendarIds", store.Contact: "addressBookIds"}[k]
+	return map[store.Kind]string{store.Event: "calendarIds", store.Task: "taskListIds", store.Contact: "addressBookIds"}[k]
 }

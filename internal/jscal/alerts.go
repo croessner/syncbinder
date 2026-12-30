@@ -82,9 +82,13 @@ func (s *Series) ring(o Occurrence, alert any) time.Time {
 		return time.Time{}
 	}
 
-	from := o.Start
+	from, needed := o.Start, "start"
 	if t["relativeTo"] == "end" {
-		from = o.End
+		from, needed = o.End, "due"
+	}
+
+	if IsTask(o.Event) && o.Event[needed] == nil {
+		return time.Time{}
 	}
 
 	if d.Days == 0 {

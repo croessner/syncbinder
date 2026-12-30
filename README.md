@@ -4,7 +4,7 @@ SyncBinder is one server for calendars and contacts. It speaks JMAP, CalDAV and 
 
 **[syncbinder.de](https://syncbinder.de/)** has a [tour of ten minutes](https://syncbinder.de/get-started/) and the [handbook](https://syncbinder.de/handbook/).
 
-**Status:** 0.3.0 is the current release and in production use, with Apple Calendar among others. Programs such as Thunderbird have not been tried yet. The [milestones](docs/developers/milestones.md) say what is built.
+**Status:** 0.4.0 is the current release and in production use, with Apple Calendar among others. Programs such as Thunderbird have not been tried yet. The [milestones](docs/developers/milestones.md) say what is built.
 
 - [Architecture and decisions](ARCHITECTURE.md)
 - [Operations](docs/operations.md): installation, backup, monitoring
@@ -13,7 +13,7 @@ SyncBinder is one server for calendars and contacts. It speaks JMAP, CalDAV and 
 
 ## What it does today
 
-- Calendars and address books over CalDAV, CardDAV and JMAP on the same data, shared with others or not, with free and busy times. Task lists over CalDAV.
+- Calendars and address books over CalDAV, CardDAV and JMAP on the same data, shared with others or not, with free and busy times. Task lists over CalDAV, and over JMAP after its [draft](ARCHITECTURE.md#where-syncbinder-deviates-from-the-standards).
 - Invitations and alerts by mail, through the sister projects. Rooms and equipment that can be booked.
 - Rules for domains that say who can find whom, share and appoint delegates. Links for people without an account.
 - An address book of the organization with the people that Nauthilus knows.

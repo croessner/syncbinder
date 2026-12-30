@@ -316,7 +316,7 @@ func (s *Server) ownAccount(u *groupware.User, reach *groupware.Reach) sessionAc
 // hostAccount describes the account of somebody else.
 func (s *Server) hostAccount(u *groupware.User, h *groupware.Host) sessionAccount {
 	there := *u
-	there.Calendars, there.Contacts = h.Calendars, h.Contacts
+	there.Calendars, there.Tasks, there.Contacts = h.Calendars, h.TaskLists, h.Contacts
 	all := capabilitiesFor(&there, h.Delegate)
 	owned(all, u, h.PrincipalID())
 
@@ -360,6 +360,13 @@ func capabilitiesFor(u *groupware.User, mayCreate bool) map[string]any {
 
 	if u.Contacts {
 		all[capContacts] = map[string]any{"maxAddressBooksPerCard": l.CollectionsEach, "mayCreateAddressBook": mayCreate}
+	}
+
+	if may(u, capTasks) {
+		all[capTasks] = map[string]any{
+			"maxTaskListsPerTask": l.CollectionsEach, "minDateTime": utc(caltime.Min.In(time.UTC)), "maxDateTime": utc(caltime.Max.In(time.UTC)),
+			"maxExpandedQueryDuration": longest(u), "mayCreateTaskList": mayCreate,
+		}
 	}
 
 	if may(u, capFiles) {
@@ -410,7 +417,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, u *groupware.User) 
 		return
 	}
 
-	req, bad := parseRequest(body)
+	req, bad := parseRequest(body, u.Tenant)
 	if bad != nil {
 		fail(w, bad)
 

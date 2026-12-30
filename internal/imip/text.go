@@ -197,7 +197,7 @@ func organizerOf(e Object) string {
 
 // times says when an event takes place, in its own time zone.
 func (l *language) times(z *caltime.Zones, e Object) string {
-	start, err := caltime.ParseLocal(jsobj.Text(e, "start"))
+	start, err := caltime.ParseLocal(cmp.Or(jsobj.Text(e, "start"), jsobj.Text(e, "due"))) // a task may have only the latter
 	if err != nil {
 		return ""
 	}

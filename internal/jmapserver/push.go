@@ -326,8 +326,8 @@ type message struct {
 // news are the messages for a program: the alerts first, because they are in a
 // hurry.
 func (p *pusher) news(n *store.Subscription, now states) (all []message) {
-	if n.Types == nil || slices.Contains(n.Types, store.CalendarAlert) {
-		for _, a := range n.Alerts {
+	for _, a := range n.Alerts {
+		if n.Types == nil || slices.Contains(n.Types, store.AlertType(a.Body)) {
 			all = append(all, message{[]byte(a.Body), alertWaits - time.Since(a.At), true})
 		}
 	}
@@ -349,7 +349,7 @@ func (p *pusher) person(ctx context.Context, n *store.Subscription) (*groupware.
 
 	u := &groupware.User{
 		Tenant: p.srv.Tenant, Subject: m.Subject, Attribute: m.Attribute, Name: m.Name, DisplayName: m.Display, Groups: m.Groups, Account: n.Account,
-		Calendars: n.Calendars, Contacts: n.Contacts,
+		Calendars: n.Calendars, Tasks: n.Calendars, Contacts: n.Contacts,
 	}
 
 	if time.Since(n.Checked) < pushCheck {

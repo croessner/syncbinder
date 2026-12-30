@@ -47,7 +47,7 @@ func itemSet(d *dataType) method {
 	}
 }
 
-// itemRun is a /set of events or contacts.
+// itemRun is a /set of events, tasks or contacts.
 type itemRun struct {
 	*turn
 	*dataType
@@ -165,7 +165,7 @@ func (s *itemRun) load(ctx context.Context) error {
 }
 
 func (s *itemRun) split(id string) (base, recurrence string) {
-	if s.kind == store.Event {
+	if s.kind.Scheduled() {
 		return splitID(id)
 	}
 
@@ -311,7 +311,7 @@ func (s *itemRun) finish(k *work) (*groupware.Draft, error) {
 	}
 
 	if d.Err == nil {
-		if s.kind == store.Event {
+		if s.kind.Scheduled() {
 			d.Err = s.finishEvent(k, d.New)
 		} else {
 			d.Err = s.finishCard(k, d.New)
@@ -331,11 +331,8 @@ func (s *itemRun) data(k *work) (groupware.Object, []string, error) {
 		before = s.view(k.old)
 	}
 
-	for _, name := range []string{"id", "baseEventId", "isOrigin"} {
-		if s.kind == store.Contact && name != "id" {
-			continue
-		}
-
+	set := map[store.Kind][]string{store.Event: {"id", "baseEventId", "isOrigin"}, store.Task: {"id", "baseTaskId"}, store.Contact: {"id"}}[s.kind]
+	for _, name := range set {
 		if !jsobj.Equal(data[name], before[name]) {
 			return nil, nil, wrongProperty(name, "only the server sets it")
 		}
@@ -343,12 +340,12 @@ func (s *itemRun) data(k *work) (groupware.Object, []string, error) {
 		delete(data, name)
 	}
 
-	set, ok := data[places].(groupware.Object)
+	in, ok := data[places].(groupware.Object)
 	if !ok {
 		return nil, nil, wrongProperty(places, "at least one is needed")
 	}
 
-	for _, on := range set {
+	for _, on := range in {
 		if on != true {
 			return nil, nil, wrongProperty(places, "every value has to be true")
 		}
@@ -356,7 +353,7 @@ func (s *itemRun) data(k *work) (groupware.Object, []string, error) {
 
 	delete(data, places)
 
-	return data, jsobj.Keys(set), nil
+	return data, jsobj.Keys(in), nil
 }
 
 func (s *itemRun) finishCard(k *work, n *store.Item) error {

@@ -18,7 +18,7 @@ const maxNews = 50
 
 // notify tells others of changed events.
 func (b *batch) notify(ctx context.Context, drafts []*Draft) error {
-	if b.kind != store.Event || b.w.quiet {
+	if !b.kind.Scheduled() || b.w.quiet {
 		return nil
 	}
 
@@ -74,6 +74,12 @@ func (w *Writer) audience(ctx context.Context) (func(id string) bool, error) {
 	}, err
 }
 
+// tells has the names of what a notice tells.
+var tells = map[store.Kind]struct{ id, object, patch string }{
+	store.EventNotice: {"calendarEventId", "event", "eventPatch"},
+	store.TaskNotice:  {"taskId", "task", "taskPatch"},
+}
+
 // news describes a change to others, nil if there is nothing to tell.
 func (w *Writer) news(d *Draft) *store.Notice {
 	i := d.New
@@ -81,8 +87,15 @@ func (w *Writer) news(d *Draft) *store.Notice {
 		i = d.Old
 	}
 
-	data := Object{"changedBy": w.User.entity(), "calendarEventId": i.ID}
-	n := &store.Notice{Kind: store.EventNotice, About: i.ID, By: store.PersonPrefix + w.User.Subject, Collections: i.In, Data: data}
+	is := tells[store.EventNotice]
+	kind := store.EventNotice
+
+	if i.Kind == store.Task {
+		kind, is = store.TaskNotice, tells[store.TaskNotice]
+	}
+
+	data := Object{"changedBy": w.User.entity(), is.id: i.ID}
+	n := &store.Notice{Kind: kind, About: i.ID, By: store.PersonPrefix + w.User.Subject, Collections: i.In, Data: data}
 
 	if w.from != nil {
 		data["changedBy"], n.By = w.from.entity(), "" // the user hears of it too
@@ -90,9 +103,9 @@ func (w *Writer) news(d *Draft) *store.Notice {
 
 	switch {
 	case d.Old == nil:
-		data["type"], data["event"] = "created", w.common(d.New)
+		data["type"], data[is.object] = "created", w.common(d.New)
 	case d.New == nil:
-		data["type"], data["event"] = "destroyed", w.common(d.Old)
+		data["type"], data[is.object] = "destroyed", w.common(d.Old)
 	default:
 		before := w.common(d.Old)
 
@@ -101,13 +114,13 @@ func (w *Writer) news(d *Draft) *store.Notice {
 			return nil
 		}
 
-		data["type"], data["event"], data["eventPatch"] = "updated", before, patch
+		data["type"], data[is.object], data[is.patch] = "updated", before, patch
 
 		// Who sees it only before or after must not learn the rest.
 		n.Collections = slices.DeleteFunc(slices.Clone(d.New.In), func(id string) bool { return !slices.Contains(d.Old.In, id) })
 	}
 
-	if d.New != nil {
+	if d.New != nil && kind == store.EventNotice {
 		data["isDraft"] = d.New.Data["isDraft"] == true
 	}
 
@@ -132,7 +145,7 @@ func (r *Reader) common(i *store.Item) Object {
 // oldest first.
 func (r *Reader) Notices(ctx context.Context, k store.Kind) ([]*store.Notice, error) {
 	all, err := r.View.Notices(ctx, k, r.User.Subject)
-	if err != nil || r.IsOwner() || k != store.EventNotice {
+	if err != nil || r.IsOwner() || k == store.ShareNotice {
 		return all, err
 	}
 
@@ -147,11 +160,12 @@ func (r *Reader) NoticesSince(ctx context.Context, k store.Kind, since int64, li
 // seeNotice hides the attendees that the user must not see. It reports whether
 // anything is left.
 func (r *Reader) seeNotice(n *store.Notice) bool {
-	before, _ := n.Data["event"].(Object)
+	is := tells[n.Kind]
+	before, _ := n.Data[is.object].(Object)
 
-	patch, updated := n.Data["eventPatch"].(Object)
+	patch, updated := n.Data[is.patch].(Object)
 	if !updated {
-		n.Data["event"] = r.withoutAttendees(before, n.Collections)
+		n.Data[is.object] = r.withoutAttendees(before, n.Collections)
 
 		return true
 	}
@@ -163,7 +177,7 @@ func (r *Reader) seeNotice(n *store.Notice) bool {
 
 	before = r.withoutAttendees(before, n.Collections)
 	patch = jsobj.Diff(before, r.withoutAttendees(after, n.Collections))
-	n.Data["event"], n.Data["eventPatch"] = before, patch
+	n.Data[is.object], n.Data[is.patch] = before, patch
 
 	return significant(patch)
 }

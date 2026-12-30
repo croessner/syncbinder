@@ -77,12 +77,15 @@ func (t *turn) viewPrincipal(ctx context.Context, p *store.Principal, share bool
 	}
 
 	self := p.ID == store.PersonPrefix+t.login.Subject
-	calendars := groupware.Object{"accountId": nil, "mayGetAvailability": self, "mayShareWith": share, "calendarAddress": address}
-	contacts := groupware.Object{"accountId": nil, "mayShareWith": share}
+	// where are the accounts of the person by what the user may find there.
+	where := map[string]any{capCalendars: nil, capContacts: nil, capTasks: nil}
+	busy := self
 
 	switch {
 	case self:
-		calendars["accountId"], contacts["accountId"] = t.login.Subject, t.login.Subject
+		for name := range where {
+			where[name] = t.login.Subject
+		}
 
 		reach, err := t.srv.service.Reach(ctx, t.login)
 		if err != nil {
@@ -91,28 +94,27 @@ func (t *turn) viewPrincipal(ctx context.Context, p *store.Principal, share bool
 
 		o["accounts"] = groupware.Object{t.login.Subject: t.srv.ownAccount(t.login, reach)}
 	case h != nil:
-		o["description"] = orNull(h.About)
+		o["description"], busy = orNull(h.About), h.FreeBusy
 
-		if h.Calendars {
-			calendars["accountId"] = h.Subject
-		}
-
-		if h.Contacts {
-			contacts["accountId"] = h.Subject
-		}
-
-		if calendars["mayGetAvailability"] = h.FreeBusy; h.Calendars || h.Contacts {
-			o["accounts"] = groupware.Object{h.Subject: t.srv.hostAccount(t.login, h)}
+		for name, there := range map[string]bool{capCalendars: h.Calendars, capContacts: h.Contacts, capTasks: h.TaskLists && may(t.login, capTasks)} {
+			if there {
+				where[name] = h.Subject
+				o["accounts"] = groupware.Object{h.Subject: t.srv.hostAccount(t.login, h)}
+			}
 		}
 	}
 
 	all := groupware.Object{}
-	if o["capabilities"] = all; t.login.Calendars {
-		all[capCalendars] = calendars
+	o["capabilities"] = all
+
+	for name, account := range where {
+		if may(t.login, name) {
+			all[name] = groupware.Object{"accountId": account, "mayShareWith": share}
+		}
 	}
 
-	if t.login.Contacts {
-		all[capContacts] = contacts
+	if calendars, ok := all[capCalendars].(groupware.Object); ok {
+		calendars["mayGetAvailability"], calendars["calendarAddress"] = busy, address
 	}
 
 	return o, nil

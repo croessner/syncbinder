@@ -26,6 +26,7 @@ const (
 	capCalendars = "urn:ietf:params:jmap:calendars"
 	capParse     = "urn:ietf:params:jmap:calendars:parse"
 	capContacts  = "urn:ietf:params:jmap:contacts"
+	capTasks     = "urn:ietf:params:jmap:tasks"
 	capMail      = "urn:ietf:params:jmap:mail" // of the mail store
 
 	capPrincipals   = "urn:ietf:params:jmap:principals"
@@ -58,7 +59,7 @@ const (
 	capFiles = "https://syncbinder.de/jmap/files"
 )
 
-var capabilities = []string{capCore, capCalendars, capParse, capContacts, capPrincipals, capAvailability, capVAPID, capJoined, capInvitations, capDelegates, capPrivate, capLinks, capSharing, capFiles}
+var capabilities = []string{capCore, capCalendars, capParse, capContacts, capTasks, capPrincipals, capAvailability, capVAPID, capJoined, capInvitations, capDelegates, capPrivate, capLinks, capSharing, capFiles}
 
 // The limits of the core capability (RFC 8620 §2).
 const (
@@ -174,7 +175,7 @@ func invalidArguments(format string, a ...any) *methodError {
 }
 
 // parseRequest reads a Request object.
-func parseRequest(body []byte) (*request, *problem) {
+func parseRequest(body []byte, tenant *groupware.Tenant) (*request, *problem) {
 	if !jsontext.Value(body).IsValid() || !isIJSON(body) {
 		return nil, &problem{Type: problemNotJSON, Status: 400, Detail: "the body is not I-JSON"}
 	}
@@ -189,7 +190,7 @@ func parseRequest(body []byte) (*request, *problem) {
 	}
 
 	for _, u := range r.Using {
-		if !slices.Contains(capabilities, u) {
+		if !slices.Contains(capabilities, u) || u == capTasks && !tenant.Tasks {
 			return nil, &problem{Type: problemUnknownCapability, Status: 400, Detail: "the capability " + strconv.Quote(clip(u)) + " is not offered here"}
 		}
 	}
@@ -381,7 +382,7 @@ func (o object) take(want map[string]any) *methodError {
 
 // idArguments are those of the type Id that cannot be a reference to something
 // new.
-var idArguments = []string{"id", "anchor", "upToId", "fromAccountId", "blobIds", "accountIds", "calendarEventIds", "objectAccountId"}
+var idArguments = []string{"id", "anchor", "upToId", "fromAccountId", "blobIds", "accountIds", "calendarEventIds", "taskIds", "objectAccountId"}
 
 func holdsIDs(v any) bool {
 	var ids []string

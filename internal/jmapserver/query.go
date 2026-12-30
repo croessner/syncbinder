@@ -218,7 +218,7 @@ type search struct {
 
 func (s *search) args() map[string]any {
 	want := map[string]any{"filter": &s.Filter, "sort": &s.Sort}
-	if s.kind == store.Event {
+	if s.kind.Scheduled() {
 		s.Zone = caltime.UTC
 		want["expandRecurrences"], want["timeZone"] = &s.Expand, &s.Zone
 	}
@@ -228,6 +228,7 @@ func (s *search) args() map[string]any {
 
 var sortable = map[store.Kind][]string{
 	store.Event:   {"start", "uid", "id", "created", "updated"},
+	store.Task:    {"id", "uid", "due", "start", "sortOrder", "priority", "progress", "percentComplete", "created", "updated"},
 	store.Contact: {"created", "updated", "name/given", "name/surname", "name/surname2"},
 }
 
@@ -268,6 +269,9 @@ func (s *search) prepare(r *groupware.Reader) error {
 	return nil
 }
 
+// optional are what a task need not have.
+var optional = []string{"due", "start", "priority", "percentComplete"}
+
 // row is one result with the values it is ordered by.
 type row struct {
 	id   string
@@ -298,6 +302,15 @@ func (s *search) run(ctx context.Context, r *groupware.Reader) ([]string, error)
 
 	slices.SortFunc(rows, func(a, b row) int {
 		for i, c := range s.Sort {
+			// What a task does not have comes last in both directions.
+			if missing := a.keys[i] == ""; missing != (b.keys[i] == "") && slices.Contains(optional, c.property) {
+				if missing {
+					return 1
+				}
+
+				return -1
+			}
+
 			n := strings.Compare(a.keys[i], b.keys[i])
 			if !c.ascending {
 				n = -n
@@ -359,7 +372,7 @@ func (s *search) candidates(ctx context.Context, r *groupware.Reader, each func(
 func (s *search) rows(i *store.Item, r *groupware.Reader) ([]row, error) {
 	c := &candidate{Item: i}
 
-	if s.kind == store.Event {
+	if s.kind.Scheduled() {
 		var err error
 		if c.series, err = jscal.Open(i.Data, r.Rules, s.loc); err != nil {
 			return nil, err
@@ -372,14 +385,14 @@ func (s *search) rows(i *store.Item, r *groupware.Reader) ([]row, error) {
 			return nil, err
 		}
 
-		var start time.Time
+		o := jscal.Occurrence{Event: i.Data}
 		if c.series != nil {
-			if start, _, err = c.series.Times(); err != nil {
+			if o.Start, o.End, err = c.series.Times(); err != nil {
 				return nil, err
 			}
 		}
 
-		return []row{{i.ID, s.keys(i.ID, i.Data, start)}}, nil
+		return []row{{i.ID, s.keys(i.ID, o)}}, nil
 	}
 
 	var (
@@ -390,7 +403,7 @@ func (s *search) rows(i *store.Item, r *groupware.Reader) ([]row, error) {
 	err := c.series.Each(s.filter.from, s.filter.to, func(o jscal.Occurrence) bool {
 		if s.filter.touches(o) && s.filter.fits(c, []groupware.Object{o.Event}) {
 			id := instanceID(i.ID, o.ID)
-			rows = append(rows, row{id, s.keys(id, o.Event, o.Start)})
+			rows = append(rows, row{id, s.keys(id, o)})
 		}
 
 		return len(rows) <= most
@@ -399,19 +412,24 @@ func (s *search) rows(i *store.Item, r *groupware.Reader) ([]row, error) {
 	return rows, err
 }
 
-func (s *search) keys(id string, o groupware.Object, start time.Time) []string {
+func (s *search) keys(id string, at jscal.Occurrence) []string {
+	o := at.Event
 	keys := make([]string, len(s.Sort))
 
 	for i, c := range s.Sort {
 		switch part, isName := strings.CutPrefix(c.property, "name/"); {
 		case c.property == "id":
 			keys[i] = id
-		case c.property == "start":
-			keys[i] = utc(start)
+		case c.property == "start" && o["start"] != nil:
+			keys[i] = utc(at.Start)
+		case c.property == "due" && o["due"] != nil:
+			keys[i] = utc(at.End)
 		case isName:
 			keys[i] = c.form(strings.Join(texts.NameParts(o, part), " "))
 		case c.property == "uid":
 			keys[i] = c.form(jsobj.Text(o, c.property))
+		case s.kind == store.Task && c.property != "created" && c.property != "updated":
+			keys[i] = taskKey(o, c.property)
 		default:
 			keys[i] = jsobj.Text(o, c.property)
 		}
@@ -426,7 +444,7 @@ func (s *search) queryState(r *groupware.Reader) string {
 }
 
 func (s *search) suffix(r *groupware.Reader) string {
-	if s.kind == store.Event {
+	if s.kind.Scheduled() {
 		return suffix(r) + "." + r.Rules.Version
 	}
 

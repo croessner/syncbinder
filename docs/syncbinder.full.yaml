@@ -108,6 +108,10 @@ tenants:
           - 192.0.2.10
           - 2001:db8:10::/64
 
+    # Offer the task lists over JMAP too. That follows a draft which may still
+    # change (draft-ietf-jmap-tasks-07). Over CalDAV they are always there.
+    # jmap_tasks: true
+
     # Addresses under which people without an account read a calendar, if its
     # owner makes one. Leave this out, and nobody can. They are served by
     # listeners of their own, which answer nothing but these addresses.

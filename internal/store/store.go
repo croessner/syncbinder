@@ -60,6 +60,8 @@ const (
 	ShareNotice
 	TaskList
 	Task
+	// TaskNotice is EventNotice for a task.
+	TaskNotice
 
 	kinds = iota
 )
@@ -180,7 +182,13 @@ type Account struct {
 
 // State is the number of the last change of a kind, or a later one if the traces
 // up to there are gone.
-func (a *Account) State(k Kind) int64 { return max(a.States[k-1], a.Floor) }
+func (a *Account) State(k Kind) int64 {
+	if int(k) > len(a.States) { // the account is older than the kind
+		return a.Floor
+	}
+
+	return max(a.States[k-1], a.Floor)
+}
 
 // Empty reports whether nothing was ever stored in the account.
 func (a *Account) Empty() bool { return a.Seq == a.ID<<32 }
@@ -519,6 +527,10 @@ func (c *Change) finish(ctx context.Context, tx pgx.Tx) error {
 
 // next is the number of a new change of a kind.
 func (c *Change) next(k Kind) int64 {
+	for len(c.States) < int(k) {
+		c.States = append(c.States, 0)
+	}
+
 	c.Seq++
 	c.States[k-1] = c.Seq
 

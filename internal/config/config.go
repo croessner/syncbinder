@@ -126,21 +126,23 @@ type Retention struct {
 
 // Tenant is an organization.
 type Tenant struct {
-	Name            string    `yaml:"name"`
-	TimeZone        string    `yaml:"time_zone"`
-	CalendarName    string    `yaml:"calendar_name"`
-	TaskListName    string    `yaml:"task_list_name"`
-	AddressBookName string    `yaml:"address_book_name"`
-	PublicURL       string    `yaml:"public_url"`
-	Listen          []Listen  `yaml:"listen"`
-	Links           Links     `yaml:"links"`
-	People          People    `yaml:"people"`
-	Login           Login     `yaml:"login"`
-	MailStore       MailStore `yaml:"mail_store"`
-	Push            Push      `yaml:"push"`
-	Mail            Mail      `yaml:"mail"`
-	Directory       Directory `yaml:"directory"`
-	Limits          Limits    `yaml:"limits"`
+	Name            string   `yaml:"name"`
+	TimeZone        string   `yaml:"time_zone"`
+	CalendarName    string   `yaml:"calendar_name"`
+	TaskListName    string   `yaml:"task_list_name"`
+	AddressBookName string   `yaml:"address_book_name"`
+	PublicURL       string   `yaml:"public_url"`
+	Listen          []Listen `yaml:"listen"`
+	// JMAPTasks offers the task lists over JMAP too, after a draft.
+	JMAPTasks bool      `yaml:"jmap_tasks"`
+	Links     Links     `yaml:"links"`
+	People    People    `yaml:"people"`
+	Login     Login     `yaml:"login"`
+	MailStore MailStore `yaml:"mail_store"`
+	Push      Push      `yaml:"push"`
+	Mail      Mail      `yaml:"mail"`
+	Directory Directory `yaml:"directory"`
+	Limits    Limits    `yaml:"limits"`
 }
 
 // People is how far the people of a tenant can find each other, share and appoint
@@ -335,7 +337,7 @@ func defaults() *Config {
 
 func (t *Tenant) defaults() {
 	*t = Tenant{
-		CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts",
+		CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", JMAPTasks: true,
 		Login:     Login{Timeout: Duration(10 * time.Second), Tokens: Tokens{AccountClaim: "username", Cache: Duration(30 * time.Second)}},
 		MailStore: MailStore{Timeout: Duration(20 * time.Second)},
 		People:    People{Sharing: ShareNone},

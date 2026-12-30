@@ -223,7 +223,7 @@ func (w *Writer) wholeCollection(ctx context.Context, c *store.Collection) (*sto
 }
 
 // The names of the types in JMAP.
-var typeNames = map[store.Kind]string{store.Calendar: "Calendar", store.AddressBook: "AddressBook"}
+var typeNames = map[store.Kind]string{store.Calendar: "Calendar", store.TaskList: "TaskList", store.AddressBook: "AddressBook"}
 
 // tell sends a principal news of their rights in a collection.
 func (w *Writer) tell(ctx context.Context, c *store.Collection, name any, who string, before, after Rights) error {

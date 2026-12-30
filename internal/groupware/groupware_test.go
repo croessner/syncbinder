@@ -36,7 +36,7 @@ func newFixture(t *testing.T) *fixture {
 	limits := groupware.DefaultLimits
 	limits.Collections, limits.FileBytes = 4, 100
 
-	u := &groupware.User{Subject: "s", Attribute: "uid", Name: "max@example.org", Calendars: true, Contacts: true, Tenant: &groupware.Tenant{
+	u := &groupware.User{Subject: "s", Attribute: "uid", Name: "max@example.org", Calendars: true, Tasks: true, Contacts: true, Tenant: &groupware.Tenant{
 		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: limits, People: groupware.People{Sharing: groupware.WholeTenant, Delegates: true},
 	}}
 

@@ -90,7 +90,7 @@ func (s *Service) Receive(ctx context.Context, t *Tenant, m Letter) (*Outcome, e
 // ownerOf is the owner of an account as a user.
 func ownerOf(t *Tenant, a *store.Account) *User {
 	return &User{
-		Tenant: t, Subject: a.Subject, Attribute: a.Attribute, Name: a.Name, DisplayName: a.Display, Groups: a.Groups, Account: a.ID, Calendars: true, Contacts: true,
+		Tenant: t, Subject: a.Subject, Attribute: a.Attribute, Name: a.Name, DisplayName: a.Display, Groups: a.Groups, Account: a.ID, Calendars: true, Tasks: true, Contacts: true,
 	}
 }
 

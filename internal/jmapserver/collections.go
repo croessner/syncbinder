@@ -44,7 +44,7 @@ func (t *turn) viewCollection(r *groupware.Reader, c *store.Collection, shares m
 }
 
 // viewRights leaves the right out that a program does not know. It counts for
-// calendars only.
+// calendars and task lists only.
 func (t *turn) viewRights(rights groupware.Rights, k store.Kind) groupware.Object {
 	o := rights.Object(k)
 	if !slices.Contains(t.using, capPrivate) {
@@ -194,7 +194,7 @@ func collectionSet(d *dataType) method {
 		)
 
 		q, merr := t.readSet(args, map[string]any{
-			map[store.Kind]string{store.Calendar: "onDestroyRemoveEvents", store.AddressBook: "onDestroyRemoveContents"}[d.kind]: &contents,
+			map[store.Kind]string{store.Calendar: "onDestroyRemoveEvents", store.TaskList: "onDestroyRemoveTasks", store.AddressBook: "onDestroyRemoveContents"}[d.kind]: &contents,
 			"onSuccessSetIsDefault": &standard,
 		})
 		if merr != nil {
@@ -207,7 +207,7 @@ func collectionSet(d *dataType) method {
 	}
 }
 
-// collectionRun is a /set of calendars or address books.
+// collectionRun is a /set of calendars, task lists or address books.
 type collectionRun struct {
 	*turn
 	*dataType
@@ -394,7 +394,7 @@ func (s *collectionRun) drop(ctx context.Context, w *groupware.Writer, c *store.
 
 	err := w.DeleteCollection(ctx, c, s.contents)
 	if errors.Is(err, groupware.ErrHasContents) {
-		return &setError{Type: map[store.Kind]string{store.Calendar: "calendarHasEvent", store.AddressBook: "addressBookHasContents"}[s.kind]}
+		return &setError{Type: map[store.Kind]string{store.Calendar: "calendarHasEvent", store.TaskList: "taskListHasTask", store.AddressBook: "addressBookHasContents"}[s.kind]}
 	}
 
 	if err == nil {

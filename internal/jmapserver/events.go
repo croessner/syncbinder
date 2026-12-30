@@ -64,6 +64,7 @@ func hasPeople(o groupware.Object, match func(groupware.Object) bool) bool {
 var (
 	wholeSeries = []string{
 		"id", "baseEventId", "calendarIds", "isOrigin", "isDraft", "utcStart", "utcEnd", "mayInviteSelf", "mayInviteOthers", "hideAttendees",
+		"baseTaskId", "taskListIds",
 	}
 	flags = []string{"isDraft", "useDefaultAlerts", "mayInviteSelf", "mayInviteOthers", "hideAttendees"}
 )
@@ -112,7 +113,11 @@ func (s *itemRun) finishEvent(k *work, n *store.Item) error {
 
 	now := utc(s.w.Now)
 
-	setDefaults(n.Data, groupware.Object{"@type": "Event", "version": jscal.Version})
+	setDefaults(n.Data, groupware.Object{"@type": map[store.Kind]string{store.Event: "Event", store.Task: jscal.Task}[s.kind], "version": jscal.Version})
+
+	if err := s.checkTask(n.Data, old); err != nil {
+		return err
+	}
 
 	if old == nil {
 		setDefaults(n.Data, groupware.Object{"uid": newUID(), "created": now})
@@ -125,7 +130,7 @@ func (s *itemRun) finishEvent(k *work, n *store.Item) error {
 
 	// An event of somebody else keeps their time, or messages about it could not
 	// be compared any more.
-	switch origin := s.isOrigin(n.Data); {
+	switch origin := s.kind == store.Task || s.isOrigin(n.Data); {
 	case origin && !jsobj.Equal(n.Data, old):
 		s.count(n.Data, old, now)
 	case !origin && n.Data["updated"] == nil:
@@ -172,7 +177,7 @@ func (s *itemRun) count(o, old groupware.Object, now string) {
 // series opens an event as the changes so far leave it.
 func (s *itemRun) series(k *work) (*jscal.Series, error) {
 	o := jsobj.Clone(k.view)
-	for _, name := range []string{"id", "calendarIds", "isOrigin"} {
+	for _, name := range []string{"id", placesOf(s.kind), "isOrigin"} {
 		delete(o, name)
 	}
 
@@ -329,6 +334,10 @@ func (s *itemRun) setTimes(o, given groupware.Object) error {
 	defer withoutUTC(o)
 
 	for name, other := range map[string]string{"utcStart": "start", "utcEnd": "duration"} {
+		if o[name] != nil && s.kind == store.Task {
+			return wrongProperty(name, "only for events")
+		}
+
 		if given[name] != nil && given[other] != nil {
 			return wrongProperty(name, "not together with "+other)
 		}
@@ -356,6 +365,11 @@ func (s *itemRun) setTimes(o, given groupware.Object) error {
 		o["start"] = caltime.Of(t, zone).String()
 	}
 
+	return setEnd(o, zone)
+}
+
+// setEnd turns utcEnd into the duration.
+func setEnd(o groupware.Object, zone *time.Location) error {
 	if o["utcEnd"] == nil {
 		return nil
 	}

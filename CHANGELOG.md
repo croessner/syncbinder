@@ -1,5 +1,10 @@
 # Changes
 
+## 0.4.0
+
+- Task lists and tasks over JMAP, on the same data as over CalDAV: lists with their own colors, default alerts and shares, tasks with a due time, alerts, repetitions and progress, searches, notices about changes by others, and `TaskAlert` in the event stream and by push. This follows version 07 of [the draft](https://datatracker.ietf.org/doc/draft-ietf-jmap-tasks/), which may still change. `jmap_tasks: false` switches it off. Behind a Director, add `urn:ietf:params:jmap:tasks` to the capabilities and `TaskList`, `Task` and `TaskNotification` to the data types for this server.
+- Alerts of tasks ring, and are sent as a mail if they ask for that. Until now only those of events did.
+
 ## 0.3.0
 
 - People can save a calendar or an address book as a file and read such a file in, with a program that knows the [JMAP extension](ARCHITECTURE.md) for it. Until now only the administration could. The same file read twice adds nothing, and nobody gets an invitation from it. Behind a Director, add `https://syncbinder.de/jmap/files` to its capabilities for this server.

@@ -104,6 +104,8 @@ type Tenant struct {
 	Mail *Mailing
 	// Enter puts invitations that arrive by mail into the calendar.
 	Enter bool
+	// Tasks offers the task lists over JMAP too, whose draft may still change.
+	Tasks bool
 	// Links is where people outside find the calendars that somebody shows them,
 	// empty if nobody can.
 	Links string
@@ -180,8 +182,8 @@ type User struct {
 	Credential string
 	// ClientIP is where the request came from.
 	ClientIP string
-	// Calendars and Contacts say what the login is good for.
-	Calendars, Contacts bool
+	// Calendars, Tasks and Contacts say what the login is good for.
+	Calendars, Tasks, Contacts bool
 	// Standard says that the program knows only what the drafts say: that others
 	// never see more of a private event than its time.
 	Standard bool
@@ -189,8 +191,11 @@ type User struct {
 
 // May reports whether the login is good for a kind.
 func (u *User) May(k store.Kind) bool {
-	if k == store.AddressBook || k == store.Contact {
+	switch k {
+	case store.AddressBook, store.Contact:
 		return u.Contacts
+	case store.TaskList, store.Task, store.TaskNotice:
+		return u.Tasks
 	}
 
 	return u.Calendars

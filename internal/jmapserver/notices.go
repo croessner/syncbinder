@@ -17,7 +17,8 @@ import (
 )
 
 // noticeType is a type of news, which only the server creates: changes of
-// events by others (draft-ietf-jmap-calendars, section 7) and of what the user
+// events and tasks by others (draft-ietf-jmap-calendars, section 7,
+// draft-ietf-jmap-tasks, section 6) and of what the user
 // may do with a collection of somebody else (RFC 9670, section 3).
 type noticeType struct {
 	*dataType
@@ -31,6 +32,7 @@ type noticeType struct {
 
 var (
 	eventNoticeType = &noticeType{&dataType{"CalendarEventNotification", capCalendars, store.EventNotice}, []string{"id", "created", "changedBy", "comment", "type", "calendarEventId", "isDraft", "event", "eventPatch"}, []string{"type"}, "calendarEventIds", "calendarEventId"}
+	taskNoticeType  = &noticeType{&dataType{"TaskNotification", capTasks, store.TaskNotice}, []string{"id", "created", "changedBy", "type", "taskId", "task", "taskPatch"}, []string{"type"}, "taskIds", "taskId"}
 	shareNoticeType = &noticeType{&dataType{"ShareNotification", capPrincipals, store.ShareNotice}, []string{"id", "created", "changedBy", "objectType", "objectAccountId", "objectId", "oldRights", "newRights", "name"}, []string{"objectType", "objectAccountId"}, "", ""}
 )
 

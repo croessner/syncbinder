@@ -184,7 +184,7 @@ func (c *Clock) ring(ctx context.Context, k *store.Clock) error {
 	}
 
 	u := &groupware.User{
-		Tenant: c.Tenant, Subject: m.Subject, Attribute: m.Attribute, Name: m.Name, DisplayName: m.Display, Groups: m.Groups, Account: k.Account, Calendars: true,
+		Tenant: c.Tenant, Subject: m.Subject, Attribute: m.Attribute, Name: m.Name, DisplayName: m.Display, Groups: m.Groups, Account: k.Account, Calendars: true, Tasks: true,
 	}
 
 	from := k.Since
@@ -315,11 +315,16 @@ func (c *Clock) write(ctx context.Context, u *groupware.User, due []*groupware.A
 	return mails, nil
 }
 
-// object is the CalendarAlert object (draft-ietf-jmap-calendars, section 6.4).
+// object is the CalendarAlert object (draft-ietf-jmap-calendars, section 6.4) or
+// the TaskAlert object (draft-ietf-jmap-tasks, section 5.4).
 func object(a *groupware.Alert) string {
-	o := map[string]any{
-		"@type": store.CalendarAlert, "accountId": a.Subject(), "calendarEventId": a.Item.ID, "uid": a.Item.UID, "recurrenceId": nil, "alertId": a.ID,
+	o := map[string]any{"accountId": a.Subject(), "uid": a.Item.UID, "recurrenceId": nil, "alertId": a.ID}
+	if a.Item.Kind == store.Task {
+		o["@type"], o["taskId"] = store.TaskAlert, a.Item.ID
+	} else {
+		o["@type"], o["calendarEventId"] = store.CalendarAlert, a.Item.ID
 	}
+
 	if a.Recurrence != "" {
 		o["recurrenceId"] = a.Recurrence
 	}

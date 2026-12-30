@@ -107,7 +107,7 @@ func TestSharedTaskList(t *testing.T) {
 	eva.want(204, "PUT", at+"a.ics", vtodo("a", "SUMMARY:Milk\nSTATUS:COMPLETED\n"), nil)
 	f.want(200, "GET", tasks+"a.ics", "", nil, "STATUS:COMPLETED")
 
-	// JMAP does not know task lists yet, so nothing is shared there.
+	// Without a subscription programs find it in JMAP by the person only.
 	hosts, err := f.s.Hosts(t.Context(), eva.u)
 	if err != nil || len(hosts) != 1 || !hosts[0].TaskLists || hosts[0].Calendars || hosts[0].Subscribed {
 		t.Errorf("%+v, %v", hosts, err)

@@ -71,10 +71,8 @@ var rightsOf = map[store.Kind][]right{
 	},
 	store.TaskList: {
 		{"mayReadItems", MayReadItems, 0},
-		{"mayWriteAll", MayWriteAll, MayReadItems | MayWriteOwn | MayUpdatePrivate | MayRSVP},
-		{"mayWriteOwn", MayWriteOwn, MayReadItems},
+		{"mayWrite", MayWriteAll, MayReadItems | MayUpdatePrivate},
 		{"mayUpdatePrivate", MayUpdatePrivate, MayReadItems},
-		{"mayRSVP", MayRSVP, MayReadItems},
 		{"mayShare", MayShare, MayReadItems},
 		{"mayDelete", MayDelete, MayReadItems},
 		{ReadPrivate, MayReadPrivate, MayReadItems},
@@ -421,7 +419,7 @@ type Host struct {
 	*store.Account
 
 	// Kinds of the collections in which the user may read, Subscribed whether
-	// they want to see any of the calendars and address books.
+	// they want to see any of the collections that JMAP offers.
 	Calendars, TaskLists, Contacts bool
 	Subscribed                     bool
 	Delegate                       bool
@@ -490,13 +488,8 @@ func (h *Host) add(u *User, g *store.Grant) {
 		return
 	}
 
-	if g.Kind == store.TaskList { // JMAP does not show them yet
-		h.TaskLists = true
-
-		return
-	}
-
-	h.Subscribed = h.Subscribed || g.Subscribed
+	h.TaskLists = h.TaskLists || g.Kind == store.TaskList
+	h.Subscribed = h.Subscribed || g.Subscribed && (g.Kind != store.TaskList || u.Tenant.Tasks)
 	h.Calendars = h.Calendars || g.Kind == store.Calendar
 	h.Contacts = h.Contacts || g.Kind == store.AddressBook
 }

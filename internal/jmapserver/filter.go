@@ -112,6 +112,17 @@ func readCondition(fields object, k store.Kind, loc *time.Location) (*filter, er
 	f := &filter{}
 
 	for name, raw := range fields {
+		if name == "progress" && k == store.Task {
+			test, err := inProgress(raw)
+			if err != nil {
+				return nil, err
+			}
+
+			f.tests = append(f.tests, test)
+
+			continue
+		}
+
 		var v string
 		if raw.Kind() != '"' || json.Unmarshal(raw, &v) != nil {
 			return nil, invalidArguments("%s is not a string", clip(name))
@@ -126,12 +137,12 @@ func readCondition(fields object, k store.Kind, loc *time.Location) (*filter, er
 }
 
 func (f *filter) add(name, v string, k store.Kind, loc *time.Location) error {
-	isEvent := k == store.Event
+	isEvent := k.Scheduled()
 
 	switch {
 	case name == "uid":
 		f.uid = &v
-	case name == "inCalendar" && isEvent, name == "inAddressBook" && !isEvent:
+	case name == map[store.Kind]string{store.Event: "inCalendar", store.Task: "inTaskList", store.Contact: "inAddressBook"}[k]:
 		if f.in = &v; !groupware.ValidID(v) {
 			return invalidArguments("%s is no ID", name)
 		}
@@ -147,7 +158,7 @@ func (f *filter) add(name, v string, k store.Kind, loc *time.Location) error {
 			f.to = l.In(loc)
 		}
 	default:
-		test, err := contentTest(name, v, isEvent)
+		test, err := contentTest(name, v, k)
 		if err != nil {
 			return err
 		}
@@ -163,10 +174,14 @@ func (f *filter) add(name, v string, k store.Kind, loc *time.Location) error {
 }
 
 // contentTest is the condition on what stands in an event or a contact.
-func contentTest(name, v string, isEvent bool) (func(groupware.Object) bool, error) {
-	fields := texts.Card
-	if isEvent {
+func contentTest(name, v string, k store.Kind) (func(groupware.Object) bool, error) {
+	fields, isEvent := texts.Card, k.Scheduled()
+
+	switch k {
+	case store.Event:
 		fields = texts.Event
+	case store.Task:
+		fields = texts.Task
 	}
 
 	if get := fields[name]; get != nil {
@@ -301,8 +316,13 @@ func (f *filter) accepts(c *candidate) (bool, error) {
 	return f.operator != "OR", nil
 }
 
-// touches reports whether an occurrence lies in the period.
+// touches reports whether an occurrence lies in the period. A task is there from
+// its start until it is due, and at one moment if it has only one of both.
 func (f *filter) touches(o jscal.Occurrence) bool {
+	if jscal.IsTask(o.Event) {
+		return !o.Start.IsZero() && (f.from.IsZero() || !o.End.Before(f.from)) && (f.to.IsZero() || o.Start.Before(f.to))
+	}
+
 	return (f.from.IsZero() || o.End.After(f.from)) && (f.to.IsZero() || o.Start.Before(f.to))
 }
 

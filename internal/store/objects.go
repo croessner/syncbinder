@@ -325,7 +325,7 @@ func (v *View) since(k Kind, since int64, limit int, find func(most *int) ([]cha
 // destroyed, and the number.
 func (v *View) sinceSQL(k Kind) string {
 	table := "objects"
-	if k == Calendar || k == AddressBook {
+	if k == Calendar || k == TaskList || k == AddressBook {
 		table = "collections"
 	}
 
@@ -444,7 +444,7 @@ func (v *View) EntriesSince(ctx context.Context, c *Collection, since, known int
 
 // id is the ID of what the change with this number created.
 func (k Kind) id(seq int64) string {
-	return string("?ceaknhlt"[k]) + strconv.FormatInt(seq, 36)
+	return string("?ceaknhltm"[k]) + strconv.FormatInt(seq, 36)
 }
 
 // AddCollection creates a collection and sets its ID and numbers.

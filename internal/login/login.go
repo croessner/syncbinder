@@ -354,7 +354,7 @@ func (k *Checker) decide(ctx context.Context, f nauthilus.Facts, protocol, way, 
 
 	u := &groupware.User{
 		Tenant: k.Tenant, Subject: v.UniqueID, Attribute: v.Attribute, Name: v.Account, DisplayName: v.DisplayName, Groups: v.Groups, ClientIP: f.ClientIP, Credential: credential,
-		Calendars: protocol != config.CardDAV, Contacts: protocol != config.CalDAV,
+		Calendars: protocol != config.CardDAV, Tasks: protocol != config.CardDAV, Contacts: protocol != config.CalDAV,
 	}
 
 	if way == "token" {
@@ -363,6 +363,7 @@ func (k *Checker) decide(ctx context.Context, f nauthilus.Facts, protocol, way, 
 		}
 
 		u.Calendars = u.Calendars && has(k.settings.Tokens.CalendarScopes)
+		u.Tasks = u.Calendars
 		u.Contacts = u.Contacts && has(k.settings.Tokens.ContactScopes)
 
 		if !u.Calendars && !u.Contacts {

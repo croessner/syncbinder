@@ -169,7 +169,9 @@ func (l *listener) leave() {
 func typesOf(u *groupware.User) map[string]store.Kind {
 	all := map[string]store.Kind{}
 
-	for _, d := range []*dataType{calendarType, eventType, addressBookType, cardType, eventNoticeType.dataType, shareNoticeType.dataType} {
+	for _, d := range []*dataType{
+		calendarType, eventType, addressBookType, cardType, taskListType, taskType, eventNoticeType.dataType, taskNoticeType.dataType, shareNoticeType.dataType,
+	} {
 		if may(u, d.capability) {
 			all[d.name] = d.kind
 		}
@@ -195,19 +197,28 @@ func pingOf(v string) (time.Duration, bool) {
 type subscription struct {
 	types   map[string]store.Kind
 	ping    time.Duration
-	closing bool // after the first change
-	alerts  bool
+	closing bool     // after the first change
+	alerts  []string // their types
 }
 
 func subscriptionOf(r *http.Request, u *groupware.User) (subscription, bool) {
 	q := r.URL.Query()
 	ping, ok := pingOf(q.Get("ping"))
 	after, types := q.Get("closeafter"), typesOf(u)
-	alerts := u.Calendars
+
+	var alerts []string
+
+	if u.Calendars {
+		alerts = append(alerts, store.CalendarAlert)
+	}
+
+	if may(u, capTasks) {
+		alerts = append(alerts, store.TaskAlert)
+	}
 
 	if q.Get("types") != "*" {
 		wanted := strings.Split(q.Get("types"), ",")
-		alerts = alerts && slices.Contains(wanted, store.CalendarAlert)
+		alerts = slices.DeleteFunc(alerts, func(name string) bool { return !slices.Contains(wanted, name) })
 
 		for name := range types {
 			if !slices.Contains(wanted, name) {
@@ -352,7 +363,7 @@ func (s *Server) states(ctx context.Context, u *groupware.User, types map[string
 		}
 
 		there := u.In(h.Account)
-		there.Calendars, there.Contacts = h.Calendars, h.Contacts
+		there.Calendars, there.Tasks, there.Contacts = h.Calendars, h.TaskLists, h.Contacts
 
 		// The share may have ended in the meantime.
 		if err := read(there, h.Subject); err != nil && !errors.Is(err, groupware.ErrNotFound) && !errors.Is(err, store.ErrNotFound) {
@@ -407,7 +418,8 @@ func (s *stream) follow(ctx context.Context) {
 
 			continue
 		case a := <-s.listener.alerts:
-			if s.subscription.alerts && s.write("event: calendarAlert\ndata: "+a+"\n\n") != nil {
+			name := store.AlertType(a)
+			if slices.Contains(s.subscription.alerts, name) && s.write("event: "+strings.ToLower(name[:1])+name[1:]+"\ndata: "+a+"\n\n") != nil {
 				return
 			}
 

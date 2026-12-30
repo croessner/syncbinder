@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -61,7 +62,7 @@ func newFixture(t *testing.T) *fixture {
 	f.clock = &alarm.Clock{
 		Service: f.s, Log: slog.New(slog.NewTextHandler(&f.log, nil)),
 		Tenant: &groupware.Tenant{
-			Name: "t", TimeZone: "UTC", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: groupware.DefaultLimits, Mail: &groupware.Mailing{Language: "en", PerDay: 2},
+			Name: "t", TimeZone: "UTC", CalendarName: "Calendar", Tasks: true, TaskListName: "Tasks", AddressBookName: "Contacts", Limits: groupware.DefaultLimits, Mail: &groupware.Mailing{Language: "en", PerDay: 2},
 			People: groupware.People{Sharing: groupware.WholeTenant, Delegates: true},
 		},
 		Still: func(context.Context, *groupware.User) (bool, error) { return !f.banned.Load(), nil },
@@ -103,7 +104,7 @@ func (f *fixture) start() {
 func (f *fixture) person(name string) *groupware.User {
 	f.Helper()
 
-	u := &groupware.User{Tenant: f.clock.Tenant, Subject: name, Attribute: "uid", Name: name + "@example.org", Calendars: true, Contacts: true}
+	u := &groupware.User{Tenant: f.clock.Tenant, Subject: name, Attribute: "uid", Name: name + "@example.org", Calendars: true, Tasks: true, Contacts: true}
 	if err := f.s.Open(f.Context(), u, nil); err != nil {
 		f.Fatal(err)
 	}
@@ -177,7 +178,7 @@ func (f *fixture) expect(want ...string) {
 			o := parse(raw)
 
 			got := fmt.Sprint(o["accountId"], " ", o["uid"], " ", o["alertId"], " ", o["recurrenceId"])
-			if !left[got] || o["@type"] != "CalendarAlert" || o["calendarEventId"] == "" {
+			if !left[got] || (o["@type"] != "CalendarAlert" || o["calendarEventId"] == nil) && (o["@type"] != "TaskAlert" || o["taskId"] == nil) {
 				f.Errorf("unexpected: %s", raw)
 			}
 
@@ -346,4 +347,44 @@ func TestBounds(t *testing.T) {
 	f.count("mail", 2)
 	f.count("no_mail", 2)
 	f.count("too_many", 14)
+}
+
+func TestTaskAlerts(t *testing.T) {
+	f := newFixture(t)
+	max := f.person("max")
+	f.start()
+
+	soon := time.Now().Add(2 * time.Second).UTC()
+	at := func(t time.Time) string { return `"` + t.Format("2006-01-02T15:04:05") + `","timeZone":"Etc/UTC"` }
+	alert := func(id, to string) string {
+		return `,"alerts":{"` + id + `":{"@type":"Alert","trigger":{"@type":"OffsetTrigger","offset":"PT0S","relativeTo":"` + to + `"}}}`
+	}
+
+	f.write(max, func(ctx context.Context, w *groupware.Writer) error {
+		all, err := w.Collections(ctx, store.TaskList)
+		if err != nil {
+			return err
+		}
+
+		var drafts []*groupware.Draft
+
+		for uid, more := range map[string]string{
+			"due":       `,"due":` + at(soon) + alert("a", "end"),
+			"done":      `,"progress":"completed","due":` + at(soon) + alert("a", "end"),
+			"no-start":  `,"due":` + at(soon) + alert("a", "start"),
+			"some-time": `,"alerts":{"a":{"@type":"Alert","trigger":{"@type":"AbsoluteTrigger","when":"` + soon.Format("2006-01-02T15:04:05Z") + `"}}}`,
+		} {
+			drafts = append(drafts, &groupware.Draft{New: &store.Item{In: []string{all[0].ID}, Data: parse(`{"@type":"Task","version":"2.0","uid":"` + uid + `","updated":"2026-01-01T00:00:00Z"` + more + `}`)}})
+		}
+
+		err = w.Apply(ctx, store.Task, drafts)
+		for _, d := range drafts {
+			err = errors.Join(err, d.Err)
+		}
+
+		return err
+	})
+
+	f.expect("max due a <nil>", "max some-time a <nil>")
+	f.quiet(time.Second)
 }

@@ -25,7 +25,7 @@ func (f *fixture) other() *httptest.Server {
 	f.Helper()
 
 	s := groupware.New(storetest.Open(f.T))
-	u := &groupware.User{Subject: "o", Attribute: "uid", Name: "o@example.net", Calendars: true, Contacts: true, Tenant: &groupware.Tenant{
+	u := &groupware.User{Subject: "o", Attribute: "uid", Name: "o@example.net", Calendars: true, Tasks: true, Contacts: true, Tenant: &groupware.Tenant{
 		Name: "o", TimeZone: "UTC", CalendarName: "Main", TaskListName: "Tasks", AddressBookName: "People", Limits: groupware.DefaultLimits, People: groupware.People{Sharing: groupware.WholeTenant, Delegates: true},
 	}}
 
@@ -36,7 +36,7 @@ func (f *fixture) other() *httptest.Server {
 	}
 
 	// Somebody else shares a calendar.
-	more := &groupware.User{Subject: "p", Attribute: "uid", Name: "p@example.net", Calendars: true, Contacts: true, Tenant: u.Tenant}
+	more := &groupware.User{Subject: "p", Attribute: "uid", Name: "p@example.net", Calendars: true, Tasks: true, Contacts: true, Tenant: u.Tenant}
 	if err := s.Open(f.Context(), more, nil); err != nil {
 		f.Fatal(err)
 	}

@@ -147,6 +147,9 @@ var Event = Fields{
 	"title": text("title"), "description": text("description"), "location": places, "owner": people(true), "participant": people(false),
 }.joined()
 
+// Task are those of a task.
+var Task = Fields{"title": Event["title"], "description": Event["description"], "text": Event["text"]}
+
 // Card are those of a contact.
 var Card = Fields{
 	"name":         func(o Object) []string { return NameParts(o, "") },

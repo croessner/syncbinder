@@ -35,7 +35,10 @@ func Properties(k store.Kind) map[string]any {
 	case store.AddressBook:
 		return map[string]any{"name": nil, "description": nil, "sortOrder": 0.0, "isSubscribed": true}
 	case store.TaskList:
-		return map[string]any{"name": nil, "description": nil, "color": nil, "sortOrder": 0.0, "isSubscribed": true, "timeZone": nil}
+		return map[string]any{
+			"name": nil, "description": nil, "color": nil, "sortOrder": 0.0, "isSubscribed": true, "isVisible": true,
+			"defaultAlertsWithTime": nil, "defaultAlertsWithoutTime": nil, "timeZone": nil,
+		}
 	}
 
 	return map[string]any{

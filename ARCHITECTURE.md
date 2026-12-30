@@ -23,7 +23,7 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | 6 | One installation serves several organizations (tenants) that are strictly separated, from the first version. | Separation is hard to add later. | Decided 2026-12-28 |
 | 7 | SyncBinder sends invitations by mail itself, through SwitchPost, and enters the answers into the event, also for people outside the organization. ShardPost passes incoming answers on to SyncBinder. | An event has one owner, whoever takes part. | Decided 2026-12-28 |
 | 8 | Users and groups come from Nauthilus, which reads the directory of the organization. SyncBinder manages no users and no passwords, only calendars, address books, rooms and shares. | People are maintained in one place. | Decided 2026-12-28 |
-| 9 | Task lists belong to the data model from the start. They are offered over CalDAV first, and over JMAP once its standard is finished. | CalDAV programs use tasks today, JMAP for tasks is a draft. | Decided 2026-12-28 |
+| 9 | Task lists belong to the data model from the start. They are offered over CalDAV, and since 0.4.0 also over JMAP after the current draft. An operator can switch the latter off. | CalDAV programs use tasks today. JMAP for tasks is a draft that is close to its end. | Decided 2026-12-28, JMAP before the standard is finished: decided 2026-12-30 |
 | 10 | Several instances run at the same time and keep all data in PostgreSQL. A small site runs one. | If one instance fails, the others go on. | Decided 2026-12-28 |
 | 11 | CalDAV and CardDAV are reached through the Director as well, which learns to pass them on. | One entrance for everything. | Decided 2026-12-28 |
 | 12 | Classic Outlook for Windows is connected through the add-in [Outlook CalDav Synchronizer](https://github.com/aluxnimm/outlookcaldavsynchronizer). The Exchange protocols are left out for now. | The add-in speaks CalDAV and CardDAV already. Exchange would be a very large project with open patent questions, see [2.7](#27-outlook). The new Outlook stays unconnected. | Decided 2026-12-28 |
@@ -55,7 +55,7 @@ SyncBinder is meant for organizations that want to keep their calendars and cont
 | Finding the login server | [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html) for the resource, [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414.html) for the login server | Published |
 | Common OAuth profile for mail, calendar and contacts programs | [draft-ietf-mailmaint-oauth-public-08](https://datatracker.ietf.org/doc/draft-ietf-mailmaint-oauth-public/) | Working group draft of November 18, 2026, meant to be informational. Not yet submitted to the IESG. |
 
-JMAP for calendars is written so that a server can offer the same data over CalDAV. It does not cover tasks and journal entries (section 1).
+JMAP for calendars is written so that a server can offer the same data over CalDAV. It does not cover tasks and journal entries (section 1). Tasks have a draft of their own.
 
 ### 2.2 What the Director carries today
 
@@ -382,7 +382,8 @@ These are technical choices too, not confirmed one by one.
 **Task lists**
 
 - **A kind of their own.** A task list holds tasks only and a calendar holds events only. CalDAV programs keep them apart the same way (`supported-calendar-component-set`), and a program that wants to create a list for both is refused. Every person gets a first task list.
-- **Over CalDAV only.** The draft for tasks in JMAP is not finished, so JMAP does not show them yet. They are stored as JSCalendar tasks, so nothing has to be converted when it is.
+- **Over JMAP too, since 0.4.0,** after version 07 of the draft from November 2026: lists, tasks, notices about changes by others, and `TaskAlert`. The draft may still change, and SyncBinder follows it then without keeping the older form. `jmap_tasks: false` switches it off, and CalDAV stays as it is. Alerts of tasks ring only while it is on.
+- **Alerts.** One that depends on a start or a due time rings only if the task has that time, and none rings for a task that is completed or cancelled.
 - **Strictness.** A task with both a length and a due time, with a length and no start, or due before it starts is refused, as RFC 5545 demands. One that is due at its start is accepted, against the letter of the standard, because common programs write that.
 - **Time.** A task without a start can repeat by the time it is due. A task without any time belongs to every period that a program asks for.
 - **Shares** work as for calendars, over the administration and the sharing extension in CalDAV.
@@ -423,6 +424,9 @@ SyncBinder was compared with the standards that it uses line by line, and what d
 | JMAP, RFC 8620, section 7.2 | A push subscription ends with the login that made it | At the latest after seven days, see milestone 2 |
 | Sharing over CalDAV | The extension offers a share first and tells of it with notices | A share is there at once, and there are no notices over CalDAV |
 | vCard 4.0, RFC 6350, section 6.4.1 | Telephone numbers should be URIs | They stay as the person wrote them, because contacts would change on their way otherwise |
+| JMAP for tasks, draft 07, section 4.3 | A task that recurs has a start | Over JMAP it must have one. One that came over CalDAV with a due time only is kept, and can be changed otherwise. |
+| JMAP for tasks, draft 07, section 3 | A list of somebody else begins without a subscription | It begins with one, as calendars do |
+| JMAP for tasks, draft 07, section 4.10 | `Task/parse` may be offered | It is not |
 | iCalendar, RFC 5545 | A task is due after its start | It may be due at its start, because common programs write that |
 
 iCalendar cannot say everything that JSCalendar can. An event whose rule combines parts that RFC 5545 forbids, such as days of the month in a weekly rule, is therefore refused over JMAP too. An object with a key (`JSID`, `PROP-ID`) that is no valid one is refused as well, instead of getting another one in silence.
@@ -432,7 +436,7 @@ iCalendar cannot say everything that JSCalendar can. An event whose rule combine
 - **Full comparison with the OAuth draft.** Before its parts are switched on, its current version is compared line by line with Nauthilus, see 5.5.
 - **Groups in Nauthilus.** Listing groups and their members, see 2.6. How a change of membership reaches SyncBinder.
 - **Rooms for people outside.** An invitation from another organization would need a mailbox for the room and a sender for its answers.
-- **Tasks in JMAP,** when the draft for them is finished.
+- **Tasks in JMAP** as the finished standard has them, once there is one.
 - **People who leave.** What happens to the calendars, shares and future events of a user whom Nauthilus no longer knows.
 - **Gaps in the Director.** Which of them are closed there and which are solved in SyncBinder. [Section 6](#6-milestones) proposes the order.
 - **Outlook add-in.** Not tested yet, in particular with shared calendars, invitations and task lists.

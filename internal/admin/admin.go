@@ -216,7 +216,7 @@ func (a *Admin) user(ctx context.Context, tenant, subject string) (*groupware.Us
 	}
 
 	return &groupware.User{
-		Tenant: t, Subject: found.Subject, Attribute: found.Attribute, Name: found.Name, Account: found.ID, Calendars: true, Contacts: true,
+		Tenant: t, Subject: found.Subject, Attribute: found.Attribute, Name: found.Name, Account: found.ID, Calendars: true, Tasks: true, Contacts: true,
 	}, found, nil
 }
 
@@ -330,7 +330,7 @@ func (a *Admin) PutAccount(ctx context.Context, tenant, subject string, n NewAcc
 		return nil, err
 	}
 
-	u := &groupware.User{Tenant: t, Subject: subject, Attribute: found.Attribute, Name: found.Name, Calendars: true, Contacts: true}
+	u := &groupware.User{Tenant: t, Subject: subject, Attribute: found.Attribute, Name: found.Name, Calendars: true, Tasks: true, Contacts: true}
 	if err := a.Service.Open(ctx, u, func(string) error { return nil }); err != nil {
 		return nil, err
 	}

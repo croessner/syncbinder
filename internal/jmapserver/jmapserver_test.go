@@ -62,8 +62,8 @@ func newFixture(t *testing.T) *fixture {
 	limits := groupware.DefaultLimits
 	limits.FileBytes = 100_000
 
-	f.u = &groupware.User{Subject: "max-1", Attribute: "uid", Name: "max@example.org", DisplayName: "Max", Calendars: true, Contacts: true, Tenant: &groupware.Tenant{
-		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", Limits: limits, People: groupware.People{Sharing: groupware.WholeTenant, Delegates: true},
+	f.u = &groupware.User{Subject: "max-1", Attribute: "uid", Name: "max@example.org", DisplayName: "Max", Calendars: true, Tasks: true, Contacts: true, Tenant: &groupware.Tenant{
+		Name: "t", TimeZone: "Europe/Berlin", CalendarName: "Calendar", Tasks: true, TaskListName: "Tasks", AddressBookName: "Contacts", Limits: limits, People: groupware.People{Sharing: groupware.WholeTenant, Delegates: true},
 	}}
 
 	storetest.LetShare(t, st, "t")
@@ -246,8 +246,8 @@ func TestSession(t *testing.T) {
 		t.Fatal(w.Code, err)
 	}
 
-	(&result{f, s}).want(`primaryAccounts = {"https://syncbinder.de/jmap/delegates":"max-1","https://syncbinder.de/jmap/files":"max-1","https://syncbinder.de/jmap/private-events":"max-1","https://syncbinder.de/jmap/sharing":"max-1","urn:ietf:params:jmap:calendars":"max-1","urn:ietf:params:jmap:calendars:parse":"max-1","urn:ietf:params:jmap:contacts":"max-1","urn:ietf:params:jmap:principals":"max-1","urn:ietf:params:jmap:principals:availability":"max-1"}`,
-		`apiUrl = "https://dav.example.org/jmap/api"`, `capabilities/urn:ietf:params:jmap:calendars = {}`,
+	(&result{f, s}).want(`primaryAccounts = {"https://syncbinder.de/jmap/delegates":"max-1","https://syncbinder.de/jmap/files":"max-1","https://syncbinder.de/jmap/private-events":"max-1","https://syncbinder.de/jmap/sharing":"max-1","urn:ietf:params:jmap:calendars":"max-1","urn:ietf:params:jmap:calendars:parse":"max-1","urn:ietf:params:jmap:contacts":"max-1","urn:ietf:params:jmap:principals":"max-1","urn:ietf:params:jmap:principals:availability":"max-1","urn:ietf:params:jmap:tasks":"max-1"}`,
+		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:tasks/mayCreateTaskList = true`, `apiUrl = "https://dav.example.org/jmap/api"`, `capabilities/urn:ietf:params:jmap:calendars = {}`,
 		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:calendars/minDateTime = "1900-01-01T00:00:00Z"`,
 		`accounts/max-1/accountCapabilities/urn:ietf:params:jmap:contacts/mayCreateAddressBook = true`, `accounts/max-1/name = "max@example.org"`)
 
