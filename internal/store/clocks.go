@@ -19,8 +19,12 @@ const CalendarAlert = "CalendarAlert"
 const (
 	// clockRest lets changes gather before somebody calculates again.
 	clockRest = 2 * time.Second
-	// clocksSpread is the time over which the work for all accounts is spread.
+	// clocksSpread is the least time over which the work for all accounts is
+	// spread, and clockEach the time that each of them adds to it. Those whose next
+	// alert comes earlier have their turn then: with a longer queue than the
+	// instances can manage, they would have to wait too.
 	clocksSpread = time.Minute
+	clockEach    = 50 * time.Millisecond
 	// maxAlertsKept bounds those that wait for one program.
 	maxAlertsKept = 100
 )
@@ -43,7 +47,7 @@ const seeing = `WITH given AS (
 		SELECT grantee FROM shares WHERE tenant = $1 AND account = ANY($2) UNION SELECT grantee FROM delegates WHERE tenant = $1 AND account = ANY($2)
 	), seeing AS (
 		SELECT unnest($2::bigint[]) AS id
-		UNION SELECT a.id FROM accounts a JOIN given g ON g.grantee = '` + PersonPrefix + `' || a.subject WHERE a.tenant = $1
+		UNION SELECT a.id FROM accounts a JOIN given g ON a.subject = substr(g.grantee, 3) AND g.grantee LIKE '` + PersonPrefix + `%' WHERE a.tenant = $1
 		UNION SELECT a.id FROM accounts a WHERE a.tenant = $1 AND a.groups && ARRAY(SELECT substr(grantee, 3) FROM given WHERE grantee LIKE '` + GroupPrefix + `%')
 	) `
 
@@ -56,8 +60,8 @@ func (s *Store) StirClocks(ctx context.Context, tenant string, accounts []int64)
 		since = CASE WHEN k.stale THEN k.since ELSE greatest(k.since, least(k.next, now())) END`
 
 	if len(accounts) == 0 {
-		_, err := s.pool.Exec(ctx, `INSERT INTO clocks AS k (tenant, account, due) SELECT a.tenant, a.id, now() + random() * $2::interval FROM accounts a WHERE a.tenant = $1`+put,
-			tenant, clocksSpread)
+		_, err := s.pool.Exec(ctx, `INSERT INTO clocks AS k (tenant, account, due) SELECT a.tenant, a.id, now() + random() * greatest($2::interval, $3::interval * (SELECT count(*) FROM accounts WHERE tenant = $1))
+			FROM accounts a WHERE a.tenant = $1`+put, tenant, clocksSpread, clockEach)
 
 		return wrap(err)
 	}
@@ -77,9 +81,11 @@ func (s *Store) TakeClocks(ctx context.Context, tenant string, lease time.Durati
 		return k, row.Scan(&k.Account, &k.Since, &k.Until, &k.Rung, &k.Hour, &k.lease)
 	}
 
-	return all(ctx, s.pool, scan, `UPDATE clocks k SET due = NULL, lease = now() + $2::interval
-		FROM (SELECT tenant, account FROM clocks WHERE tenant = $1 AND (due <= now() OR lease <= now()) AND (lease IS NULL OR lease <= now())
-			ORDER BY due LIMIT $3 FOR UPDATE SKIP LOCKED) t
+	return all(ctx, s.pool, scan, `WITH waiting AS (SELECT tenant, account FROM clocks WHERE tenant = $1 AND due <= now() AND (lease IS NULL OR lease <= now())
+			ORDER BY due LIMIT $3 FOR UPDATE SKIP LOCKED),
+		lost AS (SELECT tenant, account FROM clocks WHERE tenant = $1 AND lease <= now() AND (due IS NULL OR due > now())
+			LIMIT $3 - (SELECT count(*) FROM waiting) FOR UPDATE SKIP LOCKED)
+		UPDATE clocks k SET due = NULL, lease = now() + $2::interval FROM (SELECT * FROM waiting UNION ALL SELECT * FROM lost) t
 		WHERE k.tenant = t.tenant AND k.account = t.account RETURNING k.account, k.since, now(), k.rung, k.hour, k.lease`, tenant, lease, limit)
 }
 

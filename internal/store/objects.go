@@ -9,9 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/croessner/syncbinder/internal/texts"
 )
 
 // Collection is a calendar or an address book.
@@ -95,48 +98,90 @@ func scanItem(row pgx.CollectableRow) (*Item, error) {
 const seen = ` AND ($4::text[] IS NULL OR NOT o.secret AND EXISTS
 	(SELECT 1 FROM memberships s WHERE s.tenant = o.tenant AND s.account = o.account AND s.object = o.id AND s.collection = ANY($4)))`
 
-func (v *View) items(ctx context.Context, k Kind, where string, args ...any) ([]*Item, error) {
-	return all(ctx, v.q, scanItem, `SELECT `+itemColumns+` FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+seen+where+` ORDER BY o.created`,
-		append([]any{v.Tenant, v.ID, k, v.only}, args...)...)
+// where are conditions on objects. Only those that count are in the text, so
+// that the database can choose an index for them.
+type where struct {
+	sql  string
+	args []any
+}
+
+// objects begins with the objects of a kind that the view shows.
+func (v *View) objects(k Kind) *where {
+	w := &where{sql: ` FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`, args: []any{v.Tenant, v.ID, k}}
+	if v.only != nil {
+		w.and(`NOT o.secret AND `+member, v.only)
+	}
+
+	return w
+}
+
+// member is the condition that an object lies in one of the collections. The
+// database thinks that accounts are about as large as each other. For a large
+// one it would therefore read all memberships first, or even once for each
+// object, if OFFSET did not keep it from joining the tables.
+const member = `EXISTS (SELECT 1 FROM memberships m WHERE m.tenant = o.tenant AND m.account = o.account AND m.object = o.id AND m.collection = ANY(?) OFFSET 0)`
+
+// and adds a condition with one argument, which it names ?.
+func (w *where) and(sql string, arg any) *where {
+	w.args = append(w.args, arg)
+	w.sql += " AND " + strings.ReplaceAll(sql, "?", "$"+strconv.Itoa(len(w.args)))
+
+	return w
+}
+
+// in limits them to those that may lie in the range.
+func (w *where) in(r Range) *where {
+	if !r.From.IsZero() {
+		w.and(`coalesce(o.ends, 'infinity') >= ?`, r.From)
+	}
+
+	if !r.To.IsZero() {
+		w.and(`(o.starts IS NULL OR o.starts <= ?)`, r.To)
+	}
+
+	if r.Collections != nil {
+		w.and(member, r.Collections)
+	}
+
+	if len(r.Words) > 0 {
+		patterns := make([]string, len(r.Words))
+		for i, word := range r.Words {
+			patterns[i] = "%" + inPattern.Replace(word) + "%"
+		}
+
+		w.and(`(o.search = '' OR o.search LIKE ALL(?))`, patterns)
+	}
+
+	return w
+}
+
+var inPattern = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func (v *View) items(ctx context.Context, w *where) ([]*Item, error) {
+	return all(ctx, v.q, scanItem, `SELECT `+itemColumns+w.sql+` ORDER BY o.created`, w.args...)
 }
 
 // Items returns the items with these IDs that exist.
 func (v *View) Items(ctx context.Context, k Kind, ids []string) ([]*Item, error) {
-	return v.items(ctx, k, ` AND o.id = ANY($5)`, ids)
+	return v.items(ctx, v.objects(k).and(`o.id = ANY(?)`, ids))
 }
 
 // ItemsWith returns the items with these UIDs.
 func (v *View) ItemsWith(ctx context.Context, k Kind, uids ...string) ([]*Item, error) {
-	return v.items(ctx, k, ` AND md5(o.uid) IN (SELECT md5(u) FROM unnest($5::text[]) u) AND o.uid = ANY($5)`, uids)
+	return v.items(ctx, v.objects(k).and(`md5(o.uid) IN (SELECT md5(u) FROM unnest(?::text[]) u) AND o.uid = ANY(?)`, uids))
 }
 
 // Range selects items. A zero value leaves a side open, and no collections
-// mean all.
+// mean all. Words are those, folded, that stand in one of the texts of an item.
 type Range struct {
 	From, To    time.Time
 	Collections []string
+	Words       []string
 }
-
-func (r Range) times() (from, to *time.Time) {
-	if !r.From.IsZero() {
-		from = &r.From
-	}
-
-	if !r.To.IsZero() {
-		to = &r.To
-	}
-
-	return from, to
-}
-
-const inRange = ` AND ($5::timestamptz IS NULL OR o.ends IS NULL OR o.ends >= $5) AND ($6::timestamptz IS NULL OR o.starts IS NULL OR o.starts <= $6)
-	AND ($7::text[] IS NULL OR EXISTS (SELECT 1 FROM memberships m WHERE m.tenant = o.tenant AND m.account = o.account AND m.object = o.id AND m.collection = ANY($7)))`
 
 // ItemsIn returns the items that may lie in the range.
 func (v *View) ItemsIn(ctx context.Context, k Kind, r Range) ([]*Item, error) {
-	from, to := r.times()
-
-	return v.items(ctx, k, inRange, from, to, r.Collections)
+	return v.items(ctx, v.objects(k).in(r))
 }
 
 // The items that Each reads at once.
@@ -153,11 +198,10 @@ func (v *View) Each(ctx context.Context, k Kind, r Range, f func([]*Item) error)
 		size int
 	}
 
-	from, to := r.times()
+	w := v.objects(k).in(r)
 
 	found, err := all(ctx, v.q, func(row pgx.CollectableRow) (o size, err error) { return o, row.Scan(&o.id, &o.size) },
-		`SELECT o.id, o.size FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+seen+inRange+` ORDER BY o.created`,
-		v.Tenant, v.ID, k, v.only, from, to, r.Collections)
+		`SELECT o.id, o.size`+w.sql+` ORDER BY o.created`, w.args...)
 	if err != nil {
 		return err
 	}
@@ -185,15 +229,16 @@ func (v *View) Each(ctx context.Context, k Kind, r Range, f func([]*Item) error)
 
 // UIDsIn returns the UIDs of the items that may lie in the range.
 func (v *View) UIDsIn(ctx context.Context, k Kind, r Range) ([]string, error) {
-	from, to := r.times()
+	w := v.objects(k).in(r)
 
-	return all(ctx, v.q, pgx.RowTo[string], `SELECT DISTINCT o.uid FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+seen+inRange,
-		v.Tenant, v.ID, k, v.only, from, to, r.Collections)
+	return all(ctx, v.q, pgx.RowTo[string], `SELECT DISTINCT o.uid`+w.sql, w.args...)
 }
 
 // Count returns how many items of a kind there are.
 func (v *View) Count(ctx context.Context, k Kind) (int, error) {
-	return one(ctx, v.q, pgx.RowTo[int], `SELECT count(*) FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3`+seen, v.Tenant, v.ID, k, v.only)
+	w := v.objects(k)
+
+	return one(ctx, v.q, pgx.RowTo[int], `SELECT count(*)`+w.sql, w.args...)
 }
 
 // Changes are the IDs of what was created, changed and deleted, in the order
@@ -286,7 +331,7 @@ func (v *View) sinceSQL(k Kind) string {
 
 	switch {
 	case v.only == nil:
-		return `SELECT id, 1, created FROM ` + table + ` WHERE tenant = $1 AND account = $2 AND kind = $3 AND created > $4
+		return `SELECT id, 1, created FROM ` + table + ` WHERE tenant = $1 AND account = $2 AND kind = $3 AND changed > $4 AND created > $4
 			UNION ALL SELECT id, 2, changed FROM ` + table + ` WHERE tenant = $1 AND account = $2 AND kind = $3 AND changed > $4 AND created <= $4
 			UNION ALL SELECT id, 3, changed FROM gone WHERE tenant = $1 AND account = $2 AND kind = $3 AND collection = '' AND changed > $4 AND created <= $4
 			ORDER BY 3 LIMIT $5`
@@ -299,14 +344,15 @@ func (v *View) sinceSQL(k Kind) string {
 
 	// For others an object begins when it enters a collection that they see, and
 	// ends when it left the last one.
-	return `WITH here AS (SELECT o.id, o.changed, min(m.entered) AS entered FROM objects o
-				JOIN memberships m ON m.tenant = o.tenant AND m.account = o.account AND m.object = o.id AND m.collection = ANY($6)
-				WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3 AND NOT o.secret GROUP BY o.tenant, o.account, o.id),
+	return `WITH here AS (SELECT id, changed, entered FROM (SELECT o.id, o.changed, (SELECT min(m.entered) FROM memberships m
+					WHERE m.tenant = o.tenant AND m.account = o.account AND m.object = o.id AND m.collection = ANY($6)) AS entered
+				FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.kind = $3 AND o.changed > $4 AND NOT o.secret) o WHERE entered IS NOT NULL),
 			was AS (SELECT object AS id, max(changed) AS changed FROM departures
 				WHERE tenant = $1 AND account = $2 AND kind = $3 AND collection = ANY($6) AND changed > $4 AND entered <= $4 GROUP BY object)
-		SELECT id, 1, entered FROM here WHERE changed > $4 AND entered > $4 AND id NOT IN (SELECT id FROM was)
-		UNION ALL SELECT id, 2, changed FROM here WHERE changed > $4 AND (entered <= $4 OR id IN (SELECT id FROM was))
-		UNION ALL SELECT id, 3, changed FROM was WHERE id NOT IN (SELECT id FROM here)
+		SELECT id, 1, entered FROM here WHERE entered > $4 AND id NOT IN (SELECT id FROM was)
+		UNION ALL SELECT id, 2, changed FROM here WHERE entered <= $4 OR id IN (SELECT id FROM was)
+		UNION ALL SELECT id, 3, changed FROM was WHERE NOT EXISTS (SELECT 1 FROM objects o WHERE o.tenant = $1 AND o.account = $2 AND o.id = was.id AND NOT o.secret
+			AND ` + strings.ReplaceAll(member, "?", "$6") + `)
 		ORDER BY 3 LIMIT $5`
 }
 
@@ -346,6 +392,14 @@ func (v *View) Entry(ctx context.Context, collection, name string) (*Entry, erro
 func (v *View) Entries(ctx context.Context, collection string, names []string) ([]*Entry, error) {
 	return all(ctx, v.q, scanEntry, `SELECT `+entryColumns+` FROM entries WHERE tenant = $1 AND account = $2 AND collection = $3
 		AND ($4::text[] IS NULL OR name = ANY($4))`+seenEntry+` ORDER BY name`, v.Tenant, v.ID, collection, names, v.only)
+}
+
+// EntriesOf returns the resources of a collection with these UIDs, looking each
+// of them up: the planner takes that for more work than going through all.
+func (v *View) EntriesOf(ctx context.Context, collection string, uids []string) ([]*Entry, error) {
+	return all(ctx, v.q, scanEntry, `SELECT e.* FROM (SELECT DISTINCT unnest($4::text[]) AS uid) u CROSS JOIN LATERAL (
+		SELECT `+entryColumns+` FROM entries WHERE tenant = $1 AND account = $2 AND collection = $3 AND md5(uid) = md5(u.uid) AND uid = u.uid`+seenEntry+` OFFSET 0) e
+		ORDER BY e.name`, v.Tenant, v.ID, collection, uids, v.only)
 }
 
 // EntriesWith returns the resources with a UID in all collections.
@@ -457,13 +511,20 @@ func (c *Change) PutItem(ctx context.Context, i, old *Item) error {
 		i.Created, i.ID = i.Changed, i.Kind.id(i.Changed)
 	}
 
-	if _, err := c.q.Exec(ctx, `INSERT INTO objects (tenant, account, id, kind, uid, occurrence, data, size, starts, ends, created, changed, private, secret)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (tenant, account, id) DO UPDATE
+	var more, bytes int64
+
+	if err := c.q.QueryRow(ctx, `INSERT INTO objects (tenant, account, id, kind, uid, occurrence, data, size, starts, ends, created, changed, private, secret, search)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) ON CONFLICT (tenant, account, id) DO UPDATE
 		SET uid = excluded.uid, occurrence = excluded.occurrence, data = excluded.data, size = excluded.size, starts = excluded.starts, ends = excluded.ends, changed = excluded.changed,
-			private = excluded.private, secret = excluded.secret`,
-		c.Tenant, c.ID, i.ID, i.Kind, i.UID, i.Occurrence, raw, len(raw), moment(i.Starts), moment(i.Ends), i.Created, i.Changed, i.Private, i.Secret); err != nil {
+			private = excluded.private, secret = excluded.secret, search = excluded.search
+		RETURNING (old.id IS NULL)::integer, new.size - coalesce(old.size, 0)`,
+		c.Tenant, c.ID, i.ID, i.Kind, i.UID, i.Occurrence, raw, len(raw), moment(i.Starts), moment(i.Ends), i.Created, i.Changed, i.Private, i.Secret,
+		texts.Index(i.Data, i.Kind == Contact)).Scan(&more, &bytes); err != nil {
 		return wrap(err)
 	}
+
+	c.Stored += more
+	c.StoredBytes += bytes
 
 	// What becomes secret leaves all collections in the eyes of others, and what
 	// is no longer so enters them.
@@ -509,9 +570,16 @@ func (c *Change) DeleteItem(ctx context.Context, i *Item) error {
 		}
 	}
 
-	if _, err := c.q.Exec(ctx, `DELETE FROM objects WHERE tenant = $1 AND account = $2 AND id = $3`, c.Tenant, c.ID, i.ID); err != nil {
+	// What others set for themselves goes with it.
+	var bytes int64
+	if err := c.q.QueryRow(ctx, `DELETE FROM objects o WHERE tenant = $1 AND account = $2 AND id = $3
+		RETURNING size + (SELECT coalesce(sum(s.size), 0) FROM object_settings s WHERE s.tenant = o.tenant AND s.account = o.account AND s.object = o.id)`,
+		c.Tenant, c.ID, i.ID).Scan(&bytes); err != nil {
 		return wrap(err)
 	}
+
+	c.Stored--
+	c.StoredBytes -= bytes
 
 	return c.bury(ctx, i.Kind, "", i.ID, i.Created, at, i.Secret)
 }

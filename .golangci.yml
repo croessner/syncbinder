@@ -4,7 +4,7 @@ run:
   timeout: 5m
   modules-download-mode: readonly
   # Lint the tests that need PostgreSQL too.
-  build-tags: [pgtest]
+  build-tags: [pgtest, loadtest]
 
 linters:
   default: standard

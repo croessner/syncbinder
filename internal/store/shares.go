@@ -265,8 +265,12 @@ func (v *View) ItemSettings(ctx context.Context, person string, ids []string) (m
 
 // SetItem stores what a person set for an item of somebody else.
 func (c *Change) SetItem(ctx context.Context, id, person string, data Object) error {
-	_, err := c.q.Exec(ctx, `INSERT INTO object_settings (tenant, account, object, person, data, size) VALUES ($1, $2, $3, $4, $5, length($5::jsonb::text))
-		ON CONFLICT (tenant, account, object, person) DO UPDATE SET data = excluded.data, size = excluded.size`, c.Tenant, c.ID, id, person, data)
+	var bytes int64
+
+	err := c.q.QueryRow(ctx, `INSERT INTO object_settings (tenant, account, object, person, data, size) VALUES ($1, $2, $3, $4, $5, length($5::jsonb::text))
+		ON CONFLICT (tenant, account, object, person) DO UPDATE SET data = excluded.data, size = excluded.size RETURNING new.size - coalesce(old.size, 0)`,
+		c.Tenant, c.ID, id, person, data).Scan(&bytes)
+	c.StoredBytes += bytes
 
 	return wrap(err)
 }
@@ -411,7 +415,8 @@ func (c *Change) Take(ctx context.Context, o *Outgoing) (bool, error) {
 func (s *Store) Forsake(ctx context.Context, tenant, person string) error {
 	grantee := PersonPrefix + person
 
-	given, err := s.Given(ctx, tenant, grantee)
+	given, err := all(ctx, s.pool, pgx.RowTo[int64], `SELECT account FROM shares WHERE tenant = $1 AND grantee = $2
+		UNION SELECT account FROM delegates WHERE tenant = $1 AND grantee = $2 UNION SELECT account FROM object_settings WHERE tenant = $1 AND person = $3`, tenant, grantee, person)
 	if err != nil {
 		return err
 	}
@@ -423,7 +428,7 @@ func (s *Store) Forsake(ctx context.Context, tenant, person string) error {
 		}
 	}
 
-	for _, table := range []string{"collection_settings", "object_settings", "dismissals", "outgoing"} {
+	for _, table := range []string{"collection_settings", "dismissals", "outgoing"} {
 		if _, err := s.pool.Exec(ctx, `DELETE FROM `+table+` WHERE tenant = $1 AND person = $2`, tenant, person); err != nil {
 			return wrap(err)
 		}
@@ -433,6 +438,14 @@ func (s *Store) Forsake(ctx context.Context, tenant, person string) error {
 }
 
 func (c *Change) forsake(ctx context.Context, grantee string) error {
+	var bytes int64
+	if err := c.q.QueryRow(ctx, `WITH own AS (DELETE FROM object_settings WHERE tenant = $1 AND account = $2 AND person = $3 RETURNING size) SELECT coalesce(sum(size), 0) FROM own`,
+		c.Tenant, c.ID, strings.TrimPrefix(grantee, PersonPrefix)).Scan(&bytes); err != nil {
+		return wrap(err)
+	}
+
+	c.StoredBytes -= bytes
+
 	shares, err := c.Shares(ctx)
 	if err != nil {
 		return err

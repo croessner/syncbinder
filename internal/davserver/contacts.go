@@ -184,12 +184,7 @@ func (f contacts) report(ctx context.Context, q *request, name string) error {
 	var out *node
 
 	if err := q.read(func(r *groupware.Reader) error {
-		in, all, err := q.candidates(r)
-		if err != nil {
-			return err
-		}
-
-		all, err = q.within(r, in.c, all, store.Range{})
+		_, all, err := q.candidates(r, func(*store.Collection) store.Range { return store.Range{} })
 		if err != nil {
 			return err
 		}

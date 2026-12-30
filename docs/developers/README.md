@@ -39,6 +39,7 @@
 | `internal/jmapserver` | JMAP for calendars and contacts |
 | `internal/davclient` | Reading from another CalDAV or CardDAV server, for `syncbinderctl fetch` |
 | `internal/collate` | Order and comparison of texts in searches |
+| `internal/texts` | The texts of events and contacts that searches look at |
 
 **Data**
 
@@ -52,3 +53,5 @@
 | `internal/caltime`, `internal/recur` | Time zones and recurrence rules |
 
 Tests that need PostgreSQL have the build tag `pgtest` and get a database each from `internal/storetest`. `make pgtest` starts a server for them.
+
+`make loadtest` fills a database like that of a large organization and measures a server on it, see [load test](toolchain.md#load-test). Run it when you change a query. PostgreSQL takes accounts for equally large and the columns of a key for independent, so it underrates a large account and may choose a plan whose time grows with the square of the size. An index that has all columns of the question helps, conditions that are only there when they apply, and `EXISTS (... OFFSET 0)`, which the planner does not turn into a join.

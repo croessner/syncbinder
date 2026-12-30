@@ -133,15 +133,21 @@ func (q *request) wantsData() bool {
 	return p.Get(davxml.CalDAV, "calendar-data") != nil || p.Get(davxml.CardDAV, "address-data") != nil
 }
 
-// candidates are the objects at or in the place of the request.
-func (q *request) candidates(r *groupware.Reader) (*resource, []*resource, error) {
+// candidates are the objects at or in the place of the request that may have
+// something in the period that during returns for the collection.
+func (q *request) candidates(r *groupware.Reader, during func(*store.Collection) store.Range) (*resource, []*resource, error) {
 	s, err := q.open(r, q.at)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	in := during(s.c)
+	in.Collections = []string{s.c.ID}
+
 	if s.at.level == atObject {
-		return s, []*resource{s}, nil
+		all, err := q.within(r, s.c, []*resource{s}, in)
+
+		return s, all, err
 	}
 
 	// Without a header the depth is 0, and at a collection nothing matches.
@@ -149,9 +155,32 @@ func (q *request) candidates(r *groupware.Reader) (*resource, []*resource, error
 		return s, nil, nil
 	}
 
-	all, err := q.members(s)
+	if in.From.IsZero() && in.To.IsZero() {
+		all, err := q.members(s)
+		if err == nil {
+			all, err = q.within(r, s.c, all, in)
+		}
 
-	return s, all, err
+		return s, all, err
+	}
+
+	// A period has only a few of many.
+	uids, err := r.UIDsIn(q.ctx, s.c.Kind.Of(), in)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	entries, err := r.EntriesOf(q.ctx, s.c.ID, uids)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	all := make([]*resource, len(entries))
+	for i, e := range entries {
+		all[i] = q.object(s, e)
+	}
+
+	return s, all, nil
 }
 
 // named returns the name of the object that an address in a request means, ""
@@ -299,8 +328,6 @@ func (q *request) answerQuery(all []*resource, most int, keep func(*resource) (b
 
 // within returns the resources that may have something in the range.
 func (q *request) within(r *groupware.Reader, c *store.Collection, all []*resource, in store.Range) ([]*resource, error) {
-	in.Collections = []string{c.ID}
-
 	uids, err := r.UIDsIn(q.ctx, c.Kind.Of(), in)
 	if err != nil {
 		return nil, err

@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- Fast with tens of thousands of people and very large calendars, see [size](docs/operations.md#size): searches in the address book of the organization, reports of CalDAV for a period, searches for texts, changes in full accounts, and what changed in shared collections.
+- The alerts of all people are calculated over a longer time after a start, so that a large installation does not delay those that are due.
+- **Before the update**, stop all instances of 0.1.0. The first start changes the tables, and that takes minutes with millions of events, see [update](docs/operations.md#update).
+- `make loadtest` measures a server on the database of a large organization.
+
 ## 0.1.0
 
 - Calendars and contacts for one person over JMAP, CalDAV and CardDAV, with passwords, app passwords and OAuth access tokens.

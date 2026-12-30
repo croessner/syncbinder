@@ -17,6 +17,7 @@ import (
 	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
+	"github.com/croessner/syncbinder/internal/texts"
 )
 
 type jsonFilter = jsontext.Value
@@ -29,6 +30,7 @@ type filter struct {
 	in, uid  *string
 	from, to time.Time
 	tests    []func(o groupware.Object) bool // of events and contacts
+	words    []string                        // that stand in every result
 }
 
 const maxFilterDepth = 16
@@ -151,6 +153,10 @@ func (f *filter) add(name, v string, k store.Kind, loc *time.Location) error {
 		}
 
 		f.tests = append(f.tests, test)
+
+		if texts.Card[name] != nil || texts.Event[name] != nil {
+			f.words = append(f.words, wordsOf(v)...)
+		}
 	}
 
 	return nil
@@ -158,9 +164,9 @@ func (f *filter) add(name, v string, k store.Kind, loc *time.Location) error {
 
 // contentTest is the condition on what stands in an event or a contact.
 func contentTest(name, v string, isEvent bool) (func(groupware.Object) bool, error) {
-	fields := cardTexts
+	fields := texts.Card
 	if isEvent {
-		fields = eventTexts
+		fields = texts.Event
 	}
 
 	if get := fields[name]; get != nil {
@@ -392,141 +398,4 @@ func contains(texts, words []string) bool {
 	}
 
 	return true
-}
-
-type texts map[string]func(o groupware.Object) []string
-
-// of collects texts of the objects in a map.
-func of(o groupware.Object, name string, properties ...string) (all []string) {
-	for _, id := range jsobj.Keys(o[name]) {
-		one := jsobj.Inner(o[name], id)
-
-		for _, p := range properties {
-			if s := jsobj.Text(one, p); s != "" {
-				all = append(all, s)
-			}
-		}
-	}
-
-	return all
-}
-
-func text(names ...string) func(groupware.Object) []string {
-	return func(o groupware.Object) (all []string) {
-		for _, name := range names {
-			if s := jsobj.Text(o, name); s != "" {
-				all = append(all, s)
-			}
-		}
-
-		return all
-	}
-}
-
-func people(owners bool) func(groupware.Object) []string {
-	return func(o groupware.Object) (all []string) {
-		if owners {
-			all = text("organizerCalendarAddress")(o)
-		}
-
-		for _, id := range jsobj.Keys(o["participants"]) {
-			if p := jsobj.Inner(o["participants"], id); !owners || p["isOwner"] == true {
-				all = append(all, text("name", "email", "calendarAddress")(p)...)
-			}
-		}
-
-		return all
-	}
-}
-
-func places(o groupware.Object) []string {
-	return append(of(o, "locations", "name"), of(o, "virtualLocations", "name", "uri")...)
-}
-
-// joined is the condition "text": it looks everywhere.
-func (t texts) joined() texts {
-	fields := t
-
-	all := texts{"text": func(o groupware.Object) (found []string) {
-		for _, name := range jsobj.SortedKeys(fields) {
-			found = append(found, fields[name](o)...)
-		}
-
-		return found
-	}}
-
-	for name, f := range fields {
-		all[name] = f
-	}
-
-	return all
-}
-
-var eventTexts = texts{
-	"title": text("title"), "description": text("description"), "location": places, "owner": people(true), "participant": people(false),
-}.joined()
-
-var cardTexts = texts{
-	"name":         func(o groupware.Object) []string { return nameParts(o, "") },
-	"name/given":   func(o groupware.Object) []string { return nameParts(o, "given") },
-	"name/surname": func(o groupware.Object) []string { return nameParts(o, "surname") },
-	"name/surname2": func(o groupware.Object) []string {
-		return nameParts(o, "surname2")
-	},
-	"nickname": func(o groupware.Object) []string { return of(o, "nicknames", "name") },
-	"organization": func(o groupware.Object) []string {
-		all := of(o, "organizations", "name")
-
-		for _, id := range jsobj.Keys(o["organizations"]) {
-			units, _ := jsobj.Get(o, "organizations", id, "units").([]any)
-			all = append(all, valuesOf(units, "name", "")...)
-		}
-
-		return all
-	},
-	"email":         func(o groupware.Object) []string { return of(o, "emails", "address", "label") },
-	"phone":         func(o groupware.Object) []string { return of(o, "phones", "number", "label") },
-	"onlineService": func(o groupware.Object) []string { return of(o, "onlineServices", "service", "uri", "user", "label") },
-	"address": func(o groupware.Object) []string {
-		all := of(o, "addresses", "full")
-
-		for _, id := range jsobj.Keys(o["addresses"]) {
-			parts, _ := jsobj.Get(o, "addresses", id, "components").([]any)
-			values := valuesOf(parts, "value", "")
-			all = append(all, append(values, strings.Join(values, " "))...)
-		}
-
-		return all
-	},
-	"note": func(o groupware.Object) []string { return of(o, "notes", "note") },
-}.joined()
-
-// valuesOf collects a property of the objects in a list, those of one kind if
-// it is given.
-func valuesOf(list []any, property, kind string) (all []string) {
-	for _, v := range list {
-		o, _ := v.(groupware.Object)
-		if s := jsobj.Text(o, property); s != "" && (kind == "" || jsobj.Text(o, "kind") == kind) {
-			all = append(all, s)
-		}
-	}
-
-	return all
-}
-
-// nameParts are the parts of a name of one kind, or all with the whole name.
-func nameParts(card groupware.Object, kind string) []string {
-	parts, _ := jsobj.Get(card, "name", "components").([]any)
-
-	all := valuesOf(parts, "value", kind)
-	if kind != "" {
-		return all
-	}
-
-	all = append(all, strings.Join(all, " "))
-	if full, ok := jsobj.Get(card, "name", "full").(string); ok {
-		all = append(all, full)
-	}
-
-	return all
 }

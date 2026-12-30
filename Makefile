@@ -49,13 +49,13 @@ TOOL_ENV = GO="$(GO)" GOLANGCI_LINT="$(GOLANGCI_LINT)" GOVULNCHECK="$(GOVULNCHEC
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz pgtest alert-rules image \
+.PHONY: help build build-check fix fmt-check vet lint-config lint test race fuzz pgtest loadtest alert-rules image \
 	check-tools check-docs check-openapi check-proto generate-proto check-generate check-workflows check-scripts check-private \
 	guardrails guardrails-run govulncheck sbom release-artifacts release-archives release-guardrails \
 	release-verify toolchain-selftest check-dist-dir install-hooks clean
 
 help:
-	@echo "Targets: build build-check fix fmt-check vet lint test race pgtest check-generate"
+	@echo "Targets: build build-check fix fmt-check vet lint test race pgtest loadtest check-generate"
 	@echo "         guardrails govulncheck sbom release-guardrails install-hooks clean"
 	@echo "Roles:   $(ALL_ROLES)"
 
@@ -110,6 +110,10 @@ fuzz:
 pgtest:
 	@[ -x contrib/pgtest/run.sh ] || { echo "pgtest: FAIL: contrib/pgtest/run.sh is missing or not executable"; exit 1; }
 	contrib/pgtest/run.sh
+
+## loadtest: measure a server on the database of a large organization (contrib/loadtest).
+loadtest:
+	contrib/loadtest/run.sh
 
 ## alert-rules: check and test the alert rules (contrib/prometheus) with the promtool of the pinned Prometheus image.
 PROMETHEUS_IMAGE ?= quay.io/prometheus/prometheus:v3.16.0

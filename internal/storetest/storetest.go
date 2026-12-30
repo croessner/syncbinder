@@ -92,6 +92,30 @@ func Config(t testing.TB, empty bool) *pgxpool.Config {
 	return config(t, name)
 }
 
+// Named returns the connection settings of a database that outlives the test. It
+// is made if there is none.
+func Named(t testing.TB, name string) *pgxpool.Config {
+	t.Helper()
+
+	conn, err := pgx.ConnectConfig(t.Context(), config(t, "postgres").ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = conn.Close(context.Background()) }()
+
+	var there bool
+	if err := conn.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, name).Scan(&there); err != nil {
+		t.Fatal(err)
+	}
+
+	if !there {
+		admin(t, "CREATE DATABASE "+name)
+	}
+
+	return config(t, name)
+}
+
 func prepare(t testing.TB) {
 	t.Helper()
 	admin(t, "CREATE DATABASE "+template)

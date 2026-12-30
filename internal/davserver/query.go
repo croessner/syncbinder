@@ -60,21 +60,23 @@ func (f calendars) report(ctx context.Context, q *request, name string) error {
 }
 
 func (f calendars) query(q *request, r *groupware.Reader, filter *node) (*node, error) {
-	in, all, err := q.candidates(r)
+	var (
+		times  period
+		simple bool
+	)
+
+	in, all, err := q.candidates(r, func(c *store.Collection) store.Range {
+		// Without a simple filter the period is empty: the filter has to see all
+		// that a resource holds.
+		times, simple = quick(filter, componentOf(c.Kind))
+
+		return store.Range{From: times.from, To: times.to}
+	})
 	if err != nil {
 		return nil, err
 	}
 
 	loc, err := f.floating(q, r, in.c)
-	if err != nil {
-		return nil, err
-	}
-
-	// Without a simple filter the period is empty: the filter has to see all
-	// that a resource holds.
-	times, simple := quick(filter, componentOf(in.c.Kind))
-
-	all, err = q.within(r, in.c, all, store.Range{From: times.from, To: times.to})
 	if err != nil {
 		return nil, err
 	}

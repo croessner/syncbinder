@@ -10,17 +10,25 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/croessner/syncbinder/internal/texts"
 )
 
 // SchemaVersion is the version of the schema that this program needs.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // ErrSchema is a database whose schema another version of the program made.
 var ErrSchema = errors.New("the database has another schema")
 
-// migrations are the steps from one version of the schema to the next. A step
-// that was released never changes.
-var migrations = []string{`
+// step brings the schema from one version to the next: by statements, and by a
+// function for what they cannot do.
+type step struct {
+	sql  string
+	then func(context.Context, pgx.Tx) error
+}
+
+// migrations are the steps. One that was released never changes.
+var migrations = []step{{sql: `
 CREATE TABLE zone_rules (
 	version   text PRIMARY KEY,
 	data      bytea NOT NULL,
@@ -366,7 +374,71 @@ CREATE TABLE clocks (
 	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE);
 CREATE INDEX clocks_due ON clocks (tenant, due) WHERE due IS NOT NULL;
 CREATE INDEX clocks_lease ON clocks (tenant, lease) WHERE lease IS NOT NULL;
-`}
+`}, {then: fillSearch, sql: `
+-- With the object in it, the index finds one membership at once. Without, the
+-- server reads the whole collection for each object when it takes this index.
+DROP INDEX memberships_collection;
+CREATE INDEX memberships_collection ON memberships (tenant, account, collection, object);
+
+-- What may lie in a period. An event without an end is there for ever.
+CREATE INDEX objects_time ON objects (tenant, account, kind, (coalesce(ends, 'infinity')), starts);
+
+-- People by their name: mails and rooms come with it.
+CREATE INDEX accounts_people ON accounts (tenant, lower(name)) WHERE kind = 0;
+
+-- The folded texts that a search looks at, see the package texts.
+-- A program of the version before cannot store objects without them.
+ALTER TABLE objects ADD search text NOT NULL DEFAULT '';
+ALTER TABLE objects ALTER search DROP DEFAULT;
+
+-- How much is in an account, so that a change does not have to add it up: the
+-- number of the objects, and their size with that of object_settings.
+ALTER TABLE accounts ADD items bigint NOT NULL DEFAULT 0, ADD item_bytes bigint NOT NULL DEFAULT 0;
+UPDATE accounts a SET items = o.n, item_bytes = o.size + coalesce((SELECT sum(s.size) FROM object_settings s WHERE s.tenant = a.tenant AND s.account = a.id), 0)
+	FROM (SELECT tenant, account, count(*) AS n, sum(size) AS size FROM objects GROUP BY tenant, account) o WHERE o.tenant = a.tenant AND o.account = a.id;
+
+ANALYZE accounts, memberships, objects;
+`}}
+
+// fillSearch writes what a search looks at for all objects that are there.
+func fillSearch(ctx context.Context, tx pgx.Tx) error {
+	type row struct {
+		tenant, id string
+		account    int64
+		kind       Kind
+		data       Object
+	}
+
+	const most = 1000
+
+	for last := (row{}); ; {
+		found, err := all(ctx, tx, func(r pgx.CollectableRow) (o row, err error) {
+			return o, r.Scan(&o.tenant, &o.account, &o.id, &o.kind, &o.data)
+		},
+			`SELECT tenant, account, id, kind, data FROM objects WHERE (tenant, account, id) > ($1, $2, $3) ORDER BY tenant, account, id LIMIT $4`,
+			last.tenant, last.account, last.id, most)
+		if err != nil || len(found) == 0 {
+			return err
+		}
+
+		var (
+			tenants, ids, folded []string
+			accounts             []int64
+		)
+
+		for _, o := range found {
+			tenants, accounts, ids = append(tenants, o.tenant), append(accounts, o.account), append(ids, o.id)
+			folded = append(folded, texts.Index(o.data, o.kind == Contact))
+		}
+
+		if _, err := tx.Exec(ctx, `UPDATE objects o SET search = n.search FROM unnest($1::text[], $2::bigint[], $3::text[], $4::text[]) n (tenant, account, id, search)
+			WHERE o.tenant = n.tenant AND o.account = n.account AND o.id = n.id`, tenants, accounts, ids, folded); err != nil {
+			return err
+		}
+
+		last = found[len(found)-1]
+	}
+}
 
 // migrationLock is the advisory lock that lets one instance change the schema
 // at a time.
@@ -399,8 +471,14 @@ func (s *Store) Migrate(ctx context.Context) (from int, err error) {
 		}
 
 		for _, step := range migrations[from:] {
-			if _, err := tx.Exec(ctx, step); err != nil {
+			if _, err := tx.Exec(ctx, step.sql); err != nil {
 				return err
+			}
+
+			if step.then != nil {
+				if err := step.then(ctx, tx); err != nil {
+					return err
+				}
 			}
 		}
 

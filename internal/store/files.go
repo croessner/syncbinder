@@ -99,12 +99,10 @@ type Usage struct {
 
 // Usage counts what the account holds.
 func (v *View) Usage(ctx context.Context) (u Usage, err error) {
-	err = v.q.QueryRow(ctx, `SELECT o.n, o.size + s.size, f.n, f.size FROM
-		(SELECT count(*) n, coalesce(sum(size), 0) size FROM objects WHERE tenant = $1 AND account = $2) o,
-		(SELECT coalesce(sum(size), 0) size FROM object_settings WHERE tenant = $1 AND account = $2) s,
-		(SELECT count(*) n, coalesce(sum(size), 0) size FROM files f WHERE tenant = $1 AND account = $2
-			AND EXISTS (SELECT 1 FROM file_uses u WHERE u.tenant = f.tenant AND u.account = f.account AND u.file = f.id)) f`, v.Tenant, v.ID).
-		Scan(&u.Items, &u.ItemBytes, &u.Files, &u.FileBytes)
+	u.Items, u.ItemBytes = v.Stored, v.StoredBytes
+
+	err = v.q.QueryRow(ctx, `SELECT count(*), coalesce(sum(size), 0) FROM files f WHERE tenant = $1 AND account = $2
+		AND EXISTS (SELECT 1 FROM file_uses u WHERE u.tenant = f.tenant AND u.account = f.account AND u.file = f.id)`, v.Tenant, v.ID).Scan(&u.Files, &u.FileBytes)
 
 	return u, wrap(err)
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/croessner/syncbinder/internal/jscal"
 	"github.com/croessner/syncbinder/internal/jsobj"
 	"github.com/croessner/syncbinder/internal/store"
+	"github.com/croessner/syncbinder/internal/texts"
 )
 
 // comparator is one step of the order (RFC 8620, section 5.5).
@@ -332,6 +333,8 @@ func (s *search) candidates(ctx context.Context, r *groupware.Reader, each func(
 			return err
 		}
 
+		in.Words = append(in.Words, f.words...)
+
 		if f.in != nil {
 			in.Collections = []string{*f.in}
 		}
@@ -406,7 +409,7 @@ func (s *search) keys(id string, o groupware.Object, start time.Time) []string {
 		case c.property == "start":
 			keys[i] = utc(start)
 		case isName:
-			keys[i] = c.form(strings.Join(nameParts(o, part), " "))
+			keys[i] = c.form(strings.Join(texts.NameParts(o, part), " "))
 		case c.property == "uid":
 			keys[i] = c.form(jsobj.Text(o, c.property))
 		default:

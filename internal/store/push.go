@@ -146,9 +146,11 @@ func (s *Store) Stir(ctx context.Context, tenant string, accounts []int64) error
 // TakeSubscriptions hands out some that are due. Nobody else gets them for the
 // time of the lease.
 func (s *Store) TakeSubscriptions(ctx context.Context, tenant string, lease time.Duration, limit int) ([]*Subscription, error) {
-	return all(ctx, s.pool, scanSubscription, `UPDATE subscriptions s SET due = NULL, lease = now() + $2::interval
-		FROM (SELECT tenant, account, id FROM subscriptions WHERE tenant = $1 AND (due <= now() OR lease <= now()) AND rest <= now() AND (lease IS NULL OR lease <= now())
-			AND expires > now() ORDER BY due LIMIT $3 FOR UPDATE SKIP LOCKED) t
+	return all(ctx, s.pool, scanSubscription, `WITH waiting AS (SELECT tenant, account, id FROM subscriptions WHERE tenant = $1 AND due <= now() AND rest <= now() AND (lease IS NULL OR lease <= now())
+			AND expires > now() ORDER BY due LIMIT $3 FOR UPDATE SKIP LOCKED),
+		lost AS (SELECT tenant, account, id FROM subscriptions WHERE tenant = $1 AND lease <= now() AND (due IS NULL OR due > now()) AND rest <= now()
+			AND expires > now() LIMIT $3 - (SELECT count(*) FROM waiting) FOR UPDATE SKIP LOCKED)
+		UPDATE subscriptions s SET due = NULL, lease = now() + $2::interval FROM (SELECT * FROM waiting UNION ALL SELECT * FROM lost) t
 		WHERE s.tenant = t.tenant AND s.account = t.account AND s.id = t.id RETURNING `+subscriptionColumns, tenant, lease, limit)
 }
 
