@@ -374,7 +374,13 @@ func (q *request) fail(err error) {
 	if f.status >= http.StatusInternalServerError && f.status != http.StatusInsufficientStorage {
 		q.log.Error("request failed", "protocol", q.root, "method", q.r.Method, "account", q.person.Name, "error", err)
 	} else {
-		q.log.Debug("request refused", "protocol", q.root, "method", q.r.Method, "account", q.person.Name, "status", f.status, "reason", f.text)
+		level := slog.LevelDebug
+		if f.status == http.StatusBadRequest {
+			// A program that asks in a form of its own shows nothing of that.
+			level = slog.LevelInfo
+		}
+
+		q.log.Log(q.ctx, level, "request refused", "protocol", q.root, "method", q.r.Method, "account", q.person.Name, "status", f.status, "reason", f.text)
 	}
 
 	if f.status == http.StatusMethodNotAllowed {

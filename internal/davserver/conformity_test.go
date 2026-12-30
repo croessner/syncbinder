@@ -90,13 +90,37 @@ func TestRequestForms(t *testing.T) {
 	f.want(304, "GET", cal+"a.ics", "", []string{"If-Match: " + tag, "If-None-Match: " + tag})
 
 	for body, headers := range map[string][]string{
-		`<sync-token/><sync-level>1</sync-level><prop/>`: depth1, `<sync-level>1</sync-level><prop/>`: nil, `<sync-token/><prop/>`: nil, `<sync-token/><sync-level>1</sync-level>`: nil,
+		`<sync-token/><sync-level>infinite</sync-level><prop/>`: depth1, `<sync-level>1</sync-level><prop/>`: nil, `<sync-token/><prop/>`: nil, `<sync-token/><sync-level>1</sync-level>`: nil,
 		`<sync-token/><sync-token/><sync-level>1</sync-level><prop/>`: depth0,
 	} {
 		f.want(400, "REPORT", cal, `<sync-collection`+xmlns+`>`+body+`</sync-collection>`, headers)
 	}
 
 	f.want(207, "REPORT", cal, `<sync-collection`+xmlns+`><sync-token/><prop><getetag/></prop></sync-collection>`, depth1, "a.ics")
+	f.want(400, "REPORT", cal, `<sync-collection`+xmlns+`><sync-token/><sync-level>1</sync-level><prop/></sync-collection>`, []string{"Depth: infinity"})
+}
+
+// TestSyncAsAppleAsks: Calendar and Contacts of Apple send the depth 1 beside
+// the level 1.
+func TestSyncAsAppleAsks(t *testing.T) {
+	f := newFixture(t)
+	headers := []string{"Depth: 1", "Brief: t", "Prefer: return=minimal"}
+
+	f.want(201, "PUT", cal+"a.ics", vevent("a", weekly), nil)
+	f.want(201, "PUT", book+"a.vcf", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c\r\nFN:Max\r\nN:;Max;;;\r\nEND:VCARD\r\n", nil)
+
+	for in, name := range map[string]string{cal: "a.ics", book: "a.vcf"} {
+		ask := func(token string) string {
+			return `<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<A:sync-collection xmlns:A="DAV:"><A:sync-token>` + token + `</A:sync-token><A:sync-level>1</A:sync-level><A:prop><A:getetag/><A:getcontenttype/></A:prop></A:sync-collection>`
+		}
+
+		got := f.want(207, "REPORT", in, ask(""), headers, in+name, "getetag")
+
+		token := got[strings.LastIndex(got, "sync-token>data:")+len("sync-token>"):]
+		token = token[:strings.Index(token, "<")]
+
+		f.want(207, "REPORT", in, ask(token), headers, "!"+name)
+	}
 }
 
 // TestObjectProperties: the properties describe what GET returns.

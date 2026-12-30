@@ -100,7 +100,10 @@ func (q *request) syncLevel() (string, error) {
 		return "1", nil // as older programs say it (appendix A)
 	case len(levels) != 1:
 		return "", refuse(http.StatusBadRequest, "exactly one sync-level is needed")
-	case depth != "" && depth != "0":
+	case depth != "" && depth != "0" && (depth != "1" || levels[0].Value() != "1"):
+		// The section wants 0 only. The programs of Apple send 1 beside the
+		// level 1, which means the same, and show an empty collection when
+		// they are refused.
 		return "", refuse(http.StatusBadRequest, "the depth has to be 0; sync-level says how deep")
 	}
 

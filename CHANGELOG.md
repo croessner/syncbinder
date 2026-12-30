@@ -1,5 +1,10 @@
 # Changes
 
+## 0.2.2
+
+- Contacts and events show up in the programs of Apple. They ask for changes with `Depth: 1` beside the level 1. RFC 6578 wants `Depth: 0` there, so the server refused, and the programs showed empty address books and calendars without a message. This form is taken now.
+- A request that is malformed is logged with its reason at the level info, no longer only at debug.
+
 ## 0.2.1
 
 - Programs whose access tokens name no resource can use calendars and contacts: `without_resource: true` under [`tokens`](docs/syncbinder.full.yaml). It is off unless you set it, and needed behind a Director with `token_binding: introspection_allowlist`. Until now such a program was refused with the cause `audience`, although it could read mail.
