@@ -2,7 +2,9 @@
 
 SyncBinder is one server for calendars and contacts. It speaks JMAP, CalDAV and CardDAV on the same data. Mail stays with its sister projects: ShardPost stores it, SwitchPost transports it, and the Nauthilus Director is the common entrance. Logins, users and groups come from Nauthilus.
 
-**Status: in development.** Nothing is released yet. The [milestones](docs/developers/milestones.md) say what is built.
+**[syncbinder.de](https://syncbinder.de/)** has a [tour of ten minutes](https://syncbinder.de/get-started/) and the [handbook](https://syncbinder.de/handbook/).
+
+**Status:** 0.1.0 is the first release and in production use. It has not been tried with calendar programs such as Apple Calendar or Thunderbird yet. The [milestones](docs/developers/milestones.md) say what is built.
 
 - [Architecture and decisions](ARCHITECTURE.md)
 - [Operations](docs/operations.md): installation, backup, monitoring
