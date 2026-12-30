@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.2.0
 
 - Fast with tens of thousands of people and very large calendars, see [size](docs/operations.md#size): searches in the address book of the organization, reports of CalDAV for a period, searches for texts, changes in full accounts, and what changed in shared collections.
 - The alerts of all people are calculated over a longer time after a start, so that a large installation does not delay those that are due.
