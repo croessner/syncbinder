@@ -1,5 +1,9 @@
 # Changes
 
+## 0.4.1
+
+- The labels iPhone, Apple Watch and main of phone numbers reach the programs of Apple. They were kept, but written so that these programs showed "mobile" and "main-number". Programs read all contacts once more after the update, so the labels come back by themselves. They are only gone where a contact was changed in such a program in the meantime.
+
 ## 0.4.0
 
 - Task lists and tasks over JMAP, on the same data as over CalDAV: lists with their own colors, default alerts and shares, tasks with a due time, alerts, repetitions and progress, searches, notices about changes by others, and `TaskAlert` in the event stream and by push. This follows version 07 of [the draft](https://datatracker.ietf.org/doc/draft-ietf-jmap-tasks/), which may still change. `jmap_tasks: false` switches it off. Behind a Director, add `urn:ietf:params:jmap:tasks` to the capabilities and `TaskList`, `Task` and `TaskNotification` to the data types for this server.

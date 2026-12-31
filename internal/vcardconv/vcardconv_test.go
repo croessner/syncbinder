@@ -296,6 +296,34 @@ func TestWrite(t *testing.T) {
 	}
 }
 
+// The programs of Apple take the first word of TYPE that they know: this is
+// what they write for their labels, and what they need to read them again.
+func TestAppleLabels(t *testing.T) {
+	c := converter(t)
+
+	for given, want := range map[string]string{
+		"TEL;type=IPHONE;type=CELL;type=VOICE;type=pref": "TEL;TYPE=iphone,cell,voice,pref",
+		"TEL;type=APPLEWATCH;type=CELL;type=VOICE":       "TEL;TYPE=applewatch,cell,voice",
+		"TEL;type=CELL;type=VOICE":                       "TEL;TYPE=cell,voice",
+		"TEL;type=MAIN":                                  "TEL;TYPE=main",
+		"TEL;type=OTHER;type=FAX":                        "TEL;TYPE=other,fax",
+		"TEL;type=HOME;type=FAX":                         "TEL;TYPE=home,fax",
+	} {
+		card, v, err := c.Read("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:1\r\nN:Test;Erika;;;\r\nFN:Erika Test\r\n" + given + ":+49305550100\r\nEND:VCARD\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if text := c.Write(card, v); !strings.Contains(text, "\r\n"+want+";PROP-ID=") {
+			t.Errorf("%s: %s is missing in\n%s", given, want, text)
+		}
+	}
+
+	if text := c.Write(parse(t, `"@type":"Card","version":"1.0","uid":"1","phones":{"a":{"number":"1","features":{"main-number":true}}}`), V4); !strings.Contains(text, "TEL;TYPE=main-number;") {
+		t.Error("4.0 has a word of its own:", text)
+	}
+}
+
 func TestReadErrors(t *testing.T) {
 	c := converter(t)
 

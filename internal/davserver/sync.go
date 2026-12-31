@@ -23,14 +23,14 @@ import (
 type token struct {
 	collection string
 	at, since  int64
-	// access is what somebody else than the owner may see.
-	access string
+	// view is what the texts depend on beside the objects.
+	view string
 }
 
 func (t token) String() string {
 	s := fmt.Sprintf("data:,%s/%d/%d", t.collection, t.at, t.since)
-	if t.access != "" {
-		s += "/" + t.access
+	if t.view != "" {
+		s += "/" + t.view
 	}
 
 	return s
@@ -39,7 +39,7 @@ func (t token) String() string {
 func tokenOf(s *resource) token {
 	n := s.r.SyncState(s.c)
 
-	return token{s.c.ID, n, n, s.r.Access()}
+	return token{s.c.ID, n, n, view(s.c.Kind, s.r.Access())}
 }
 
 func parseToken(text string) (t token, ok bool) {
@@ -48,7 +48,7 @@ func parseToken(text string) (t token, ok bool) {
 	switch len(parts) {
 	case 3:
 	case 4:
-		t.access = parts[3]
+		t.view = parts[3]
 	default:
 		return t, false
 	}
@@ -81,7 +81,7 @@ func (q *request) known(s *resource) (token, bool) {
 
 	t, ok := parseToken(text)
 
-	return t, ok && t.collection == s.c.ID && t.access == s.r.Access()
+	return t, ok && t.collection == s.c.ID && t.view == view(s.c.Kind, s.r.Access())
 }
 
 // syncLevel checks the form of the request (RFC 6578, section 3.2) and returns
@@ -160,7 +160,7 @@ func (q *request) sync() error {
 			out.Add(q.cut())
 		}
 
-		out.Add(davxml.Text(davxml.DAV, "sync-token", token{s.c.ID, to, max(from.since, to), r.Access()}.String()))
+		out.Add(davxml.Text(davxml.DAV, "sync-token", token{s.c.ID, to, max(from.since, to), view(s.c.Kind, r.Access())}.String()))
 
 		return nil
 	}); err != nil {

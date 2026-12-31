@@ -310,6 +310,31 @@ func TestConditions(t *testing.T) {
 	f.want(207, "PROPFIND", cal, `<propfind`+xmlns+`><prop><x:l/></prop></propfind>`, depth0, `xml:lang="de">Vor<X:em`, ">wichtig</X:em>Nach<")
 }
 
+// A program that has contacts in the form that an older version wrote is told
+// to read them again: its sync token and its ETags are not known any more.
+func TestFormOfContacts(t *testing.T) {
+	f := newFixture(t)
+	f.want(201, "PUT", book+"c.vcf", "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c\r\nFN:Max\r\nN:;Max;;;\r\nTEL;type=IPHONE;type=CELL;type=VOICE:+49305550100\r\nEND:VCARD\r\n", nil)
+	f.want(200, "GET", book+"c.vcf", "", nil, "TEL;TYPE=iphone,cell,voice;")
+
+	report := func(token string) string {
+		return `<sync-collection` + xmlns + `><sync-token>` + token + `</sync-token><sync-level>1</sync-level><prop><getetag/></prop></sync-collection>`
+	}
+	read := f.want(207, "REPORT", book, report(""), nil, "c.vcf")
+
+	token := regexp.MustCompile(`data:,[^<]*`).FindString(read)
+	if !strings.HasSuffix(token, "/2") {
+		t.Fatal(token)
+	}
+
+	f.want(207, "REPORT", book, report(token), nil, "!c.vcf")
+	f.want(403, "REPORT", book, report(strings.TrimSuffix(token, "/2")), nil, "valid-sync-token")
+
+	tag := f.do("GET", book+"c.vcf", "").Header().Get("ETag")
+	f.want(412, "DELETE", book+"c.vcf", "", []string{"If-Match: " + strings.Replace(tag, ".2", "", 1)})
+	f.want(204, "DELETE", book+"c.vcf", "", []string{"If-Match: " + tag})
+}
+
 func TestMerge(t *testing.T) {
 	f := newFixture(t)
 

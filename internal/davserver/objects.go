@@ -20,13 +20,28 @@ import (
 	"github.com/croessner/syncbinder/internal/store"
 )
 
+// cardForm numbers the way in which contacts are written as text. It is raised
+// when the same contact gives another text than before: ETags and sync tokens
+// carry it, so programs then fetch the contacts again.
+const cardForm = "2"
+
+// view is what the text of an object depends on beside the object: the rights,
+// as others see less than the owner, and for contacts the way they are written.
+func view(k store.Kind, access string) string {
+	if k == store.AddressBook {
+		return cardForm + access
+	}
+
+	return access
+}
+
 // etags are those of all forms of an object: a contact has one for each version
 // of vCard, because the texts differ. The first is that of what a program gets
 // that asks for nothing special. access is that of the user in the account.
 func etags(k store.Kind, access string, e *store.Entry) []string {
 	n := strconv.FormatInt(e.Changed, 36)
-	if access != "" { // what others see also depends on their rights
-		n += "." + access
+	if v := view(k, access); v != "" {
+		n += "." + v
 	}
 
 	if k == store.AddressBook {

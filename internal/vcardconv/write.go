@@ -139,9 +139,11 @@ func (w *writer) head() {
 func (w *writer) property(p contentline.Property, key string, o Object, types []string) {
 	params := jsobj.Clone(jsobj.Inner(o, "vCardParams"))
 
-	// The values of TYPE come from two places.
+	// The values of TYPE come from two places. Those that the standard does not
+	// know come first: the programs of Apple take the first that they know, and
+	// a number that is iphone and cell would lose the label iPhone.
 	kept := jcal.WithParameters(contentline.Property{}, Object{"type": params["type"]})
-	types = append(types, kept.ParamValues("TYPE")...)
+	types = append(kept.ParamValues("TYPE"), types...)
 
 	delete(params, "type")
 
@@ -525,6 +527,10 @@ func (w *writer) item(name, key string, o Object) {
 	switch name {
 	case "TEL":
 		types = append(types, words(o["features"], featureWords)...)
+
+		if at := slices.Index(types, "main-number"); at >= 0 && w.v == V3 {
+			types[at] = "main" // the word of Apple's programs; that of RFC 9554 is for 4.0
+		}
 
 		p = w.number(p, v)
 	case "EMAIL":
