@@ -69,6 +69,7 @@ const (
 	settingsName  = "InvitationSettings"
 	delegatesName = "DelegateSettings"
 	linkName      = "CalendarLink"
+	feedName      = "CalendarSubscription"
 	principalName = "Principal"
 )
 
@@ -90,6 +91,8 @@ func allMethods() map[string]served {
 		delegatesName + "/set":             {capDelegates, delegatesSet},
 		linkName + "/get":                  {capLinks, linkGet},
 		linkName + "/set":                  {capLinks, linkSet},
+		feedName + "/get":                  {capFeeds, feedGet},
+		feedName + "/set":                  {capFeeds, feedSet},
 		principalName + "/get":             {capPrincipals, principalGet},
 		principalName + "/changes":         {capPrincipals, principalChanges},
 		principalName + "/set":             {capPrincipals, principalSet},
@@ -140,6 +143,14 @@ func may(u *groupware.User, capability string) bool {
 		return u.Contacts
 	case capTasks:
 		return u.Tasks && u.Tenant.Tasks
+	}
+
+	return mayExtended(u, capability)
+}
+
+// mayExtended is may for the extensions.
+func mayExtended(u *groupware.User, capability string) bool {
+	switch capability {
 	case capInvitations:
 		return u.Calendars && u.Tenant.Enter
 	case capDelegates: // they act in both
@@ -150,6 +161,8 @@ func may(u *groupware.User, capability string) bool {
 		return u.Calendars || u.Contacts || may(u, capTasks)
 	case capLinks:
 		return u.Calendars && u.Tenant.Links != ""
+	case capFeeds:
+		return u.Calendars && u.Tenant.Feeds
 	}
 
 	return true
@@ -271,7 +284,7 @@ func (t *turn) visit(ctx context.Context, account string) (*groupware.User, *gro
 }
 
 // personal are the capabilities that a person has in their own account only.
-var personal = []string{capPrincipals, capAvailability, capInvitations, capDelegates, capLinks, capSharing}
+var personal = []string{capPrincipals, capAvailability, capInvitations, capDelegates, capLinks, capFeeds, capSharing}
 
 // enter makes an account that of the current call.
 func (t *turn) enter(ctx context.Context, account, capability string) *methodError {
@@ -361,6 +374,7 @@ type setError struct {
 	Description string   `json:"description,omitzero"`
 	Properties  []string `json:"properties,omitzero"`
 	ExistingID  string   `json:"existingId,omitzero"`
+	Reason      string   `json:"reason,omitzero"` // of an extension
 }
 
 func (e *setError) Error() string { return e.Type + ": " + e.Description }

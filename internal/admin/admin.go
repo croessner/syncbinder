@@ -158,7 +158,7 @@ const (
 	ignore = "ignore"
 )
 
-var accountKinds = map[store.AccountKind]string{store.Human: person, store.Room: "room", store.Equipment: "equipment", store.Directory: "directory"}
+var accountKinds = map[store.AccountKind]string{store.Human: person, store.Room: "room", store.Equipment: "equipment", store.Directory: "directory", store.Subscribed: "subscription"}
 
 func showAccount(a *store.Account) Account {
 	invitations := ""

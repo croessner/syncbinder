@@ -158,6 +158,8 @@ func (p *reach) between(name string, a *store.Account) (shares, acts bool) {
 		return p.finds(name, a.Name), p.appoints(name, a.Name)
 	case store.Directory:
 		return p.whole(name), false
+	case store.Subscribed:
+		return true, false
 	}
 
 	return true, true

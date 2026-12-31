@@ -38,6 +38,8 @@
 | `internal/davserver`, `internal/davxml` | CalDAV and CardDAV, and whole collections as files |
 | `internal/jmapserver` | JMAP for calendars and contacts |
 | `internal/davclient` | Reading from another CalDAV or CardDAV server, for `syncbinderctl fetch` |
+| `internal/feeds` | Calendars elsewhere to which people subscribe |
+| `internal/netguard` | Connections to addresses that somebody else chose, only to the internet |
 | `internal/collate` | Order and comparison of texts in searches |
 | `internal/texts` | The texts of events and contacts that searches look at |
 

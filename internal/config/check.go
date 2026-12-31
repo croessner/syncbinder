@@ -224,6 +224,7 @@ func (t *Tenant) check(k *checker, at string) {
 	}
 
 	t.Links.check(k, at+"links.")
+	t.Subscriptions.check(k, at+"subscriptions.")
 	t.People.check(k, at+"people.")
 	t.Login.check(k, at+"login.")
 
@@ -262,6 +263,35 @@ func (l *Links) check(k *checker, at string) {
 
 	for i, o := range l.Listen {
 		o.check(k, at+"listen["+strconv.Itoa(i)+"].")
+	}
+}
+
+const (
+	maxSubscriptions = 1000
+	maxSubscribed    = 64 << 20
+)
+
+func (s *Subscriptions) check(k *checker, at string) {
+	if s.PerPerson < 0 || s.PerPerson > maxSubscriptions {
+		k.wrong(at+"per_person", "is at most %d", maxSubscriptions)
+	}
+
+	if s.PerPerson == 0 && (len(s.Networks) > 0 || s.TLS != nil) {
+		k.wrong(at+"per_person", "is needed for subscriptions")
+	}
+
+	if s.Refresh.Std() < 5*time.Minute {
+		k.wrong(at+"refresh", "is at least 5m")
+	}
+
+	if s.FileSize < 1 || s.FileSize > maxSubscribed {
+		k.wrong(at+"file_size", "is at most 64MiB")
+	}
+
+	k.client(at+"tls", s.TLS)
+
+	if len(s.Prefixes()) != len(s.Networks) {
+		k.wrong(at+"networks", "names something that is no network")
 	}
 }
 

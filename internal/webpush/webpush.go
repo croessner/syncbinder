@@ -27,15 +27,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/croessner/syncbinder/internal/netguard"
 )
 
 // Errors of the package.
@@ -43,8 +43,6 @@ var (
 	ErrURL  = errors.New("the address of a push service has to be an https URL without a user")
 	ErrKeys = errors.New("the keys are not those of a push subscription")
 	ErrKey  = errors.New("the key has to be a private key for P-256 in PEM")
-	// ErrAddress is a push service that lies in a network of its own.
-	ErrAddress = errors.New("the address of the push service is not public")
 )
 
 // MaxMessage is the most octets of a message (RFC 8291, section 4).
@@ -238,14 +236,7 @@ type Client struct {
 // NewClient returns a client that connects to public addresses only, and to
 // those in the given networks.
 func NewClient(s *Signer, networks []netip.Prefix, t *tls.Config) *Client {
-	d := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-		a, err := netip.ParseAddrPort(address)
-		if err != nil || !public(a.Addr()) && !slices.ContainsFunc(networks, func(p netip.Prefix) bool { return p.Contains(a.Addr().Unmap()) }) {
-			return ErrAddress
-		}
-
-		return nil
-	}}
+	d := netguard.Dialer(networks)
 
 	return &Client{Signer: s, Now: time.Now, http: &http.Client{
 		Timeout: sendTime,
@@ -254,25 +245,6 @@ func NewClient(s *Signer, networks []netip.Prefix, t *tls.Config) *Client {
 		// A push service does not redirect.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
-}
-
-// special are networks that lead to nobody on the internet, or to somebody
-// else than it seems.
-var special = func() (all []netip.Prefix) {
-	for _, p := range []string{
-		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
-		"::/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "2002::/16", "fec0::/10",
-	} {
-		all = append(all, netip.MustParsePrefix(p))
-	}
-
-	return all
-}()
-
-func public(a netip.Addr) bool {
-	a = a.Unmap()
-
-	return a.IsGlobalUnicast() && !a.IsPrivate() && a.Zone() == "" && !slices.ContainsFunc(special, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
 // Close ends the connections.
@@ -328,7 +300,7 @@ func (c *Client) Send(ctx context.Context, to string, k Keys, message []byte, li
 	res, err := c.http.Do(req)
 
 	switch {
-	case errors.Is(err, ErrAddress):
+	case errors.Is(err, netguard.ErrAddress):
 		return Result{Gone: true, Cause: "address"}
 	case err != nil:
 		return Result{Cause: "connection"}

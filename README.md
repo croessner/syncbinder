@@ -17,6 +17,7 @@ SyncBinder is one server for calendars and contacts. It speaks JMAP, CalDAV and 
 - Invitations and alerts by mail, through the sister projects. Rooms and equipment that can be booked.
 - Rules for domains that say who can find whom, share and appoint delegates. Links for people without an account.
 - An address book of the organization with the people that Nauthilus knows.
+- Calendars elsewhere, such as those of holidays, to which people subscribe: the server reads them, and they show on all devices.
 - Several organizations in one installation, each with its own address, login server and limits.
 - Login with passwords, app passwords and access tokens, all checked by Nauthilus.
 - Several instances on one PostgreSQL database.

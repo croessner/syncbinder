@@ -125,6 +125,22 @@ tenants:
             cert_file: /etc/syncbinder/tls/server.pem
             key_file: /etc/syncbinder/tls/server.key
 
+    # Calendars elsewhere, such as those of holidays or of a club, to which
+    # people subscribe. SyncBinder reads each of them regularly, so that it shows
+    # on all devices of the person, for reading only. Leave this out, and nobody
+    # can. It asks https addresses on the internet only, whatever somebody
+    # enters, and needs a way out to port 443 for that.
+    subscriptions:
+      per_person: 50 # at most; 0 is nobody
+      # refresh: 1h
+      # file_size: 10MiB # of one calendar
+      # Servers in networks of your own. Whoever may log in can read calendars
+      # there then.
+      # networks:
+      #   - 192.0.2.0/24
+      # tls:
+      #   ca_file: /etc/syncbinder/tls/ca.pem
+
     # How far people can find each other, share and appoint delegates at most:
     # none, domain (within the domain in the names of their accounts) or tenant.
     # That alone allows nothing. Within it the administration sets rules for

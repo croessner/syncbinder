@@ -119,6 +119,7 @@ components.schemas.Account.properties.kind.enum[]=directory
 components.schemas.Account.properties.kind.enum[]=equipment
 components.schemas.Account.properties.kind.enum[]=person
 components.schemas.Account.properties.kind.enum[]=room
+components.schemas.Account.properties.kind.enum[]=subscription
 components.schemas.Account.properties.kind.type
 components.schemas.Account.properties.kind.type=string
 components.schemas.Account.properties.name
@@ -178,6 +179,7 @@ components.schemas.AccountDetails.properties.kind.enum[]=directory
 components.schemas.AccountDetails.properties.kind.enum[]=equipment
 components.schemas.AccountDetails.properties.kind.enum[]=person
 components.schemas.AccountDetails.properties.kind.enum[]=room
+components.schemas.AccountDetails.properties.kind.enum[]=subscription
 components.schemas.AccountDetails.properties.kind.type
 components.schemas.AccountDetails.properties.kind.type=string
 components.schemas.AccountDetails.properties.name

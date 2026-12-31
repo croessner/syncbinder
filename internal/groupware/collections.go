@@ -251,7 +251,15 @@ func (w *Writer) AddCollection(ctx context.Context, k store.Kind, name string, d
 // anything changed.
 func (w *Writer) UpdateCollection(ctx context.Context, c *store.Collection, data Object) (bool, error) {
 	if !w.IsOwner() {
-		return w.updateHosted(ctx, c, data)
+		changed, err := w.updateHosted(ctx, c, data)
+
+		// Who does not want to see it any more ends the subscription, see the
+		// package feeds.
+		if changed && err == nil && w.whole.Kind == store.Subscribed && data["isSubscribed"] == false {
+			err = w.c.HurryFeed(ctx)
+		}
+
+		return changed, err
 	}
 
 	n := *c

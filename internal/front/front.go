@@ -25,6 +25,7 @@ import (
 	"github.com/croessner/syncbinder/internal/config"
 	"github.com/croessner/syncbinder/internal/credfile"
 	"github.com/croessner/syncbinder/internal/davserver"
+	"github.com/croessner/syncbinder/internal/feeds"
 	"github.com/croessner/syncbinder/internal/gate"
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/jmapserver"
@@ -54,8 +55,8 @@ const (
 
 // Metrics are the counters of all tenants.
 type Metrics struct {
-	requests, logins, methods, pushes, mails, alerts *metrics.Counter
-	seconds                                          *metrics.Histogram
+	requests, logins, methods, pushes, mails, alerts, feeds *metrics.Counter
+	seconds                                                 *metrics.Histogram
 
 	// Tracer follows requests; nil follows none.
 	Tracer *trace.Tracer
@@ -70,6 +71,7 @@ func NewMetrics(r *metrics.Registry) *Metrics {
 		pushes:   r.Counter("syncbinder_push_messages_total", "Messages to programs that do not run.", "tenant", "result"),
 		mails:    r.Counter("syncbinder_mails_total", "Attempts to hand mails about events to SwitchPost.", "tenant", "result"),
 		alerts:   r.Counter("syncbinder_alerts_total", "Alerts of events that were due.", "tenant", "result"),
+		feeds:    r.Counter("syncbinder_subscription_reads_total", "Attempts to read calendars elsewhere.", "tenant", "result"),
 		seconds: r.Histogram("syncbinder_request_seconds", "Time to answer a request, without event streams.",
 			[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}, "tenant", "protocol"),
 	}
@@ -97,6 +99,7 @@ type Front struct {
 	pushes   *webpush.Client
 	office   *post.Office
 	clock    *alarm.Clock
+	feeds    *feeds.Keeper
 	mailer   *submission.Client
 	dav      map[string]*davserver.Server
 	// asking bounds those whose login is not checked yet, and places the
@@ -114,7 +117,7 @@ func Tenant(c *config.Tenant) *groupware.Tenant {
 	l.ItemBytes, l.FileBytes, l.Items, l.Bytes = int(c.Limits.ItemSize), int(c.Limits.FileSize), int64(c.Limits.Items), int64(c.Limits.Storage)
 	l.Collections, l.Participants, l.Occurrences, l.SearchedDuration = c.Limits.Collections, c.Limits.Participants, c.Limits.Occurrences, c.Limits.SearchPeriod.Std()
 
-	t := &groupware.Tenant{Name: c.Name, TimeZone: c.TimeZone, CalendarName: c.CalendarName, TaskListName: c.TaskListName, AddressBookName: c.AddressBookName, Limits: l, Tasks: c.JMAPTasks, Enter: c.Mail.Invitations == config.Enter, Links: strings.TrimSuffix(c.Links.PublicURL, "/"),
+	t := &groupware.Tenant{Name: c.Name, TimeZone: c.TimeZone, CalendarName: c.CalendarName, TaskListName: c.TaskListName, AddressBookName: c.AddressBookName, Limits: l, Tasks: c.JMAPTasks, Enter: c.Mail.Invitations == config.Enter, Links: strings.TrimSuffix(c.Links.PublicURL, "/"), Feeds: c.Subscriptions.PerPerson > 0,
 		People: groupware.People{Sharing: scopes[c.People.Sharing], Delegates: c.People.Delegates}}
 	if c.Mail.SwitchPost.Endpoint != "" {
 		t.Mail = &groupware.Mailing{Language: c.Mail.Language, ProdID: ProdID(), PerDay: int64(c.Mail.PerDay)}
@@ -164,7 +167,7 @@ func New(s *groupware.Service, t *groupware.Tenant, c *config.Tenant, m *Metrics
 
 	push, err := f.push(k)
 	if err == nil {
-		err = f.openOffice()
+		err = errors.Join(f.openOffice(), f.openFeeds())
 	}
 
 	if err != nil {
@@ -178,7 +181,7 @@ func New(s *groupware.Service, t *groupware.Tenant, c *config.Tenant, m *Metrics
 	}
 
 	f.JMAP = jmapserver.New(s, jmapserver.Options{
-		Tenant: t, Push: push, ProdID: ProdID(),
+		Tenant: t, Push: push, ProdID: ProdID(), Feeds: f.feeds,
 		PublicURL: f.origin(), Requests: c.Limits.ConcurrentPerUser, Streams: c.Limits.EventStreams, StreamsEach: c.Limits.EventStreamsPerUser, Mail: f.mail, Log: log,
 		Count: func(method, result string) {
 			m.methods.Inc(c.Name, strings.ToLower(strings.ReplaceAll(method, "/", ".")), strings.ToLower(result))
@@ -244,6 +247,32 @@ func (f *Front) openOffice() error {
 
 	return nil
 }
+
+// openFeeds prepares to read calendars elsewhere. Without permission it only
+// clears up.
+func (f *Front) openFeeds() error {
+	c := f.settings.Subscriptions
+	f.feeds = &feeds.Keeper{
+		Service: f.service, Files: davserver.Files{Service: f.service, ProdID: ProdID()}, Tenant: f.Tenant, Most: c.PerPerson, Refresh: c.Refresh.Std(), Log: f.log,
+		Count: func(result string) { f.metrics.feeds.Inc(f.Tenant.Name, result) },
+	}
+
+	if c.PerPerson == 0 {
+		return nil
+	}
+
+	t, err := credfile.Client(c.TLS, "")
+	if err != nil {
+		return fmt.Errorf("subscriptions.tls: %w", err)
+	}
+
+	f.feeds.Client = feeds.NewClient("SyncBinder/"+buildinfo.Effective(), c.Prefixes(), t, int64(c.FileSize))
+
+	return nil
+}
+
+// KeepFeeds reads the calendars elsewhere until ctx ends.
+func (f *Front) KeepFeeds(ctx context.Context) error { return f.feeds.Run(ctx) }
 
 // SendMails sends mails about events until ctx ends.
 func (f *Front) SendMails(ctx context.Context) error {
@@ -349,6 +378,10 @@ func (f *Front) Close() {
 
 	if f.mailer != nil {
 		f.mailer.Close()
+	}
+
+	if f.feeds != nil && f.feeds.Client != nil {
+		f.feeds.Client.Close()
 	}
 }
 

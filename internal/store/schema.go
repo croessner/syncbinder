@@ -15,7 +15,7 @@ import (
 )
 
 // SchemaVersion is the version of the schema that this program needs.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // ErrSchema is a database whose schema another version of the program made.
 var ErrSchema = errors.New("the database has another schema")
@@ -433,6 +433,30 @@ CREATE TABLE people_rules (
 	delegates boolean NOT NULL,
 	others    text[] NOT NULL,
 	PRIMARY KEY (tenant, domain));
+`}, {sql: `
+-- Calendars elsewhere that a person subscribes to. Each has an account of its
+-- own (kind 4), which nobody logs in to, so that its events never meet those of
+-- the person. The address may be a secret. etag and modified are what its server
+-- said about the file, items has a fingerprint of each event by its UID. failure
+-- says why the last attempt failed, and due when the next one is.
+CREATE TABLE feeds (
+	tenant   text NOT NULL,
+	account  bigint NOT NULL,
+	owner    bigint NOT NULL,
+	url      text NOT NULL,
+	etag     text NOT NULL DEFAULT '',
+	modified text NOT NULL DEFAULT '',
+	items    jsonb NOT NULL DEFAULT '{}',
+	created  timestamptz NOT NULL,
+	fetched  timestamptz,
+	failure  text NOT NULL DEFAULT '',
+	failures integer NOT NULL DEFAULT 0,
+	due      timestamptz NOT NULL,
+	PRIMARY KEY (tenant, account),
+	FOREIGN KEY (tenant, account) REFERENCES accounts ON DELETE CASCADE,
+	FOREIGN KEY (tenant, owner) REFERENCES accounts ON DELETE CASCADE);
+CREATE INDEX feeds_owner ON feeds (tenant, owner);
+CREATE INDEX feeds_due ON feeds (tenant, due);
 `}}
 
 // fillSearch writes what a search looks at for all objects that are there.

@@ -176,13 +176,16 @@ const (
 	longID   = 255
 
 	// roomID begins the identifiers of rooms and equipment, orgID that of the
-	// address book of the organization.
+	// address book of the organization, feedID those of calendars elsewhere.
 	roomID = "room_"
 	orgID  = "org_"
+	feedID = "feed_"
 )
 
 // placed reports whether an identifier is that of something that is no person.
-func placed(id string) bool { return strings.HasPrefix(id, roomID) || strings.HasPrefix(id, orgID) }
+func placed(id string) bool {
+	return strings.HasPrefix(id, roomID) || strings.HasPrefix(id, orgID) || strings.HasPrefix(id, feedID)
+}
 
 // escaped reports whether the identifier of a person looks like that of
 // something else.

@@ -46,7 +46,7 @@ func TestExampleDefaults(t *testing.T) {
 
 	for _, line := range []string{
 		"port: 5432", "name: syncbinder", "user: syncbinder", "pool_size: 20", "connect_timeout: 5s", "statement_timeout: 30s", "calendar_name: Calendar",
-		"task_list_name: Tasks", "address_book_name: Contacts", "account_claim: username", "cache: 30s", "timeout: 10s", "timeout: 20s", "refresh: 6h",
+		"task_list_name: Tasks", "address_book_name: Contacts", "account_claim: username", "cache: 30s", "timeout: 10s", "timeout: 20s", "refresh: 6h", "refresh: 1h", "file_size: 10MiB # of one calendar",
 		"metrics: true # do not read the same ones with Prometheus as well", "traces: true", "logs: false", "share: 0.01", "interval: 30s # between two deliveries of the metrics", "service: syncbinder",
 	} {
 		before := text
@@ -102,6 +102,9 @@ func TestRefused(t *testing.T) {
 		{"      sharing: tenant", "      sharing: all", "people.sharing: is none of none, domain, tenant"},
 		{"      sharing: tenant", "      sharing: domain", "tenants[0].directory: shows people to each other"},
 		{"      sharing: tenant # without it, none\n", "", "people.delegates: needs people.sharing"},
+		{"      per_person: 50 # at most; 0 is nobody\n      # refresh: 1h\n", "      per_person: 50\n      refresh: 1m\n", "subscriptions.refresh: is at least 5m"},
+		{"per_person: 50", "per_person: 5000", "subscriptions.per_person: is at most 1000"},
+		{"      per_person: 50 # at most; 0 is nobody\n", "      networks: [x]\n", "subscriptions.per_person: is needed for subscriptions"},
 		{"    # limits:\n", "    limits:\n      items: 0\n", "limits.items: is needed"},
 	} {
 		n := strings.Replace(text, c.old, c.by, 1)

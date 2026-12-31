@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.0
+
+- People can subscribe to calendars elsewhere, such as those of holidays or of a club: the server reads the address every hour, and the calendar shows in all programs of the person, for reading only. That needs [`subscriptions`](docs/syncbinder.full.yaml) in the configuration and a program that knows the [JMAP extension](ARCHITECTURE.md) for it. The server connects to addresses on the internet only, see [calendars elsewhere](docs/operations.md#calendars-elsewhere). Behind a Director, add `https://syncbinder.de/jmap/calendar-subscriptions` to the capabilities and `CalendarSubscription` to the data types for this server.
+- **Before the update**, stop all instances of the version before. The first start adds a table, and an older version does not start on that database any more.
+
 ## 0.4.1
 
 - The labels iPhone, Apple Watch and main of phone numbers reach the programs of Apple. They were kept, but written so that these programs showed "mobile" and "main-number". Programs read all contacts once more after the update, so the labels come back by themselves. They are only gone where a contact was changed in such a program in the meantime.

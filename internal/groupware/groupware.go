@@ -109,6 +109,8 @@ type Tenant struct {
 	// Links is where people outside find the calendars that somebody shows them,
 	// empty if nobody can.
 	Links string
+	// Feeds lets people subscribe to calendars elsewhere.
+	Feeds bool
 	// People is how far they can find each other and share, if the
 	// administration allows it.
 	People People
@@ -314,7 +316,7 @@ type Writer struct {
 	taken  []string
 	sent   bool    // news for other accounts
 	mailed bool    // mails to be sent
-	quiet  bool    // no news about events
+	quiet  bool    // no news about events and shares
 	from   *sender // whose mail makes the change, nil for the user
 
 	// General lets the user share with everybody.
@@ -357,7 +359,8 @@ func (s *Service) write(ctx context.Context, users []*User, f func([]*Writer) er
 				return err
 			}
 
-			all[i] = &Writer{Reader: r, c: c, files: map[string]*store.File{}}
+			// Nobody hears of each change in a calendar that lies elsewhere.
+			all[i] = &Writer{Reader: r, c: c, files: map[string]*store.File{}, quiet: c.Kind == store.Subscribed}
 		}
 
 		return f(all)

@@ -539,7 +539,7 @@ components:
         subject: {type: string}
         attribute: {type: string, description: The attribute at the login server that the subject comes from.}
         name: {type: string, description: "The account name of the last login, or the address of a room."}
-        kind: {type: string, enum: [person, room, equipment, directory]}
+        kind: {type: string, enum: [person, room, equipment, directory, subscription]}
         display_name: {type: string}
         description: {type: string}
         time_zone: {type: string}
@@ -553,7 +553,7 @@ components:
         subject: {type: string}
         attribute: {type: string}
         name: {type: string}
-        kind: {type: string, enum: [person, room, equipment, directory]}
+        kind: {type: string, enum: [person, room, equipment, directory, subscription]}
         display_name: {type: string}
         description: {type: string}
         time_zone: {type: string}

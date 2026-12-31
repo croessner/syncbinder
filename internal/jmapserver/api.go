@@ -55,11 +55,15 @@ const (
 	// read a calendar.
 	capLinks = "https://syncbinder.de/jmap/calendar-links"
 
+	// capFeeds is an extension: calendars elsewhere that the server reads for a
+	// person.
+	capFeeds = "https://syncbinder.de/jmap/calendar-subscriptions"
+
 	// capFiles is an extension: whole calendars and address books as files.
 	capFiles = "https://syncbinder.de/jmap/files"
 )
 
-var capabilities = []string{capCore, capCalendars, capParse, capContacts, capTasks, capPrincipals, capAvailability, capVAPID, capJoined, capInvitations, capDelegates, capPrivate, capLinks, capSharing, capFiles}
+var capabilities = []string{capCore, capCalendars, capParse, capContacts, capTasks, capPrincipals, capAvailability, capVAPID, capJoined, capInvitations, capDelegates, capPrivate, capLinks, capFeeds, capSharing, capFiles}
 
 // The limits of the core capability (RFC 8620 §2).
 const (

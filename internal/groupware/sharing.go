@@ -227,7 +227,7 @@ var typeNames = map[store.Kind]string{store.Calendar: "Calendar", store.TaskList
 
 // tell sends a principal news of their rights in a collection.
 func (w *Writer) tell(ctx context.Context, c *store.Collection, name any, who string, before, after Rights) error {
-	if who == store.PersonPrefix+w.User.Subject {
+	if who == store.PersonPrefix+w.User.Subject || w.whole.Kind == store.Subscribed {
 		return nil // did it themselves
 	}
 

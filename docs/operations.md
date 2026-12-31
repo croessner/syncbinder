@@ -44,6 +44,15 @@ With `links` in the [configuration](syncbinder.full.yaml), people can show a cal
 
 `syncbinderctl links list` tells which links an account has and when somebody last read there. `syncbinderctl links delete` ends one, and `renew` gives it another address.
 
+## Calendars elsewhere
+
+With `subscriptions` in the [configuration](syncbinder.full.yaml), people can subscribe to calendars that others publish as a file, with a program that knows the [JMAP extension](../ARCHITECTURE.md) for it. The server reads them regularly, and they show in all programs of the person, for reading only.
+
+- It needs a way out to port 443 on the internet. It connects to no address in private networks, whatever somebody enters. If a firewall does the same, two mistakes are needed before anybody gets in.
+- Behind a Director, add `https://syncbinder.de/jmap/calendar-subscriptions` to the capabilities and `CalendarSubscription` to the data types for this server.
+- `syncbinder_subscription_reads_total` counts the attempts by their result. The log names the subscription and the cause, never the address.
+- With `per_person: 0` nothing is read any more. What is there stays as it was until its person is deleted.
+
 ## Several instances
 
 Any number of instances can use one database, with the same configuration. They tell each other about changes through PostgreSQL. SIGTERM ends an instance: it takes no new requests and gives those under way 20 seconds.

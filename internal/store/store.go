@@ -151,7 +151,8 @@ const (
 	Human AccountKind = iota
 	Room
 	Equipment
-	Directory // of the organization, with an address book for everybody
+	Directory  // of the organization, with an address book for everybody
+	Subscribed // a calendar elsewhere that somebody subscribes to
 )
 
 // Bookable reports whether it is something that events can take place in or

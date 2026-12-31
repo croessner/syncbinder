@@ -174,6 +174,10 @@ func (f Files) Import(ctx context.Context, u *groupware.User, k store.Kind, coll
 		return nil, err
 	}
 
+	return f.importAll(ctx, u, k, collection, all, replace)
+}
+
+func (f Files) importAll(ctx context.Context, u *groupware.User, k store.Kind, collection string, all []piece, replace bool) (*Report, error) {
 	total := &Report{Refused: []Refused{}}
 
 	for some := range slices.Chunk(all, atOnce) {

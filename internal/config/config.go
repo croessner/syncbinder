@@ -134,15 +134,17 @@ type Tenant struct {
 	PublicURL       string   `yaml:"public_url"`
 	Listen          []Listen `yaml:"listen"`
 	// JMAPTasks offers the task lists over JMAP too, after a draft.
-	JMAPTasks bool      `yaml:"jmap_tasks"`
-	Links     Links     `yaml:"links"`
-	People    People    `yaml:"people"`
-	Login     Login     `yaml:"login"`
-	MailStore MailStore `yaml:"mail_store"`
-	Push      Push      `yaml:"push"`
-	Mail      Mail      `yaml:"mail"`
-	Directory Directory `yaml:"directory"`
-	Limits    Limits    `yaml:"limits"`
+	JMAPTasks bool  `yaml:"jmap_tasks"`
+	Links     Links `yaml:"links"`
+	// Subscriptions are calendars elsewhere that the server reads for people.
+	Subscriptions Subscriptions `yaml:"subscriptions"`
+	People        People        `yaml:"people"`
+	Login         Login         `yaml:"login"`
+	MailStore     MailStore     `yaml:"mail_store"`
+	Push          Push          `yaml:"push"`
+	Mail          Mail          `yaml:"mail"`
+	Directory     Directory     `yaml:"directory"`
+	Limits        Limits        `yaml:"limits"`
 }
 
 // People is how far the people of a tenant can find each other, share and appoint
@@ -165,6 +167,20 @@ type Links struct {
 	PublicURL string   `yaml:"public_url"`
 	Listen    []Listen `yaml:"listen"`
 }
+
+// Subscriptions are calendars elsewhere that people subscribe to. With none per
+// person nobody can.
+type Subscriptions struct {
+	PerPerson int      `yaml:"per_person"`
+	Refresh   Duration `yaml:"refresh"`
+	FileSize  Bytes    `yaml:"file_size"`
+	// Networks are those of servers that are not on the internet.
+	Networks []string   `yaml:"networks"`
+	TLS      *ClientTLS `yaml:"tls"`
+}
+
+// Prefixes returns the networks, which are checked.
+func (s Subscriptions) Prefixes() []netip.Prefix { return prefixes(s.Networks) }
 
 // Directory is the address book of the organization. Without a name there is
 // none.
@@ -297,8 +313,10 @@ type SwitchPost struct {
 }
 
 // Prefixes returns the networks, which are checked.
-func (p Push) Prefixes() (all []netip.Prefix) {
-	for _, n := range p.Networks {
+func (p Push) Prefixes() []netip.Prefix { return prefixes(p.Networks) }
+
+func prefixes(networks []string) (all []netip.Prefix) {
+	for _, n := range networks {
 		if v, err := netip.ParsePrefix(n); err == nil {
 			all = append(all, v)
 		}
@@ -338,11 +356,12 @@ func defaults() *Config {
 func (t *Tenant) defaults() {
 	*t = Tenant{
 		CalendarName: "Calendar", TaskListName: "Tasks", AddressBookName: "Contacts", JMAPTasks: true,
-		Login:     Login{Timeout: Duration(10 * time.Second), Tokens: Tokens{AccountClaim: "username", Cache: Duration(30 * time.Second)}},
-		MailStore: MailStore{Timeout: Duration(20 * time.Second)},
-		People:    People{Sharing: ShareNone},
-		Mail:      Mail{Language: "en", PerDay: 1000, Invitations: Enter, SwitchPost: SwitchPost{Timeout: Duration(30 * time.Second)}},
-		Directory: Directory{Refresh: Duration(6 * time.Hour)},
+		Login:         Login{Timeout: Duration(10 * time.Second), Tokens: Tokens{AccountClaim: "username", Cache: Duration(30 * time.Second)}},
+		MailStore:     MailStore{Timeout: Duration(20 * time.Second)},
+		People:        People{Sharing: ShareNone},
+		Mail:          Mail{Language: "en", PerDay: 1000, Invitations: Enter, SwitchPost: SwitchPost{Timeout: Duration(30 * time.Second)}},
+		Directory:     Directory{Refresh: Duration(6 * time.Hour)},
+		Subscriptions: Subscriptions{Refresh: Duration(time.Hour), FileSize: 10 << 20},
 		Limits: Limits{
 			ItemSize: 1 << 20, FileSize: 25 << 20, Items: 100_000, Storage: 1 << 30, Collections: 250, Participants: 1000, Occurrences: 10_000,
 			SearchPeriod: 1098 * day, Concurrent: 64, ConcurrentPerUser: 8, EventStreams: 10_000, EventStreamsPerUser: 16,

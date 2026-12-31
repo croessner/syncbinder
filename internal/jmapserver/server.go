@@ -18,6 +18,7 @@ import (
 
 	"github.com/croessner/syncbinder/internal/caltime"
 	"github.com/croessner/syncbinder/internal/collate"
+	"github.com/croessner/syncbinder/internal/feeds"
 	"github.com/croessner/syncbinder/internal/gate"
 	"github.com/croessner/syncbinder/internal/groupware"
 	"github.com/croessner/syncbinder/internal/store"
@@ -58,7 +59,9 @@ type Options struct {
 	// without.
 	Tenant *groupware.Tenant
 	Push   *Push
-	Log    *slog.Logger
+	// Feeds reads calendars elsewhere. It is needed if the tenant has them.
+	Feeds *feeds.Keeper
+	Log   *slog.Logger
 	// Count is told the result of every method call; it may be nil.
 	Count func(method, result string)
 }
@@ -308,6 +311,10 @@ func (s *Server) ownAccount(u *groupware.User, reach *groupware.Reach) sessionAc
 		all[capLinks] = map[string]any{"maxLinksPerCalendar": groupware.MaxLinks}
 	}
 
+	if may(u, capFeeds) {
+		all[capFeeds] = map[string]any{"maxSubscriptions": s.Feeds.Most}
+	}
+
 	owned(all, u, store.PersonPrefix+u.Subject)
 
 	return sessionAccount{Name: u.Name, IsPersonal: true, Capabilities: all}
@@ -318,7 +325,14 @@ func (s *Server) hostAccount(u *groupware.User, h *groupware.Host) sessionAccoun
 	there := *u
 	there.Calendars, there.Tasks, there.Contacts = h.Calendars, h.TaskLists, h.Contacts
 	all := capabilitiesFor(&there, h.Delegate)
-	owned(all, u, h.PrincipalID())
+
+	if h.Kind == store.Subscribed { // it belongs to nobody, not even to a room
+		if may(u, capFeeds) {
+			all[capFeeds] = map[string]any{"subscriptionId": h.Subject}
+		}
+	} else {
+		owned(all, u, h.PrincipalID())
+	}
 
 	return sessionAccount{Name: h.Name, Capabilities: all}
 }
